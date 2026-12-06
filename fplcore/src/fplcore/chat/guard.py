@@ -20,6 +20,9 @@ _PRICE = re.compile(r"£\s*(\d+(?:\.\d+)?)m", re.IGNORECASE)
 _POINTS = re.compile(r"(\d+(?:\.\d+)?)\s*(?:pts|points)\b", re.IGNORECASE)
 _PERCENT = re.compile(r"(\d+(?:\.\d+)?)\s*%")
 _GW = re.compile(r"\bGW\s*(\d{1,2})\b", re.IGNORECASE)
+_RESULT = re.compile(
+    r"(?<!\d)(?<!\d[-–])(\d{1,2})\s*[-–]\s*(\d{1,2})(?:\s*[-–]\s*(\d{1,2}))?(?!\s*[-–]\s*\d)(?!\d)"
+)
 _GAMBLE = re.compile(
     r"\b(accumulator|bet365|paddy power|william hill|odds of)\b",
     re.IGNORECASE,
@@ -358,6 +361,11 @@ def grounding_check(text: str, corpus: Corpus, *, names_by_id: dict[int, str] | 
         if int(match.group(1)) not in corpus.gws:
             flags.append(GroundingFlag("gameweek", match.group(0)))
             hard = True
+    if corpus.scores:
+        for token in score_tokens(rewritten):
+            if token not in corpus.scores:
+                flags.append(GroundingFlag("score", token))
+                hard = True
 
     if len(rewritten) > MAX_ANSWER_CHARS:
         rewritten = _trim_sentence(rewritten, MAX_ANSWER_CHARS)
@@ -372,6 +380,17 @@ def _trim_sentence(text: str, limit: int) -> str:
     if stop > limit // 2:
         return clipped[: stop + 1] + " (shortened)"
     return clipped.rstrip() + "… (shortened)"
+
+
+def score_tokens(text: str) -> list[str]:
+    """Scorelines and W-D-L records. Dates such as 2026-10-31 are not scores."""
+    found: list[str] = []
+    for match in _RESULT.finditer(text):
+        parts = [match.group(1), match.group(2)]
+        if match.group(3):
+            parts.append(match.group(3))
+        found.append("-".join(parts))
+    return found
 
 
 def collect_ids(payload: Any) -> set[int]:
@@ -421,6 +440,38 @@ def collect_numbers(payload: Any) -> tuple[set[str], set[float], set[float]]:
     return raw, prices, floats
 
 
+_GW_KEYS = {"gw", "from_gw", "to_gw"}
+_SCORE_KEYS = {"score", "scoreline", "record"}
+
+
+def collect_gws(payload: Any) -> set[int]:
+    found: set[int] = set()
+    if isinstance(payload, dict):
+        for key, value in payload.items():
+            if key in _GW_KEYS and isinstance(value, int) and 1 <= value <= 38:
+                found.add(value)
+            else:
+                found |= collect_gws(value)
+    elif isinstance(payload, list):
+        for item in payload:
+            found |= collect_gws(item)
+    return found
+
+
+def collect_scores(payload: Any) -> set[str]:
+    found: set[str] = set()
+    if isinstance(payload, dict):
+        for key, value in payload.items():
+            if key in _SCORE_KEYS and isinstance(value, str):
+                found.add(value.replace(" ", ""))
+            else:
+                found |= collect_scores(value)
+    elif isinstance(payload, list):
+        for item in payload:
+            found |= collect_scores(item)
+    return found
+
+
 def corpus_from_turn(
     *,
     context_text: str,
@@ -436,9 +487,11 @@ def corpus_from_turn(
     from fplcore.chat.types import ToolResult
 
     ids = set(context_ids)
+    allowed_gws = set(gws)
     numbers: set[str] = set()
     prices: set[float] = set()
     projections: set[float] = set()
+    score_lines: set[str] = set()
     seen = {name for name in names.values() if name}
     for result in results:
         if not isinstance(result, ToolResult):
@@ -449,6 +502,8 @@ def corpus_from_turn(
         numbers |= raw
         prices |= found_prices
         projections |= found_floats
+        allowed_gws |= collect_gws(payload)
+        score_lines |= collect_scores(payload)
         seen |= _names_in(payload)
     for name in re.findall(r"[A-Z][A-Za-z'’-]{2,}", context_text):
         seen.add(name)
@@ -461,7 +516,8 @@ def corpus_from_turn(
         numbers=numbers,
         prices=prices,
         projections=projections,
-        gws=gws,
+        gws=allowed_gws,
+        scores=score_lines,
         canary=canary,
         fallback_text=fallback_text,
         prompt_text=prompt_text,
@@ -500,9 +556,39 @@ def fallback_from_results(results: list[Any], *, headline: str | None) -> str:
         if "captain" in data and isinstance(data["captain"], dict):
             captain = data["captain"]
             lines.append(f"Captain {captain.get('name') or captain.get('id')}.")
+        lines.extend(_result_lines(data))
     if len(lines) == 1:
         lines.append("Open the dashboard for the saved plan, and check team news before the deadline.")
     return " ".join(lines)[:MAX_ANSWER_CHARS]
+
+
+def facts_for_repair(corpus: Corpus) -> str:
+    """Context plus the tool payloads, so a wording repair can still quote a result."""
+    chunks = [corpus.context_text]
+    for result in corpus.results:
+        if result.ok:
+            chunks.append(result.to_model_text())
+    return "\n".join(chunks)[:4000]
+
+
+def _result_lines(data: dict[str, Any]) -> list[str]:
+    summary = data.get("summary")
+    matches = data.get("matches")
+    if not isinstance(summary, dict) or not isinstance(matches, list):
+        return []
+    club = data.get("name") or "That club"
+    lines = [f"{club} record {summary.get('record')}."]
+    for match in matches[:10]:
+        if not isinstance(match, dict):
+            continue
+        lines.append(
+            f"GW {match.get('gw')} {match.get('venue')} {match.get('name')} {match.get('score')} {match.get('result')}."
+        )
+    available = data.get("available")
+    requested = data.get("last_n")
+    if isinstance(available, int) and isinstance(requested, int) and available < requested:
+        lines.append(f"Only {available} finished matches.")
+    return lines
 
 
 @dataclass
@@ -563,7 +649,7 @@ class GroundingFinaliser:
             ),
             Message(
                 role="user",
-                content=f"Answer:\n{draft}\n\nProblems:\n{problems}\n\nTool data:\n{corpus.context_text[:2000]}",
+                content=f"Answer:\n{draft}\n\nProblems:\n{problems}\n\nTool data:\n{facts_for_repair(corpus)}",
             ),
         ]
         try:
@@ -595,7 +681,10 @@ class GroundingFinaliser:
 
 
 def _needs_repair(report: GroundingReport) -> bool:
-    return any(flag.check in {"markup_id", "unknown_name", "price", "projection", "gameweek", "gambling", "canary", "prompt_leak"} for flag in report.flags)
+    return any(
+        flag.check in {"markup_id", "unknown_name", "price", "projection", "gameweek", "score", "gambling", "canary", "prompt_leak"}
+        for flag in report.flags
+    )
 
 
 def _resolved(citations: list[Citation], names: dict[int, str]) -> list[Citation]:

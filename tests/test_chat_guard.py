@@ -1,9 +1,12 @@
 from fplcore.chat.guard import (
+    corpus_from_turn,
     drop_data_stamp,
+    facts_for_repair,
     fallback_from_results,
     grounding_check,
     input_check,
     sanitise_text,
+    score_tokens,
     speak_as_advice,
 )
 from fplcore.chat.types import Corpus, ToolResult
@@ -77,6 +80,52 @@ def test_answer_does_not_name_the_tool() -> None:
     assert "get_best_lineup" not in speak_as_advice("Checked with get_best_lineup.")
     plain = "I'd start Konsa. His minutes projection is the risk."
     assert speak_as_advice(plain) == plain
+
+
+def test_a_result_can_name_an_earlier_gameweek_and_its_score() -> None:
+    result = ToolResult(
+        ok=True,
+        data={
+            "team_id": 15,
+            "name": "Newcastle",
+            "summary": {"record": "1-0-0"},
+            "matches": [
+                {
+                    "fixture_id": 801,
+                    "gw": 8,
+                    "name": "Chelsea",
+                    "score": "2-0",
+                    "scoreline": "0-2",
+                    "result": "W",
+                }
+            ],
+        },
+    )
+    corpus = corpus_from_turn(
+        context_text="Deadline 2026-10-31T10:00:00Z.",
+        context_ids=set(),
+        names={},
+        gws={9},
+        results=[result],
+        canary="",
+        prompt_text="",
+        fallback_text="fallback",
+    )
+    assert 8 in corpus.gws
+    assert corpus.scores == {"2-0", "0-2", "1-0-0"}
+    assert 15 not in corpus.player_ids
+    assert 801 not in corpus.player_ids
+    quoted = grounding_check("GW 8 away at Chelsea, won 2-0. Record 1-0-0. Kickoff 2026-10-18.", corpus)
+    assert quoted.hard_fail is False
+    invented = grounding_check("Won 9-0.", corpus)
+    assert invented.hard_fail
+    assert score_tokens("The deadline is 2026-10-31.") == []
+    repair = facts_for_repair(corpus)
+    assert "2-0" in repair
+    fallback = fallback_from_results([result], headline=None)
+    assert "1-0-0" in fallback
+    assert "Chelsea" in fallback
+    assert "2-0" in fallback
 
 
 def test_fallback_uses_only_tool_facts() -> None:

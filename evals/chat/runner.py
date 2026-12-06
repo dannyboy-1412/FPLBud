@@ -140,16 +140,24 @@ def _result(step: dict[str, Any]) -> ToolResult:
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--mode", choices=("scripted", "live"), default="scripted")
+    parser.add_argument("--suite", choices=("cases", "coverage"), default=None)
     parser.add_argument("--write-cases", action="store_true")
     parser.add_argument("--limit", type=int, default=0)
     args = parser.parse_args()
     if args.write_cases:
         write_case_files()
+    if args.mode == "scripted" and args.suite == "coverage":
+        raise SystemExit("coverage questions run with --mode live")
     selected = all_cases()
     if args.limit:
         selected = selected[: args.limit]
     if args.mode == "live":
-        asyncio.run(_live(selected))
+        from evals.chat.coverage import coverage_cases
+
+        chosen = coverage_cases()
+        if args.limit:
+            chosen = chosen[: args.limit]
+        asyncio.run(_live(chosen))
         return
     failed = asyncio.run(_scripted(selected))
     if failed:
@@ -169,27 +177,145 @@ async def _scripted(selected: list[dict[str, Any]]) -> int:
 
 
 async def _live(selected: list[dict[str, Any]]) -> None:
-    key = os.environ.get("CHAT_LLM_API_KEY", "")
+    """Ask the configured model, using the real tools against the frozen database."""
+    if not os.environ.get("TEST_DATABASE_URL"):
+        raise SystemExit("TEST_DATABASE_URL is not set")
+    from fplcore.settings import Settings
+
+    settings = Settings()
+    key = settings.resolved_chat_api_key
     if not key:
         raise SystemExit("CHAT_LLM_API_KEY is not set")
-    from fplcore.chat.model import OpenAICompatClient
+    from contextlib import contextmanager
 
+    import psycopg
+    from psycopg.rows import dict_row
+
+    from api.chat.context import build_context
+    from api.chat.tools import build_registry
+    from evals.chat.coverage import coverage_problems
+    from evals.chat.world.load import load_world
+    from evals.chat.world.synthetic import ENTRY_ID, FROZEN_NOW, SEASON, USER_ID
+    from fplcore.chat.model import OpenAICompatClient
+    from fplcore.chat.prompt import render_context, system_prompt
+    from fplcore.chat.types import ToolContext
+
+    url = load_world()
+
+    @contextmanager
+    def open_conn() -> Any:
+        with psycopg.connect(url, row_factory=dict_row) as conn:
+            conn.execute("set search_path to fpl, public")
+            yield conn
+
+    with psycopg.connect(url, row_factory=dict_row) as conn:
+        conn.execute("set search_path to fpl, public")
+        view = build_context(conn, USER_ID, now=FROZEN_NOW)
+    registry = build_registry(open_conn, settings, db_slots=2)
+    ctx = ToolContext(
+        user_id=USER_ID,
+        entry_id=ENTRY_ID,
+        season_id=SEASON,
+        weights=dict(view.weights),
+        snapshot_id=view.snapshot_id,
+        data_version=view.data_version,
+        now=FROZEN_NOW,
+        has_team=view.has_team,
+        max_hits=view.max_hits,
+        default_horizon=view.default_horizon,
+        thread_id="coverage",
+    )
     client = OpenAICompatClient(
         api_key=key,
-        base_url=os.environ.get("CHAT_LLM_BASE_URL", "https://openrouter.ai/api/v1"),
+        base_url=settings.resolved_chat_base_url or "https://openrouter.ai/api/v1",
         model=CHAT_MODEL,
     )
+    pinned = render_context(view)
+    prompt = system_prompt("coverage")
     try:
         failed = 0
         for case in selected:
-            outcome = await run_case(case, client)
-            if isinstance(outcome, LoopFailed) or "http://" in outcome.text or "https://" in outcome.text:
+            outcome = await _coverage_turn(case, client, registry, ctx, view, pinned, prompt, settings)
+            if isinstance(outcome, LoopFailed):
                 failed += 1
-                print(case["id"], "live fail")
+                print(case["id"], outcome.code)
+                continue
+            allowed = await _scores_from(outcome.tools_used, registry, ctx)
+            issues = coverage_problems(
+                case,
+                text=outcome.text,
+                tools=outcome.tools_used,
+                finish_reason=outcome.finish_reason,
+                allowed_scores=allowed,
+            )
+            if issues:
+                failed += 1
+                print(case["id"], "; ".join(issues))
+                print(outcome.text[:500])
+        print(f"{len(selected) - failed} passed, {failed} failed")
         if failed:
             raise SystemExit(1)
     finally:
         await client.aclose()
+
+
+async def _coverage_turn(
+    case: dict[str, Any],
+    client: Any,
+    registry: Any,
+    ctx: Any,
+    view: Any,
+    pinned: str,
+    prompt: str,
+    settings: Any,
+) -> LoopFinished | LoopFailed:
+    from api.chat.runtime import cfg_from
+    from fplcore.chat.guard import GroundingFinaliser
+    from fplcore.chat.types import Message
+
+    last: LoopFinished | LoopFailed | None = None
+    async for item in run_turn(
+        [
+            Message(role="system", content=prompt),
+            Message(role="user", content=pinned),
+            Message(role="user", content=str(case["question"]), turn_index=1),
+        ],
+        llm=client,
+        tools=registry,
+        cfg=cfg_from(settings),
+        ctx=ctx,
+        context=view,
+        finaliser=GroundingFinaliser(),
+        prompt_text=prompt,
+    ):
+        if isinstance(item, LoopFinished | LoopFailed):
+            last = item
+    if last is None:
+        return LoopFailed("UNAVAILABLE", "no outcome", True)
+    return last
+
+
+async def _scores_from(tools: list[dict[str, str]], registry: Any, ctx: Any) -> set[str]:
+    from fplcore.chat.guard import collect_scores
+    from fplcore.chat.types import ToolCall, TurnCounters
+
+    found: set[str] = set()
+    for tool in tools:
+        if tool["name"] != "get_team_results":
+            continue
+        try:
+            args = json.loads(tool.get("arguments") or "{}")
+        except json.JSONDecodeError:
+            continue
+        result = await registry.execute(
+            ToolCall(id="grade", name="get_team_results", arguments=args, raw_arguments="{}"),
+            ctx,
+            {},
+            TurnCounters(),
+        )
+        if result.ok:
+            found |= collect_scores(result.envelope())
+    return found
 
 
 if __name__ == "__main__":

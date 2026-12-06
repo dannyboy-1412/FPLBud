@@ -7,7 +7,9 @@ from typing import Any
 
 SEASON = "2026/27"
 FROZEN_NOW = datetime(2026, 10, 25, 12, 0, tzinfo=UTC)
+FIXTURE_AS_OF = datetime(2026, 10, 25, 8, 0, tzinfo=UTC)
 NEXT_GW = 9
+NEWCASTLE_ID = 15
 USER_ID = "00000000-0000-4000-8000-000000000001"
 ENTRY_ID = 1001
 CAPTAIN_ID = 13
@@ -81,6 +83,10 @@ def public_rows() -> dict[str, list[dict[str, Any]]]:
         ],
         "teams": [_team(*club) for club in CLUBS],
         "gameweeks": [
+            _gw(4, "Gameweek 4", deadline - timedelta(days=35), finished=True),
+            _gw(5, "Gameweek 5", deadline - timedelta(days=28), finished=True),
+            _gw(6, "Gameweek 6", deadline - timedelta(days=21), finished=True),
+            _gw(7, "Gameweek 7", deadline - timedelta(days=14), finished=True),
             _gw(8, "Gameweek 8", deadline - timedelta(days=7), finished=True, previous=True),
             _gw(9, "Gameweek 9", deadline, nxt=True),
             _gw(10, "Gameweek 10", deadline + timedelta(days=7)),
@@ -114,7 +120,15 @@ def public_rows() -> dict[str, list[dict[str, Any]]]:
                 "finished_at": FROZEN_NOW,
                 "ok": True,
                 "detail": "synthetic",
-            }
+            },
+            {
+                "id": 2,
+                "job": "fixtures",
+                "started_at": FIXTURE_AS_OF,
+                "finished_at": FIXTURE_AS_OF,
+                "ok": True,
+                "detail": "synthetic fixtures",
+            },
         ],
         "data_versions": [
             {"id": 1, "ingest_run_id": 1, "next_gw": NEXT_GW, "created_at": FROZEN_NOW}
@@ -260,13 +274,16 @@ def _metric(player_id: int) -> dict[str, Any]:
 
 
 def _match(player_id: int, team_id: int) -> dict[str, Any]:
+    fixture = _squad_fixture(team_id)
+    at_home = int(fixture["team_h"]) == team_id
+    opponent = int(fixture["team_a"] if at_home else fixture["team_h"])
     return {
         "season_id": SEASON,
         "player_id": player_id,
-        "fixture_id": 800 + player_id,
-        "round": 8,
-        "opponent_team": 1 if team_id != 1 else 2,
-        "was_home": True,
+        "fixture_id": int(fixture["id"]),
+        "round": int(fixture["event"]),
+        "opponent_team": opponent,
+        "was_home": at_home,
         "minutes": 90,
         "starts": 1,
         "total_points": 6,
@@ -321,6 +338,7 @@ def _fixtures(deadline: datetime) -> list[dict[str, Any]]:
             rows.append(_fixture(fixture_id, event, kickoff, home, away))
             fixture_id += 1
     rows.append(_fixture(900, None, None, 1, 2))
+    rows.extend(_result_fixtures())
     return rows
 
 
@@ -330,6 +348,11 @@ def _fixture(
     kickoff: datetime | None,
     home: int,
     away: int,
+    *,
+    home_score: int | None = None,
+    away_score: int | None = None,
+    started: bool = False,
+    finished: bool = False,
 ) -> dict[str, Any]:
     return {
         "season_id": SEASON,
@@ -340,9 +363,80 @@ def _fixture(
         "team_a": away,
         "team_h_difficulty": 3,
         "team_a_difficulty": 3,
-        "team_h_score": None,
-        "team_a_score": None,
-        "started": False,
-        "finished": False,
+        "team_h_score": home_score,
+        "team_a_score": away_score,
+        "started": started,
+        "finished": finished,
         "updated_at": FROZEN_NOW,
     }
+
+
+def _result_fixtures() -> list[dict[str, Any]]:
+    """Finished scores, one live match, and home fillers so player rows join a real fixture.
+
+    Newcastle's last three away games are Chelsea, then Arsenal, then Liverpool.
+    The Burnley win is older. Leeds have one away loss. Palace have no away match.
+    """
+    rows = [
+        _fixture(
+            801, 8, datetime(2026, 10, 18, 16, 30, tzinfo=UTC), 7, 15,
+            home_score=0, away_score=2, started=True, finished=True,
+        ),
+        _fixture(
+            802, 7, datetime(2026, 10, 4, 16, 30, tzinfo=UTC), 1, 15,
+            home_score=1, away_score=1, started=True, finished=True,
+        ),
+        _fixture(
+            803, 7, datetime(2026, 10, 4, 14, 0, tzinfo=UTC), 12, 15,
+            home_score=3, away_score=0, started=True, finished=True,
+        ),
+        _fixture(
+            804, 6, datetime(2026, 9, 27, 16, 0, tzinfo=UTC), 15, 20,
+            home_score=3, away_score=1, started=True, finished=True,
+        ),
+        _fixture(
+            805, 5, datetime(2026, 9, 20, 14, 0, tzinfo=UTC), 6, 15,
+            home_score=0, away_score=4, started=True, finished=True,
+        ),
+        _fixture(
+            807, 6, datetime(2026, 9, 27, 14, 0, tzinfo=UTC), 5, 11,
+            home_score=2, away_score=0, started=True, finished=True,
+        ),
+        _fixture(806, 8, datetime(2026, 10, 18, 19, 0, tzinfo=UTC), 9, 15, started=True, finished=False),
+    ]
+    covered = {int(row["team_h"]) for row in rows if row["finished"]}
+    covered.update(int(row["team_a"]) for row in rows if row["finished"])
+    filler_id = 840
+    for team_id in range(1, 16):
+        if team_id in covered:
+            continue
+        rows.append(
+            _fixture(
+                filler_id,
+                4,
+                datetime(2026, 9, 12, 15, 0, tzinfo=UTC),
+                team_id,
+                19,
+                home_score=1,
+                away_score=0,
+                started=True,
+                finished=True,
+            )
+        )
+        filler_id += 1
+    return rows
+
+
+def _squad_fixture(team_id: int) -> dict[str, Any]:
+    chosen: dict[int, dict[str, Any]] = {}
+    for row in _result_fixtures():
+        if not row["finished"]:
+            continue
+        chosen.setdefault(int(row["team_h"]), row)
+        chosen.setdefault(int(row["team_a"]), row)
+    for row in _result_fixtures():
+        if row["id"] == 804:
+            chosen[NEWCASTLE_ID] = row
+        if row["id"] == 807:
+            chosen[11] = row
+    return chosen[team_id]

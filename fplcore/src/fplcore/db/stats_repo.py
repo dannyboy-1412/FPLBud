@@ -380,3 +380,79 @@ def missing_entry_events(conn: Connection, entry_id: int, events: list[int]) -> 
         return []
     have = set(get_entry_event_picks(conn, entry_id, events))
     return [event for event in events if event not in have]
+
+
+def fixture_refresh_at(conn: Connection) -> datetime | None:
+    """When the fixtures job last stored scores. None if that job has not succeeded."""
+    row = conn.execute(
+        """
+        select finished_at
+          from ingest_runs
+         where job = 'fixtures' and ok is true and finished_at is not null
+         order by finished_at desc
+         limit 1
+        """
+    ).fetchone()
+    if row is None or row["finished_at"] is None:
+        return None
+    finished = row["finished_at"]
+    if not isinstance(finished, datetime):
+        return None
+    return finished
+
+
+def finished_team_fixtures(
+    conn: Connection,
+    season: str,
+    team_id: int,
+    venue: str,
+) -> tuple[list[dict[str, Any]], int]:
+    """Finished scored matches for one club, plus how many are still in progress.
+
+    Live and unscheduled fixtures are not in the list. The caller sorts and limits.
+    """
+    venue_sql, venue_params = _venue_filter(venue, team_id)
+    rows = conn.execute(
+        """
+        select f.id as fixture_id,
+               f.event as gw,
+               f.kickoff_time,
+               f.team_h_score as home_score,
+               f.team_a_score as away_score,
+               case when f.team_h = %s then 'home' else 'away' end as venue,
+               case when f.team_h = %s then ta.short_name else th.short_name end as opponent,
+               case when f.team_h = %s then ta.name else th.name end as opponent_name,
+               case when f.team_h = %s then f.team_h_score else f.team_a_score end as goals_for,
+               case when f.team_h = %s then f.team_a_score else f.team_h_score end as goals_against
+          from fixtures f
+          join teams th on th.season_id = f.season_id and th.id = f.team_h
+          join teams ta on ta.season_id = f.season_id and ta.id = f.team_a
+         where f.season_id = %s
+           and f.finished = true
+           and f.team_h_score is not null
+           and f.team_a_score is not null
+           and """
+        + venue_sql,
+        [team_id, team_id, team_id, team_id, team_id, season, *venue_params],
+    ).fetchall()
+    in_progress = conn.execute(
+        """
+        select count(*) as n
+          from fixtures f
+         where f.season_id = %s
+           and f.started is true
+           and f.finished = false
+           and """
+        + venue_sql,
+        [season, *venue_params],
+    ).fetchone()
+    playing = int(in_progress["n"]) if in_progress else 0
+    return [dict(row) for row in rows], playing
+
+
+def _venue_filter(venue: str, team_id: int) -> tuple[str, list[Any]]:
+    if venue == "home":
+        return "f.team_h = %s", [team_id]
+    if venue == "away":
+        return "f.team_a = %s", [team_id]
+    return "(f.team_h = %s or f.team_a = %s)", [team_id, team_id]

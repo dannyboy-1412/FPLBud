@@ -1,7 +1,19 @@
 # Chat tools roadmap: more accurate, fewer rounds
 
-**What this is:** proposals for new chat tools, upgrades to the existing 13, and a few harness changes that are not tools. The aim is answers that are right more often and arrive in fewer model rounds.
-**Basis:** the code on 6 Nov 2026: `api/src/api/chat/tools/*`, `fplcore/src/fplcore/chat/*`, `api/src/api/services.py`, `db/schema.sql`, `evals/chat/cases/*.json` and `docs/CHATBOT_HARNESS_SPEC.md`. Nothing here has been built or measured. Round counts in §3 come from reading the prompt and the tools, not from traces.
+**What this is:** proposals for new chat tools, upgrades to the existing tools, and a few changes that are not tools. The aim is answers that are right more often and arrive in fewer model rounds.
+**Basis:** sections 1 to 8 are the 6 Nov 2026 proposals. Several of those tools have since shipped. The rule below is how to cover a new kind of question.
+
+---
+
+## Cover a question by the data it needs
+
+Do not add a tool for each phrasing. Group questions by the rows they need, then do one of three things.
+
+1. If a tool already returns those rows, extend that tool. `get_player_record` covers one player's points, home and away, and fixture difficulty. `get_fixtures` covers the upcoming window, blanks and doubles.
+2. If the rows are already in Postgres and no tool returns them, add one bounded read. `get_team_results(team, venue, last_n)` is that read for finished current-season scores. It returns the matches and the W-D-L, goals and clean sheets, so the model does not add them up. Aliases such as Newcastle, NEW and Toon resolve on that tool.
+3. If the feed is not stored, ingest it before adding a tool. Live bonus and previous seasons are in this group. The model should say the data is not available.
+
+Grade a family, not every wording. `uv run pytest -q tests/test_chat_coverage.py tests/test_team_results.py` checks the grader and the summary without a model. `uv run python -m evals.chat.runner --mode live --suite coverage` asks the model, with the real tools, on the frozen database. It checks the tool, the arguments, and that every score in the answer came back from the tool. The manual `chat-live` job runs that command. The scripted cases in `evals/chat/cases/` stay as a loop and wording check. They do not choose the tool.
 
 ---
 

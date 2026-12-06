@@ -22,6 +22,7 @@ from api.chat.tools.resolve import resolve_players
 from api.chat.tools.review import review_my_squad
 from api.chat.tools.rules import explain_topic
 from api.chat.tools.search import search_players
+from api.chat.tools.team_results import get_team_results
 from fplcore.chat.registry import BoundTool, ToolRegistry
 from fplcore.db import chat_repo
 from fplcore.settings import Settings
@@ -50,6 +51,7 @@ def tool_set() -> list[BoundTool]:
         get_best_lineup,
         review_my_squad,
         get_player_record,
+        get_team_results,
     ]
 
 

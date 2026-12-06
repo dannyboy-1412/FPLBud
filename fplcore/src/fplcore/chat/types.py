@@ -204,6 +204,7 @@ class Corpus:
     prices: set[float] = field(default_factory=set)
     projections: set[float] = field(default_factory=set)
     gws: set[int] = field(default_factory=set)
+    scores: set[str] = field(default_factory=set)
     canary: str = ""
     fallback_text: str = ""
     prompt_text: str = ""

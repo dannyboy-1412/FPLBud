@@ -70,6 +70,7 @@ class LoopFinished:
     repaired: bool
     disclaimers: list[str] = field(default_factory=list)
     error_code: str | None = None
+    finish_reason: str | None = None
 
 
 @dataclass
@@ -102,6 +103,7 @@ def tool_label(name: str, arguments: dict[str, Any] | None) -> str:
         "get_captain_options": "Checking captain options",
         "get_best_lineup": "Checking the lineup",
         "review_my_squad": "Reviewing your squad",
+        "get_team_results": "Checking results",
     }
     label = labels.get(name, "Looking that up")
     if name == "get_player" and arguments:
@@ -114,10 +116,11 @@ def tool_label(name: str, arguments: dict[str, Any] | None) -> str:
 def _summary(result: ToolResult) -> str | None:
     if not result.ok or not result.data:
         return None
-    for key in ("starters", "players", "results"):
+    counts = (("starters", "players"), ("players", "players"), ("results", "players"), ("matches", "matches"))
+    for key, noun in counts:
         value = result.data.get(key)
         if isinstance(value, list):
-            return f"{len(value)} players"
+            return f"{len(value)} {noun}"
     return None
 
 
@@ -127,7 +130,7 @@ def _tools_used(calls: list[tuple[ToolCall, ToolResult]]) -> list[dict[str, str]
         brief = call.canonical_args()
         if len(brief) > 120:
             brief = brief[:117] + "..."
-        used.append({"name": call.name, "args_brief": brief})
+        used.append({"name": call.name, "args_brief": brief, "arguments": call.canonical_args()})
     return used
 
 
@@ -232,6 +235,7 @@ async def run_turn(
         yield event
     draft = ""
     failed: LoopFailed | None = None
+    finish_reason: str | None = None
     while counters.rounds < cfg.max_rounds:
         force = (
             counters.tool_calls >= cfg.max_tool_calls
@@ -288,6 +292,7 @@ async def run_turn(
         counters.usage.add(turn.usage)
         if force or not turn.tool_calls:
             draft = turn.text
+            finish_reason = turn.finish_reason
             if turn.finish_reason == "length":
                 draft = _shorten(draft)
             break
@@ -367,6 +372,7 @@ async def run_turn(
         tool_call_count=counters.tool_calls,
         repaired=final.repaired,
         disclaimers=final.disclaimers,
+        finish_reason=finish_reason,
     )
 
 

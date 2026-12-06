@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "hooks": {
+    "beforeShellExecution": [
+      {
+        "command": "python .cursor/hooks/branch-from-current-main.py",
+        "matcher": "git(\\.exe)?(\\s+-C\\s+\\S+)?\\s+(checkout|switch|branch)\\b",
+        "timeout": 60
+      }
+    ]
+  }
+}

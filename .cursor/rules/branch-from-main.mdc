@@ -1,0 +1,22 @@
+---
+description: Start new work from an up-to-date main
+alwaysApply: true
+---
+
+# Branch from current main
+
+Before creating a branch for a new task, make `main` current and start the branch there.
+
+1. `git fetch origin main`
+2. Fast-forward local `main` when that does not discard anything:
+   - `main` is not checked out in any worktree: `git fetch origin main:main`
+   - this worktree has a clean `main` checked out: `git merge --ff-only origin/main`
+3. `git switch -c <kebab-case-name> origin/main`
+
+Stay on the current branch when this task is already on one. Do not cut a second branch.
+
+A hook blocks a branch command whose start commit does not already contain `origin/main`. Branching from a `main` that is only ahead of `origin/main` is allowed. If `main` has diverged, or uncommitted changes stop the fast-forward, stop and say so. Do not reset or discard those changes.
+
+Skip this for questions, reviews, and when the user says to stay on the current branch or to work on `main`.
+
+The shell is PowerShell. Chain commands with `;`.

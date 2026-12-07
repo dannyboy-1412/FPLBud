@@ -424,6 +424,8 @@ def ranked_players(
     team: int | None = None,
     max_cost: int | None = None,
     horizon: int = 1,
+    season_id: str | None = None,
+    next_gw: int | None = None,
 ) -> list[dict[str, Any]]:
     projections = project_players(
         conn,
@@ -432,6 +434,8 @@ def ranked_players(
         team=team,
         max_cost=max_cost,
         horizon=horizon,
+        season_id=season_id,
+        next_gw=next_gw,
     )
     return [_ranked_dict(player, rank=i) for i, player in enumerate(projections, start=1)]
 

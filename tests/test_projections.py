@@ -353,13 +353,19 @@ def test_horizon_bounds_raise_value_error() -> None:
 def test_project_players_against_frozen_world_reflects_live_status_and_parity() -> None:
     import psycopg
     from evals.chat.world.load import load_world
-    from evals.chat.world.synthetic import SEASON
+    from evals.chat.world.synthetic import NEXT_GW, SEASON
     from psycopg.rows import dict_row
 
     url = load_world()
     with psycopg.connect(url, row_factory=dict_row) as conn:
         conn.execute("set search_path to fpl, public")
-        before = project_players(conn, weights=DEFAULT_WEIGHTS, horizon=3, season_id=SEASON)
+        before = project_players(
+            conn,
+            weights=DEFAULT_WEIGHTS,
+            horizon=3,
+            season_id=SEASON,
+            next_gw=NEXT_GW,
+        )
         assert before
         lead = before[0]
         assert lead.by_gw[0].proj > 0
@@ -369,14 +375,26 @@ def test_project_players_against_frozen_world_reflects_live_status_and_parity() 
             [SEASON, lead.id],
         )
         try:
-            after = project_players(conn, weights=DEFAULT_WEIGHTS, horizon=3, season_id=SEASON)
+            after = project_players(
+                conn,
+                weights=DEFAULT_WEIGHTS,
+                horizon=3,
+                season_id=SEASON,
+                next_gw=NEXT_GW,
+            )
             updated = next(player for player in after if player.id == lead.id)
             assert updated.proj == 0.0
             assert all(gw.availability == 0.0 for gw in updated.by_gw)
 
             ranked = {
                 row["id"]: row
-                for row in ranked_players(conn, weights=DEFAULT_WEIGHTS, horizon=1)
+                for row in ranked_players(
+                    conn,
+                    weights=DEFAULT_WEIGHTS,
+                    horizon=1,
+                    season_id=SEASON,
+                    next_gw=NEXT_GW,
+                )
             }
             assert ranked[lead.id]["proj"] == 0.0
         finally:

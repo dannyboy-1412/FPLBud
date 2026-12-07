@@ -9,7 +9,6 @@ from pydantic import BaseModel, ConfigDict, Field
 from api.chat.context import pounds
 from api.chat.tools.common import ok
 from api.chat.tools.reading import lookup_as_of, matches_by_team, no_team, user_snapshot
-from api.services import load_opt_players
 from fplcore.chat.moves import Candidate, rank_replacements
 from fplcore.chat.registry import BoundTool
 from fplcore.chat.types import ToolContext, ToolResult, failure
@@ -17,6 +16,7 @@ from fplcore.constants import DEFAULT_WEIGHTS
 from fplcore.db.repos import current_season_id
 from fplcore.db.stats_repo import fixtures_for, next_gw_id
 from fplcore.optimise import PlayerOpt
+from fplcore.projections import project_players, to_squad_options
 from fplcore.rules import SquadSlot
 
 
@@ -33,18 +33,23 @@ def _run(ctx: ToolContext, args: BaseModel, conn: Any) -> ToolResult:
     snapshot = user_snapshot(ctx, conn)
     if snapshot is None:
         return no_team()
-    opts = load_opt_players(conn, snapshot, ctx.weights or DEFAULT_WEIGHTS, parsed.horizon)
+    projections = project_players(
+        conn,
+        weights=ctx.weights or DEFAULT_WEIGHTS,
+        horizon=parsed.horizon,
+        season_id=snapshot.season_id or None,
+    )
+    opts = to_squad_options(projections, snapshot)
     by_id = {player.id: player for player in opts}
     outgoing = by_id.get(parsed.out_player_id)
     if outgoing is None or not outgoing.in_squad:
         return failure("NOT_FOUND", "That player is not in the squad.", hint="Use get_my_team for the ids.")
-    teams = _team_names(conn, snapshot.season_id)
     limit = parsed.limit or 5
     cap = None if parsed.max_price_m is None else int(round(parsed.max_price_m * 10))
     ranked = rank_replacements(
         parsed.out_player_id,
         _slots(opts),
-        [_candidate(player, teams) for player in opts],
+        [_candidate(player) for player in opts],
         out_proj=_sum(outgoing),
         bank=int(snapshot.bank),
         max_price_tenths=cap,
@@ -53,11 +58,9 @@ def _run(ctx: ToolContext, args: BaseModel, conn: Any) -> ToolResult:
     if not ranked.owned:
         return failure("NOT_FOUND", "That player is not in the squad.", hint="Use get_my_team for the ids.")
     fixtures = _next_fixtures(conn, snapshot.season_id)
-    details = _details(conn, snapshot.season_id, [item.candidate.player_id for item in ranked.ranked])
     players = []
     for item in ranked.ranked:
         player = item.candidate
-        extra = details.get(player.player_id, {})
         players.append(
             {
                 "id": player.player_id,
@@ -66,8 +69,8 @@ def _run(ctx: ToolContext, args: BaseModel, conn: Any) -> ToolResult:
                 "price_m": pounds(player.cost),
                 "proj": player.proj,
                 "delta_vs_out": item.delta,
-                "own": extra.get("own", 0.0),
-                "status": extra.get("status", player.status),
+                "own": player.own,
+                "status": player.status,
                 "fixtures": fixtures.get(player.team_id, [])[:3],
             }
         )
@@ -88,48 +91,24 @@ def _slots(players: list[PlayerOpt]) -> list[SquadSlot]:
     ]
 
 
-def _candidate(player: PlayerOpt, teams: dict[int, str]) -> Candidate:
+def _candidate(player: PlayerOpt) -> Candidate:
+    projection = player.projection
     return Candidate(
         player_id=player.id,
         name=player.web_name,
         team_id=player.team_id,
-        team=teams.get(player.team_id, ""),
+        team=projection.team_short if projection is not None else "",
         position_id=player.position_id,
         cost=player.cost,
         proj=_sum(player),
-        own=0.0,
-        status="a" if player.can_in or player.in_squad else "u",
+        own=projection.selected_by_percent if projection is not None else 0.0,
+        status=projection.status if projection is not None else ("a" if player.can_in or player.in_squad else "u"),
         can_in=player.can_in,
     )
 
 
 def _sum(player: PlayerOpt) -> float:
     return round(sum(player.proj), 2)
-
-
-def _details(conn: Any, season_id: str, ids: list[int]) -> dict[int, dict[str, Any]]:
-    if not ids:
-        return {}
-    rows = conn.execute(
-        """
-        select id, status, selected_by_percent
-          from players
-         where season_id = %s and id = any(%s)
-        """,
-        [season_id, ids],
-    ).fetchall()
-    return {
-        int(row["id"]): {"status": row["status"], "own": float(row["selected_by_percent"])}
-        for row in rows
-    }
-
-
-def _team_names(conn: Any, season_id: str) -> dict[int, str]:
-    rows = conn.execute(
-        "select id, short_name from teams where season_id = %s",
-        [season_id],
-    ).fetchall()
-    return {int(row["id"]): str(row["short_name"]) for row in rows}
 
 
 def _next_fixtures(conn: Any, season_id: str) -> dict[int, list[dict[str, Any]]]:

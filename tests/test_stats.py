@@ -3,19 +3,19 @@ from fastapi import HTTPException
 
 from api.services import public_team_view
 from api.weights_query import parse_weights_query
+from fplcore.constants import DEFAULT_WEIGHTS
 from fplcore.models import ChipUsed, EntryHistoryRow
+from fplcore.projections import GameweekProjection, PlayerProjection
 from fplcore.stats.insights import defensive_leaders
 from fplcore.stats.market import price_pressure
 from fplcore.stats.report import (
     StarterOutlook,
     explain_squad_score,
     performing_players,
-    projection_for_row,
     score_starting_xi,
     squad_score_for_xi,
     xi_element_ids,
     xi_expected_points,
-    xi_projections,
 )
 from fplcore.stats.season import captain_returns, season_rows, season_summary
 from fplcore.stats.squad import template_threats
@@ -362,44 +362,80 @@ def test_squad_score_reason_for_a_short_xi() -> None:
     assert scored.reason == f"{scored.notes.added[0]} {scored.notes.short_of_10[0]}"
 
 
-def _score_row(name: str, **overrides: object) -> dict:
-    row: dict[str, object] = {
-        "web_name": name,
-        "form_score": 0.5,
-        "fixture_score": 0.5,
-        "home_score": 0.5,
-        "xgi_score": 0.5,
-        "value_score": 0.5,
-        "minutes_score": 1,
-        "minutes": 900,
-        "trend_score": 0,
-        "fixture_count": 1,
-        "status": "a",
-        "chance_of_playing_next_round": 100,
-    }
-    row.update(overrides)
-    return row
+def _projected(
+    player_id: int,
+    name: str,
+    *,
+    proj: float = 4.0,
+    fixture_count: int = 1,
+    avail: float = 1.0,
+    share: float = 1.0,
+    xgi: float = 0.5,
+) -> PlayerProjection:
+    gw1 = GameweekProjection(
+        gw=1,
+        proj=proj,
+        fixture_count=fixture_count,
+        availability=avail,
+        playing_share=share,
+        scores={
+            "form": 0.5,
+            "fixture": 0.5,
+            "home": 0.5,
+            "xgi": xgi,
+            "value": 0.5,
+            "minutes": share,
+            "trend": 0.0,
+        },
+    )
+    return PlayerProjection(
+        id=player_id,
+        web_name=name,
+        first_name="",
+        second_name="",
+        team_id=1,
+        team_short="ARS",
+        position_id=3,
+        now_cost=80,
+        selected_by_percent=10.0,
+        form=4.0,
+        status="a" if avail > 0 else "i",
+        news="",
+        chance_of_playing_next_round=int(avail * 100),
+        can_transact=True,
+        removed=False,
+        proj=proj,
+        by_gw=(gw1,),
+        effective_weights=DEFAULT_WEIGHTS,
+    )
 
 
 def test_score_starting_xi_names_the_blank_and_matches_the_number() -> None:
-    rows = {i: _score_row(f"P{i}", xgi_score=(i % 10) / 10) for i in range(1, 40)}
-    rows[1] = _score_row("Gordon", fixture_count=0)
+    players = [
+        _projected(i, f"P{i}", proj=2.0 + (i % 10) * 0.4, xgi=(i % 10) / 10)
+        for i in range(1, 40)
+    ]
+    players[0] = _projected(1, "Gordon", proj=0.0, fixture_count=0)
     xi = list(range(1, 12))
-    scored = score_starting_xi(xi, rows)
-    field = [projection_for_row(row, None) for row in rows.values()]
-    assert scored.value == squad_score_for_xi(xi_projections(xi, rows), field)
+    scored = score_starting_xi(xi, players)
+    by_id = {player.id: player for player in players}
+    field = [player.by_gw[0].proj for player in players]
+    assert scored.value == squad_score_for_xi([by_id[pid].by_gw[0].proj for pid in xi], field)
     assert "Gordon" in scored.reason
     assert "no game" in scored.reason
 
 
 def test_score_starting_xi_names_an_injury_and_a_player_without_minutes() -> None:
-    rows = {i: _score_row(f"P{i}", xgi_score=(i % 10) / 10) for i in range(1, 40)}
-    rows[1] = _score_row("Saka", status="i", chance_of_playing_next_round=0)
-    injured = score_starting_xi(list(range(1, 12)), rows)
+    players = [
+        _projected(i, f"P{i}", proj=2.0 + (i % 10) * 0.4, xgi=(i % 10) / 10)
+        for i in range(1, 40)
+    ]
+    players[0] = _projected(1, "Saka", proj=0.0, avail=0.0)
+    injured = score_starting_xi(list(range(1, 12)), players)
     assert "Saka might not play, which cuts the projected points." in injured.reason
 
-    rows[1] = _score_row("Wright", minutes=0)
-    idle = score_starting_xi(list(range(1, 12)), rows)
+    players[0] = _projected(1, "Wright", proj=0.0, share=0.0)
+    idle = score_starting_xi(list(range(1, 12)), players)
     assert "Wright has not been starting, so minutes are not expected." in idle.reason
 
 
@@ -432,28 +468,13 @@ def test_public_team_view_includes_the_squad_score_reason() -> None:
 
 
 def test_xi_expected_points_sums_projections() -> None:
-    rows = {
-        1: {
-            "web_name": "Salah",
-            "form_score": 1,
-            "fixture_score": 1,
-            "home_score": 1,
-            "xgi_score": 1,
-            "value_score": 1,
-            "minutes_score": 1,
-            "minutes": 900,
-            "trend_score": 0,
-            "fixture_count": 1,
-            "status": "a",
-            "chance_of_playing_next_round": 100,
-        }
-    }
-    result = xi_expected_points([1, 2], rows)
+    players = [_projected(1, "Salah", proj=7.0)]
+    result = xi_expected_points([1, 2], players)
     assert result["players"][0]["id"] == 1
-    assert result["players"][0]["proj"] > 0
+    assert result["players"][0]["proj"] == 7.0
     assert result["players"][-1]["id"] == 2
     assert result["players"][-1]["proj"] == 0.0
-    assert result["total"] == result["players"][0]["proj"]
+    assert result["total"] == 7.0
 
 
 def test_performing_players_stay_inside_squad() -> None:

@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from api.chat.context import plan_squad_differs, pounds
 from api.chat.tools.common import ok
 from api.chat.tools.reading import lookup_as_of, no_team, user_snapshot
-from api.services import build_horizon_plan, load_opt_players
+from api.services import build_horizon_plan
 from fplcore.chat.moves import MoveInput, quote_transfers
 from fplcore.chat.registry import BoundTool
 from fplcore.chat.types import ToolContext, ToolResult, failure
@@ -16,6 +16,7 @@ from fplcore.constants import DEFAULT_WEIGHTS
 from fplcore.db import chat_repo
 from fplcore.db.repos import latest_succeeded_run
 from fplcore.optimise import PlayerOpt
+from fplcore.projections import project_players, to_squad_options
 from fplcore.rules import IncomingPlayer, SquadSlot
 
 
@@ -121,7 +122,13 @@ def _evaluate(ctx: ToolContext, args: BaseModel, conn: Any) -> ToolResult:
     snapshot = user_snapshot(ctx, conn)
     if snapshot is None:
         return no_team()
-    loaded = load_opt_players(conn, snapshot, ctx.weights or DEFAULT_WEIGHTS, parsed.horizon)
+    projections = project_players(
+        conn,
+        weights=ctx.weights or DEFAULT_WEIGHTS,
+        horizon=parsed.horizon,
+        season_id=snapshot.season_id or None,
+    )
+    loaded = to_squad_options(projections, snapshot)
     opts = {player.id: player for player in loaded}
     inputs: list[MoveInput] = []
     for move in parsed.moves:

@@ -1,16 +1,15 @@
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
 from fplcore.constants import SQUAD_SCORE_HIGH_PERCENTILE, SQUAD_SCORE_LOW_PERCENTILE
-from fplcore.metrics.combine import availability, combined_score, playing_share, projected_points
+from fplcore.projections import PlayerProjection
 from fplcore.stats.insights import in_form
 
 XI_SIZE = 11
 REPORT_TOP_N = 5
-SCORE_KEYS = ("form", "fixture", "home", "xgi", "value", "minutes", "trend")
 _STRONG_MARK = 8.0
 _UNLIKELY_AVAILABILITY = 0.5
 _EASY_FIXTURE = 0.70
@@ -33,36 +32,6 @@ def xi_element_ids(squad_players: list[dict[str, Any]]) -> list[int]:
             starters.append((pos, element))
     starters.sort(key=lambda item: item[0])
     return [element for _, element in starters[:XI_SIZE]]
-
-
-def scores_from_metric_row(row: dict[str, Any]) -> dict[str, float]:
-    return {key: float(row.get(f"{key}_score") or 0) for key in SCORE_KEYS}
-
-
-def projection_for_row(row: dict[str, Any], weights: dict[str, float] | None) -> float:
-    season_minutes = int(row["minutes"]) if "minutes" in row and row["minutes"] is not None else None
-    return projected_points(
-        score=combined_score(scores_from_metric_row(row), weights),
-        fixture_count=int(row.get("fixture_count") or 0),
-        avail=availability(
-            chance_of_playing_next_round=row.get("chance_of_playing_next_round"),
-            status=str(row.get("status") or "a"),
-            k=1,
-        ),
-        minutes=playing_share(float(row.get("minutes_score") or 0), season_minutes),
-    )
-
-
-def xi_projections(
-    xi_ids: list[int],
-    rows_by_id: dict[int, dict[str, Any]],
-    weights: dict[str, float] | None = None,
-) -> list[float]:
-    projections: list[float] = []
-    for pid in xi_ids[:XI_SIZE]:
-        row = rows_by_id.get(pid)
-        projections.append(projection_for_row(row, weights) if row else 0.0)
-    return projections
 
 
 def _percentile(values: list[float], pct: float) -> float:
@@ -153,53 +122,34 @@ def explain_squad_score(starters: list[StarterOutlook], field: list[float]) -> S
 
 
 def score_starting_xi(
-    xi_ids: list[int],
-    rows_by_id: dict[int, dict[str, Any]],
-    weights: dict[str, float] | None = None,
+    xi_ids: Sequence[int],
+    projections: Sequence[PlayerProjection],
 ) -> SquadScore:
-    """Score the next-gameweek XI from metric rows, with a reason."""
-    ids = xi_ids[:XI_SIZE]
-    projections = xi_projections(ids, rows_by_id, weights)
-    field = [projection_for_row(row, weights) for row in rows_by_id.values()]
-    outlooks = [
-        _outlook(rows_by_id.get(player_id), projection)
-        for player_id, projection in zip(ids, projections, strict=True)
-    ]
+    """Score the next-gameweek XI from player projections, with a reason."""
+    by_id = {player.id: player for player in projections}
+    field = [player.by_gw[0].proj for player in projections if player.by_gw]
+    outlooks = [_outlook(by_id.get(player_id)) for player_id in xi_ids[:XI_SIZE]]
     return explain_squad_score(outlooks, field)
 
 
-def _outlook(row: dict[str, Any] | None, projection: float) -> StarterOutlook:
-    if row is None:
-        return StarterOutlook(name="", projection=projection, unlikely=True)
-    fixture_count = int(row.get("fixture_count") or 0)
-    season_minutes = int(row["minutes"]) if row.get("minutes") is not None else None
-    share = playing_share(float(row.get("minutes_score") or 0), season_minutes)
-    avail = availability(
-        chance_of_playing_next_round=row.get("chance_of_playing_next_round"),
-        status=str(row.get("status") or "a"),
-        k=1,
-    )
-    blank = fixture_count <= 0
-    not_starting = not blank and share <= 0
-    unlikely = not blank and not not_starting and avail <= _UNLIKELY_AVAILABILITY
+def _outlook(player: PlayerProjection | None) -> StarterOutlook:
+    if player is None or not player.by_gw:
+        return StarterOutlook(name="", projection=0.0, unlikely=True)
+    gw1 = player.by_gw[0]
+    blank = gw1.fixture_count <= 0
+    not_starting = not blank and gw1.playing_share <= 0
+    unlikely = not blank and not not_starting and gw1.availability <= _UNLIKELY_AVAILABILITY
     return StarterOutlook(
-        name=str(row.get("web_name") or ""),
-        projection=projection,
+        name=player.web_name,
+        projection=gw1.proj,
         blank=blank,
         unlikely=unlikely,
         not_starting=not_starting,
-        form=_optional_score(row, "form_score"),
-        fixture=_optional_score(row, "fixture_score"),
-        xgi=_optional_score(row, "xgi_score"),
-        minutes_security=_optional_score(row, "minutes_score"),
+        form=gw1.scores.get("form"),
+        fixture=gw1.scores.get("fixture"),
+        xgi=gw1.scores.get("xgi"),
+        minutes_security=gw1.scores.get("minutes"),
     )
-
-
-def _optional_score(row: dict[str, Any], key: str) -> float | None:
-    raw = row.get(key)
-    if raw is None:
-        return None
-    return float(raw)
 
 
 def _playing_field(field: list[float]) -> list[float]:
@@ -565,19 +515,19 @@ def _finish(clause: str) -> str:
 
 
 def xi_expected_points(
-    xi_ids: list[int],
-    rows_by_id: dict[int, dict[str, Any]],
-    weights: dict[str, float] | None = None,
+    xi_ids: Sequence[int],
+    projections: Sequence[PlayerProjection],
 ) -> dict[str, Any]:
+    by_id = {player.id: player for player in projections}
     players: list[dict[str, Any]] = []
     total = 0.0
     for pid in xi_ids:
-        row = rows_by_id.get(pid)
-        if row is None:
+        player = by_id.get(pid)
+        if player is None or not player.by_gw:
             players.append({"id": pid, "web_name": str(pid), "proj": 0.0})
             continue
-        proj = projection_for_row(row, weights)
-        players.append({"id": pid, "web_name": row["web_name"], "proj": round(proj, 2)})
+        proj = player.by_gw[0].proj
+        players.append({"id": pid, "web_name": player.web_name, "proj": round(proj, 2)})
         total += proj
     players.sort(key=lambda p: float(p["proj"]), reverse=True)
     return {"total": round(total, 1), "players": players}

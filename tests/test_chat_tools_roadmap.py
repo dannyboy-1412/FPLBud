@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import re
 from datetime import UTC, datetime
-from typing import Any, get_args
+from typing import get_args
 
 from pydantic import BaseModel, ConfigDict
 
@@ -13,8 +13,6 @@ from api.chat.tools.market import MarketArgs, get_market_movers
 from api.chat.tools.plan import shape_saved_plan
 from api.chat.tools.preference import PreferenceKey
 from api.chat.tools.rules import TopicName
-from api.services import ranked_players
-from fplcore.chat.cache import TurnCache, activate_cache, reset_cache
 from fplcore.chat.knowledge import TOPICS
 from fplcore.chat.loop import LoopFinished, run_turn
 from fplcore.chat.moves import Candidate, MoveInput, quote_transfers, rank_replacements
@@ -272,29 +270,6 @@ def test_ticker_marks_blanks_and_sorts_by_ease() -> None:
     assert ticker["blanks"]["9"] == ["CHE"]
     assert ticker["doubles"] == {}
     assert [club["team"] for club in ticker["clubs"]] == ["ARS", "MCI", "CHE"]
-
-
-def test_ranked_players_queries_once_for_a_turn(monkeypatch: Any) -> None:
-    calls: list[int | None] = []
-
-    def fake(conn: object, **kwargs: object) -> list[dict[str, object]]:
-        del conn
-        calls.append(kwargs.get("position"))  # type: ignore[arg-type]
-        return [
-            {"id": 1, "position_id": 4, "team_id": 2, "now_cost": 100, "proj": 5.0},
-            {"id": 2, "position_id": 3, "team_id": 2, "now_cost": 80, "proj": 4.0},
-        ]
-
-    monkeypatch.setattr("api.services._ranked_query", fake)
-    token = activate_cache(TurnCache(data_version=4))
-    try:
-        forwards = ranked_players(None, weights={"form": 1.0}, position=4, horizon=1)  # type: ignore[arg-type]
-        mids = ranked_players(None, weights={"form": 1.0}, position=3, horizon=1)  # type: ignore[arg-type]
-    finally:
-        reset_cache(token)
-    assert calls == [None]
-    assert [row["id"] for row in forwards] == [1]
-    assert [row["id"] for row in mids] == [2]
 
 
 async def test_captain_question_prefetches_before_the_model() -> None:

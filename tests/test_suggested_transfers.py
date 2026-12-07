@@ -105,7 +105,7 @@ def _wire(monkeypatch: pytest.MonkeyPatch, squad: list[dict]) -> dict:
     monkeypatch.setattr(services, "load_merged_entry", load)
     monkeypatch.setattr(services, "snapshot_from_cache", lambda *args, **kwargs: _snapshot(squad))
     monkeypatch.setattr(services, "current_season_id", lambda conn: "2026/27")
-    monkeypatch.setattr(services, "_transfer_opts", lambda conn, snapshot, weights: [])
+    monkeypatch.setattr(services, "_transfer_opts", lambda conn, snapshot, weights: [object()])
     monkeypatch.setattr(services.stats_repo, "next_gw_id", lambda conn, season_id: 12)
     monkeypatch.setattr(services, "_transfer_fixtures", lambda conn, season_id, next_gw: {})
     monkeypatch.setattr(services, "get_suggested_transfers", get)

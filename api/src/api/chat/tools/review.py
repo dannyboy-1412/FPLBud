@@ -9,7 +9,7 @@ from pydantic import BaseModel
 from api.chat.tools.common import NoArgs, ok
 from api.chat.tools.lineup import lineup_payload
 from api.chat.tools.reading import lookup_as_of, matches_by_team, no_team, user_snapshot
-from api.services import compute_squad_score, load_opt_players, squad_stats_payload
+from api.services import compute_squad_score, squad_stats_payload
 from fplcore.chat.moves import Candidate, rank_replacements
 from fplcore.chat.registry import BoundTool
 from fplcore.chat.types import ToolContext, ToolResult
@@ -17,6 +17,7 @@ from fplcore.constants import DEFAULT_WEIGHTS
 from fplcore.db.repos import current_season_id
 from fplcore.db.stats_repo import fixtures_for, next_gw_id
 from fplcore.optimise import PlayerOpt
+from fplcore.projections import project_players, to_squad_options
 from fplcore.rules import SquadSlot
 from fplcore.team_import import TeamSnapshot
 
@@ -26,14 +27,16 @@ def _run(ctx: ToolContext, args: BaseModel, conn: Any) -> ToolResult:
     snapshot = user_snapshot(ctx, conn)
     if snapshot is None:
         return no_team()
-    snapshot.squad_players = [
-        {"element": int(pick["element"]), "position": int(pick.get("position") or 0)}
-        for pick in snapshot.picks
-    ]
     score = compute_squad_score(conn, snapshot)
     weights = ctx.weights or DEFAULT_WEIGHTS
     stats = squad_stats_payload(conn, {"picks": snapshot.picks}, weights)
-    opts = load_opt_players(conn, snapshot, weights, 3)
+    projections = project_players(
+        conn,
+        weights=weights,
+        horizon=3,
+        season_id=snapshot.season_id or None,
+    )
+    opts = to_squad_options(projections, snapshot)
     by_id = {player.id: player for player in opts}
     lineup = lineup_payload(ctx, conn)
     changes = lineup.get("changes_vs_current", []) if isinstance(lineup, dict) else []
@@ -97,16 +100,17 @@ def _weakest(
 
 
 def _candidate(player: PlayerOpt) -> Candidate:
+    projection = player.projection
     return Candidate(
         player_id=player.id,
         name=player.web_name,
         team_id=player.team_id,
-        team="",
+        team=projection.team_short if projection is not None else "",
         position_id=player.position_id,
         cost=player.cost,
         proj=round(sum(player.proj), 2),
-        own=0.0,
-        status="a",
+        own=projection.selected_by_percent if projection is not None else 0.0,
+        status=projection.status if projection is not None else "a",
         can_in=player.can_in,
     )
 

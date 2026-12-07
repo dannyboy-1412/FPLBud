@@ -8,7 +8,6 @@ from pydantic import BaseModel
 
 from api.chat.tools.common import NoArgs, ok
 from api.chat.tools.reading import lookup_as_of, no_team, user_snapshot
-from api.services import load_opt_players
 from fplcore.chat.cache import current_cache
 from fplcore.chat.registry import BoundTool
 from fplcore.chat.types import ToolContext, ToolResult, failure
@@ -23,6 +22,7 @@ from fplcore.lineup import (
     validate_lineup,
 )
 from fplcore.optimise import PlayerOpt
+from fplcore.projections import project_players, to_squad_options
 
 
 def _run(ctx: ToolContext, args: BaseModel, conn: Any) -> ToolResult:
@@ -51,7 +51,13 @@ def _compute(ctx: ToolContext, conn: Any) -> dict[str, Any] | ToolResult:
     if snapshot is None:
         return no_team()
     weights = ctx.weights or DEFAULT_WEIGHTS
-    squad = [player for player in load_opt_players(conn, snapshot, weights, 1) if player.in_squad]
+    projections = project_players(
+        conn,
+        weights=weights,
+        horizon=1,
+        season_id=snapshot.season_id or None,
+    )
+    squad = [player for player in to_squad_options(projections, snapshot) if player.in_squad]
     if len(squad) != 15:
         return failure("NO_SOLUTION", "The squad is not 15 players.", hint="Import the team again.")
     positions = {player.id: player.position_id for player in squad}

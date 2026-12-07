@@ -63,6 +63,7 @@ from fplcore.optimise import (
     pick_best_plan,
     solve_for_transfers,
 )
+from fplcore.projections import GameweekProjection, PlayerProjection
 from fplcore.settings import Settings
 from fplcore.stats.attention import fixture_runs, squad_attention
 from fplcore.stats.insights import (
@@ -75,10 +76,8 @@ from fplcore.stats.insights import (
 from fplcore.stats.market import movers_24h, price_movers, price_pressure, top_transfers
 from fplcore.stats.report import (
     performing_players,
-    projection_for_row,
-    squad_score_for_xi,
+    score_starting_xi,
     xi_expected_points,
-    xi_projections,
 )
 from fplcore.stats.season import captain_returns, season_rows, season_summary
 from fplcore.stats.squad import (
@@ -633,12 +632,51 @@ def _stats_jobs(world: World) -> list[Job]:
             ),
         )
 
+    projections = [
+        PlayerProjection(
+            id=int(row["id"]),
+            web_name=str(row["web_name"]),
+            first_name="",
+            second_name="",
+            team_id=int(row["team_id"]),
+            team_short=str(row["team_short"]),
+            position_id=int(row["position_id"]),
+            now_cost=int(row["now_cost"]),
+            selected_by_percent=float(row.get("selected_by_percent") or 0.0),
+            form=float(row.get("form") or 0.0),
+            status=str(row.get("status") or "a"),
+            news="",
+            chance_of_playing_next_round=row.get("chance_of_playing_next_round"),
+            can_transact=True,
+            removed=False,
+            proj=float(row.get("proj") or 0.0),
+            by_gw=(
+                GameweekProjection(
+                    gw=world.next_gw,
+                    proj=float(row.get("proj") or 0.0),
+                    fixture_count=int(row.get("fixture_count") or 1),
+                    availability=1.0,
+                    playing_share=1.0 if int(row.get("minutes") or 0) > 0 else 0.0,
+                    scores={
+                        "form": float(row.get("form_score") or 0.0),
+                        "fixture": float(row.get("fixture_score") or 0.0),
+                        "home": float(row.get("home_score") or 0.0),
+                        "xgi": float(row.get("xgi_score") or 0.0),
+                        "value": float(row.get("value_score") or 0.0),
+                        "minutes": float(row.get("minutes_score") or 0.0),
+                        "trend": float(row.get("trend_score") or 0.0),
+                    },
+                ),
+            ),
+            effective_weights=DEFAULT_WEIGHTS,
+        )
+        for row in world.rows_by_id.values()
+    ]
+
     def report() -> object:
-        projections = xi_projections(world.starters, world.rows_by_id, DEFAULT_WEIGHTS)
-        field = [projection_for_row(row, DEFAULT_WEIGHTS) for row in world.rows_by_id.values()]
         return (
-            squad_score_for_xi(projections, field),
-            xi_expected_points(world.starters, world.rows_by_id, DEFAULT_WEIGHTS),
+            score_starting_xi(world.starters, projections),
+            xi_expected_points(world.starters, projections),
             performing_players(cards, squad_ids),
             squad_attention(cards, squad_ids, gameweeks=run_weeks, fixtures_by_team=runs_by_team),
         )

@@ -9,7 +9,6 @@ from psycopg import Connection
 
 from fplcore.agent.queue import enqueue_run
 from fplcore.agent.runner import try_llm_cap
-from fplcore.chat.cache import current_cache, weights_key
 from fplcore.client import FplClient, FplNotFoundError
 from fplcore.constants import (
     DEFAULT_WEIGHTS,
@@ -39,15 +38,9 @@ from fplcore.lineup import (
     lineup_cache_hash,
     validate_lineup,
 )
-from fplcore.metrics.combine import (
-    availability,
-    combined_score,
-    playing_share,
-    projected_points,
-    renormalise_weights,
-)
 from fplcore.models import BootstrapStatic, Entry, EntryHistory, PicksPayload, TransferRow
 from fplcore.optimise import PlayerOpt, optimise_horizon
+from fplcore.projections import PlayerProjection, project_players, to_squad_options
 from fplcore.settings import Settings
 from fplcore.stats.attention import apply_live_flags, fixture_runs, squad_attention
 from fplcore.stats.insights import (
@@ -218,15 +211,15 @@ def public_team_view(
     }
 
 
-def _xi_metric_rows(conn: Connection, snapshot: TeamSnapshot) -> tuple[list[int], dict[int, dict[str, Any]]]:
-    xi_ids = xi_element_ids(snapshot.squad_players)
-    rows = stats_repo.next_gw_metric_rows(conn)
-    return xi_ids, {int(row["id"]): row for row in rows}
-
-
 def compute_squad_score(conn: Connection, snapshot: TeamSnapshot) -> SquadScore:
-    xi_ids, rows_by_id = _xi_metric_rows(conn, snapshot)
-    return score_starting_xi(xi_ids, rows_by_id, DEFAULT_WEIGHTS)
+    xi_ids = xi_element_ids(snapshot.squad_players or snapshot.picks)
+    projections = project_players(
+        conn,
+        weights=DEFAULT_WEIGHTS,
+        horizon=1,
+        season_id=snapshot.season_id or None,
+    )
+    return score_starting_xi(xi_ids, projections)
 
 
 def team_short_names(conn: Connection) -> dict[int, str]:
@@ -333,7 +326,18 @@ def build_horizon_plan(
     lock_ids: list[int] | None = None,
     exclude_ids: list[int] | None = None,
 ) -> dict[str, Any] | None:
-    players = load_opt_players(conn, snapshot, weights, horizon)
+    projections = project_players(
+        conn,
+        weights=weights,
+        horizon=horizon,
+        season_id=snapshot.season_id or None,
+    )
+    players = to_squad_options(
+        projections,
+        snapshot,
+        lock_ids=lock_ids,
+        exclude_ids=exclude_ids,
+    )
     if not players:
         return None
     unlimited = (snapshot.active_chip or "") in {"wildcard", "freehit"}
@@ -378,6 +382,40 @@ def meta_payload(conn: Connection) -> dict[str, Any]:
     }
 
 
+def _ranked_dict(player: PlayerProjection, *, rank: int) -> dict[str, Any]:
+    return {
+        "id": player.id,
+        "web_name": player.web_name,
+        "team_id": player.team_id,
+        "team_short": player.team_short,
+        "position_id": player.position_id,
+        "now_cost": player.now_cost,
+        "selected_by_percent": player.selected_by_percent,
+        "status": player.status,
+        "news": player.news,
+        "chance_of_playing_next_round": player.chance_of_playing_next_round,
+        "first_name": player.first_name,
+        "second_name": player.second_name,
+        "form": player.form,
+        "scores": dict(player.by_gw[0].scores) if player.by_gw else {},
+        "by_gw": [
+            {
+                "gw": gw.gw,
+                "proj": round(gw.proj, 2),
+                "fixture_count": gw.fixture_count,
+                "form": round(gw.scores.get("form", 0.0), 3),
+                "fixture": round(gw.scores.get("fixture", 0.0), 3),
+                "xgi": round(gw.scores.get("xgi", 0.0), 3),
+                "minutes": round(gw.scores.get("minutes", 0.0), 3),
+            }
+            for gw in player.by_gw
+        ],
+        "proj": round(player.proj, 2),
+        "rank": rank,
+        "effective_weights": dict(player.effective_weights),
+    }
+
+
 def ranked_players(
     conn: Connection,
     *,
@@ -387,134 +425,15 @@ def ranked_players(
     max_cost: int | None = None,
     horizon: int = 1,
 ) -> list[dict[str, Any]]:
-    cache = current_cache()
-    if cache is None:
-        return _ranked_query(
-            conn, weights=weights, position=position, team=team, max_cost=max_cost, horizon=horizon
-        )
-    key = (weights_key(weights), int(horizon), cache.data_version)
-    base = cache.ranked.get(key)
-    if base is None:
-        base = _ranked_query(conn, weights=weights, horizon=horizon)
-        cache.ranked[key] = base
-    if not position and not team and not max_cost:
-        return list(base)
-    return [row for row in base if _ranked_keep(row, position, team, max_cost)]
-
-
-def _ranked_keep(
-    row: dict[str, Any],
-    position: int | None,
-    team: int | None,
-    max_cost: int | None,
-) -> bool:
-    if position and int(row["position_id"]) != int(position):
-        return False
-    if team and int(row["team_id"]) != int(team):
-        return False
-    if max_cost and int(row["now_cost"]) > int(max_cost):
-        return False
-    return True
-
-
-def _ranked_query(
-    conn: Connection,
-    *,
-    weights: dict[str, float],
-    position: int | None = None,
-    team: int | None = None,
-    max_cost: int | None = None,
-    horizon: int = 1,
-) -> list[dict[str, Any]]:
-    season = current_season_id(conn)
-    next_gw = stats_repo.next_gw_id(conn, season)
-    w = renormalise_weights(weights)
-    sql = """
-        select p.*, t.short_name as team_short, m.form_score, m.fixture_score, m.home_score, m.xgi_score,
-               m.value_score, m.minutes_score, m.trend_score, m.fixture_count, m.availability,
-               m.computed_for_gw
-          from players p
-          join teams t on t.season_id = p.season_id and t.id = p.team_id
-          join player_metrics m on m.season_id = p.season_id and m.player_id = p.id and m.horizon = 1
-         where p.season_id = %s and m.computed_for_gw between %s and %s
-    """
-    params: list[Any] = [season, next_gw, next_gw + horizon - 1]
-    if position:
-        sql += " and p.position_id = %s"
-        params.append(position)
-    if team:
-        sql += " and p.team_id = %s"
-        params.append(team)
-    if max_cost:
-        sql += " and p.now_cost <= %s"
-        params.append(max_cost)
-    rows = list(conn.execute(sql, params))
-    grouped: dict[int, dict[str, Any]] = {}
-    for row in rows:
-        rec = grouped.setdefault(
-            int(row["id"]),
-            {
-                "id": int(row["id"]),
-                "web_name": row["web_name"],
-                "team_id": int(row["team_id"]),
-                "team_short": row["team_short"],
-                "position_id": int(row["position_id"]),
-                "now_cost": int(row["now_cost"]),
-                "selected_by_percent": float(row["selected_by_percent"]),
-                "status": row["status"],
-                "news": row["news"],
-                "chance_of_playing_next_round": row["chance_of_playing_next_round"],
-                "first_name": row["first_name"] or "",
-                "second_name": row["second_name"] or "",
-                "form": float(row["form"] or 0),
-                "scores": {},
-                "by_gw": [],
-                "proj": 0.0,
-            },
-        )
-        gw = int(row["computed_for_gw"])
-        scores = {
-            "form": float(row["form_score"] or 0),
-            "fixture": float(row["fixture_score"] or 0),
-            "home": float(row["home_score"] or 0),
-            "xgi": float(row["xgi_score"] or 0),
-            "value": float(row["value_score"] or 0),
-            "minutes": float(row["minutes_score"] or 0),
-            "trend": float(row["trend_score"] or 0),
-        }
-        if gw == next_gw:
-            rec["scores"] = scores
-        k = gw - next_gw + 1
-        points = projected_points(
-            score=combined_score(scores, w),
-            fixture_count=int(row["fixture_count"]),
-            avail=float(row["availability"] if k == 1 else availability(
-                chance_of_playing_next_round=row["chance_of_playing_next_round"],
-                status=row["status"],
-                k=k,
-            )),
-            minutes=playing_share(scores["minutes"], row.get("minutes")),
-        )
-        rec["proj"] += points
-        rec["by_gw"].append(
-            {
-                "gw": gw,
-                "proj": round(points, 2),
-                "fixture_count": int(row["fixture_count"]),
-                "form": round(scores["form"], 3),
-                "fixture": round(scores["fixture"], 3),
-                "xgi": round(scores["xgi"], 3),
-                "minutes": round(scores["minutes"], 3),
-            }
-        )
-    for rec in grouped.values():
-        rec["by_gw"].sort(key=lambda item: int(item["gw"]))
-    ranked = sorted(grouped.values(), key=lambda r: r["proj"], reverse=True)
-    for i, rec in enumerate(ranked, start=1):
-        rec["rank"] = i
-        rec["proj"] = round(rec["proj"], 2)
-        rec["effective_weights"] = w
-    return ranked
+    projections = project_players(
+        conn,
+        weights=weights,
+        position=position,
+        team=team,
+        max_cost=max_cost,
+        horizon=horizon,
+    )
+    return [_ranked_dict(player, rank=i) for i, player in enumerate(projections, start=1)]
 
 
 def player_detail(conn: Connection, player_id: int) -> dict[str, Any] | None:
@@ -551,102 +470,6 @@ def player_detail(conn: Connection, player_id: int) -> dict[str, Any] | None:
         )
     )
     return {"player": dict(player), "metrics": [dict(m) for m in metrics], "history": [dict(h) for h in history]}
-
-
-def load_opt_players(conn: Connection, snapshot: TeamSnapshot, weights: dict[str, float], horizon: int) -> list[PlayerOpt]:
-    cache = current_cache()
-    key: tuple[Any, ...] | None = None
-    if cache is not None:
-        picks = tuple(sorted(int(pick["element"]) for pick in snapshot.picks))
-        sells = tuple(sorted((str(name), int(price)) for name, price in snapshot.selling_prices.items()))
-        key = (weights_key(weights), int(horizon), cache.data_version, snapshot.season_id, picks, sells)
-        cached = cache.opt.get(key)
-        if cached is not None:
-            return cached
-    loaded = _load_opt_players(conn, snapshot, weights, horizon)
-    if cache is not None and key is not None:
-        cache.opt[key] = loaded
-    return loaded
-
-
-def _load_opt_players(
-    conn: Connection, snapshot: TeamSnapshot, weights: dict[str, float], horizon: int
-) -> list[PlayerOpt]:
-    season = snapshot.season_id
-    next_gw = stats_repo.next_gw_id(conn, season)
-    current = {int(p["element"]) for p in snapshot.picks}
-    selling = {int(k): int(v) for k, v in snapshot.selling_prices.items()}
-    rows = list(
-        conn.execute(
-            """
-            select p.id, p.web_name, p.team_id, p.position_id, p.now_cost, p.minutes, p.status,
-                   p.chance_of_playing_next_round, p.can_transact, p.removed,
-                   m.computed_for_gw, m.form_score, m.fixture_score, m.home_score, m.xgi_score,
-                   m.value_score, m.minutes_score, m.trend_score, m.fixture_count
-              from players p
-              join player_metrics m on m.season_id = p.season_id and m.player_id = p.id and m.horizon = 1
-             where p.season_id = %s and m.computed_for_gw between %s and %s
-            """,
-            [season, next_gw, next_gw + max(horizon, 1) - 1],
-        )
-    )
-    by_id: dict[int, dict[str, Any]] = {}
-    for row in rows:
-        rec = by_id.setdefault(
-            int(row["id"]),
-            {
-                "id": int(row["id"]),
-                "web_name": row["web_name"],
-                "team_id": int(row["team_id"]),
-                "position_id": int(row["position_id"]),
-                "cost": int(row["now_cost"]),
-                "sell": selling.get(int(row["id"]), int(row["now_cost"])),
-                "in_squad": int(row["id"]) in current,
-                "can_in": bool(row["can_transact"]) and not row["removed"] and row["status"] != "u",
-                "proj": {},
-                "scores_gw1": {},
-                "status": row["status"],
-                "cop": row["chance_of_playing_next_round"],
-            },
-        )
-        scores = {
-            "form": float(row["form_score"] or 0),
-            "fixture": float(row["fixture_score"] or 0),
-            "home": float(row["home_score"] or 0),
-            "xgi": float(row["xgi_score"] or 0),
-            "value": float(row["value_score"] or 0),
-            "minutes": float(row["minutes_score"] or 0),
-            "trend": float(row["trend_score"] or 0),
-        }
-        gw = int(row["computed_for_gw"])
-        k = gw - next_gw + 1
-        rec["proj"][gw] = projected_points(
-            score=combined_score(scores, weights),
-            fixture_count=int(row["fixture_count"]),
-            avail=availability(chance_of_playing_next_round=row["chance_of_playing_next_round"], status=row["status"], k=max(k, 1)),
-            minutes=playing_share(scores["minutes"], row.get("minutes")),
-        )
-        if gw == next_gw:
-            rec["scores_gw1"] = scores
-    out: list[PlayerOpt] = []
-    for rec in by_id.values():
-        proj = [float(rec["proj"].get(next_gw + i, 0.0)) for i in range(max(horizon, 1))]
-        out.append(
-            PlayerOpt(
-                id=rec["id"],
-                web_name=rec["web_name"],
-                team_id=rec["team_id"],
-                position_id=rec["position_id"],
-                cost=rec["cost"],
-                sell=rec["sell"],
-                in_squad=rec["in_squad"],
-                can_in=rec["can_in"],
-                locked=False,
-                proj=proj,
-                scores_gw1=rec["scores_gw1"],
-            )
-        )
-    return out
 
 
 def suggestion_from_opt(solved: dict[str, Any], snapshot: TeamSnapshot) -> dict[str, Any]:
@@ -735,33 +558,55 @@ def squad_stats_payload(conn: Connection, snapshot: dict[str, Any], weights: dic
     picks = list(snapshot.get("picks") or [])
     squad_ids = {int(p["element"]) for p in picks}
     starter_ids = {int(p["element"]) for p in picks if int(p.get("position") or 0) <= 11}
-    ranked_h1 = {int(r["id"]): r for r in ranked_players(conn, weights=weights, horizon=1)}
-    ranked_h3 = ranked_players(conn, weights=weights, horizon=3)
-    players = {int(p["id"]): p for p in stats_repo.current_player_rows(conn)}
+    projections_h3 = project_players(conn, weights=weights, horizon=3)
+    by_id = {player.id: player for player in projections_h3}
+    ranked_h3 = [_ranked_dict(player, rank=i) for i, player in enumerate(projections_h3, start=1)]
+    fallback_players = (
+        {}
+        if projections_h3
+        else {int(player["id"]): player for player in stats_repo.current_player_rows(conn)}
+    )
     fixtures = stats_repo.next_event_fixtures(conn)
     starters: list[dict[str, Any]] = []
     squad_rows: list[dict[str, Any]] = []
     for pick in picks:
         pid = int(pick["element"])
-        player = players.get(pid)
-        ranked = ranked_h1.get(pid)
-        if player is None:
-            continue
-        rec = {
-            "id": pid,
-            "web_name": player["web_name"],
-            "team_short": player["team_short"],
-            "team_id": int(player["team_id"]),
-            "position_id": int(player["position_id"]),
-            "now_cost": int(player["now_cost"]),
-            "selected_by_percent": float(player["selected_by_percent"]),
-            "status": player["status"],
-            "chance_of_playing_next_round": player["chance_of_playing_next_round"],
-            "proj": float(ranked["proj"]) if ranked else 0.0,
-            "is_captain": bool(pick.get("is_captain")),
-            "is_vice_captain": bool(pick.get("is_vice_captain")),
-            "fixtures": fixtures.get(int(player["team_id"]), []),
-        }
+        projected = by_id.get(pid)
+        if projected is not None:
+            rec = {
+                "id": pid,
+                "web_name": projected.web_name,
+                "team_short": projected.team_short,
+                "team_id": projected.team_id,
+                "position_id": projected.position_id,
+                "now_cost": projected.now_cost,
+                "selected_by_percent": projected.selected_by_percent,
+                "status": projected.status,
+                "chance_of_playing_next_round": projected.chance_of_playing_next_round,
+                "proj": round(projected.by_gw[0].proj, 2) if projected.by_gw else 0.0,
+                "is_captain": bool(pick.get("is_captain")),
+                "is_vice_captain": bool(pick.get("is_vice_captain")),
+                "fixtures": fixtures.get(projected.team_id, []),
+            }
+        else:
+            player = fallback_players.get(pid)
+            if player is None:
+                continue
+            rec = {
+                "id": pid,
+                "web_name": player["web_name"],
+                "team_short": player["team_short"],
+                "team_id": int(player["team_id"]),
+                "position_id": int(player["position_id"]),
+                "now_cost": int(player["now_cost"]),
+                "selected_by_percent": float(player["selected_by_percent"]),
+                "status": player["status"],
+                "chance_of_playing_next_round": player["chance_of_playing_next_round"],
+                "proj": 0.0,
+                "is_captain": bool(pick.get("is_captain")),
+                "is_vice_captain": bool(pick.get("is_vice_captain")),
+                "fixtures": fixtures.get(int(player["team_id"]), []),
+            }
         squad_rows.append(rec)
         if pid in starter_ids:
             starters.append(rec)
@@ -798,7 +643,13 @@ def season_stats_payload(
 
 
 def _squad_opts(conn: Connection, snapshot: TeamSnapshot, weights: dict[str, float]) -> list[PlayerOpt]:
-    loaded = {player.id: player for player in load_opt_players(conn, snapshot, weights, horizon=1)}
+    projections = project_players(
+        conn,
+        weights=weights,
+        horizon=1,
+        season_id=snapshot.season_id or None,
+    )
+    loaded = {player.id: player for player in to_squad_options(projections, snapshot)}
     opts: list[PlayerOpt] = []
     for player in snapshot.squad_players:
         element = int(player["element"])
@@ -817,7 +668,7 @@ def _squad_opts(conn: Connection, snapshot: TeamSnapshot, weights: dict[str, flo
                 in_squad=True,
                 can_in=False,
                 locked=True,
-                proj=[0.0],
+                proj=(0.0,),
                 scores_gw1={},
             )
         )
@@ -954,26 +805,13 @@ def _transfer_fixtures(conn: Connection, season_id: str, next_gw: int) -> dict[i
 
 
 def _transfer_opts(conn: Connection, snapshot: TeamSnapshot, weights: dict[str, float]) -> list[PlayerOpt]:
-    loaded = {player.id: player for player in load_opt_players(conn, snapshot, weights, horizon=PLAN_HORIZON)}
-    for player in snapshot.squad_players:
-        element = int(player["element"])
-        if element in loaded:
-            continue
-        selling = snapshot.selling_prices.get(str(element), player.get("now_cost") or 0)
-        loaded[element] = PlayerOpt(
-            id=element,
-            web_name=str(player.get("web_name") or ""),
-            team_id=int(player["team_id"]),
-            position_id=int(player["position_id"]),
-            cost=int(player.get("now_cost") or 0),
-            sell=int(selling),
-            in_squad=True,
-            can_in=False,
-            locked=False,
-            proj=[0.0] * PLAN_HORIZON,
-            scores_gw1={},
-        )
-    return list(loaded.values())
+    projections = project_players(
+        conn,
+        weights=weights,
+        horizon=PLAN_HORIZON,
+        season_id=snapshot.season_id or None,
+    )
+    return to_squad_options(projections, snapshot)
 
 
 def _transfer_incomings(conn: Connection, season_id: str, player_ids: list[int]) -> list[dict[str, Any]]:
@@ -1047,6 +885,10 @@ async def build_suggested_transfers(conn: Connection, settings: Settings, user_i
     if cached is not None and stored_advice_ok(cached, squad_ids, int(snapshot.free_transfers)):
         return cached
 
+    opts = _transfer_opts(conn, snapshot, weights)
+    if not opts:
+        raise HTTPException(status_code=503, detail="metrics not ready")
+
     allow_llm = bool(settings.llm_api_key and settings.llm_model)
     if allow_llm:
         allow_llm = try_llm_cap(conn, settings.llm_daily_call_cap)
@@ -1054,7 +896,7 @@ async def build_suggested_transfers(conn: Connection, settings: Settings, user_i
             conn.commit()
     try:
         advice = await choose_transfers(
-            _transfer_opts(conn, snapshot, weights),
+            opts,
             bank=int(snapshot.bank),
             free_transfers=int(snapshot.free_transfers),
             squad_notes=_squad_notes(snapshot.squad_players),

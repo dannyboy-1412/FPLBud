@@ -13,106 +13,14 @@ from fplcore.db.stats_repo import next_gw_id
 from fplcore.explain.factory import get_explainer
 from fplcore.explain.llm import LLMExplainer
 from fplcore.explain.protocol import HorizonResult
-from fplcore.metrics.combine import availability, combined_score, playing_share, projected_points
 from fplcore.optimise import PlayerOpt, SolvedPlan, optimise_horizon
+from fplcore.projections import project_players, to_squad_options
 from fplcore.settings import Settings, get_settings
+from fplcore.team_import import apply_overrides, snapshot_from_row
 
 
 def _plan_hash(plan: dict[str, Any]) -> str:
     return hashlib.sha256(json.dumps(plan, sort_keys=True, default=str).encode()).hexdigest()
-
-
-def _player_opts(
-    conn: Connection,
-    *,
-    snapshot: dict[str, Any],
-    weights: dict[str, float],
-    next_gw: int,
-    horizon: int,
-    lock_ids: list[int] | None = None,
-    exclude_ids: list[int] | None = None,
-) -> list[PlayerOpt]:
-    season_id = snapshot["season_id"]
-    current = {int(p["element"]) for p in snapshot["picks"]}
-    selling = {int(k): int(v) for k, v in (snapshot.get("selling_prices") or {}).items()}
-    rows = list(
-        conn.execute(
-            """
-            select p.id, p.web_name, p.team_id, p.position_id, p.now_cost, p.minutes, p.status,
-                   p.chance_of_playing_next_round, p.can_transact, p.removed,
-                   m.computed_for_gw, m.form_score, m.fixture_score, m.home_score, m.xgi_score,
-                   m.value_score, m.minutes_score, m.trend_score, m.fixture_count, m.availability
-              from players p
-              join player_metrics m on m.season_id = p.season_id and m.player_id = p.id
-             where p.season_id = %s and m.horizon = 1
-               and m.computed_for_gw between %s and %s
-            """,
-            [season_id, next_gw, next_gw + max(horizon, 6) - 1],
-        )
-    )
-    by_id: dict[int, dict[str, Any]] = {}
-    for row in rows:
-        rec = by_id.setdefault(
-            int(row["id"]),
-            {
-                "id": int(row["id"]),
-                "web_name": row["web_name"],
-                "team_id": int(row["team_id"]),
-                "position_id": int(row["position_id"]),
-                "cost": int(row["now_cost"]),
-                "sell": selling.get(int(row["id"]), int(row["now_cost"])),
-                "in_squad": int(row["id"]) in current,
-                "can_in": bool(row["can_transact"]) and not row["removed"] and row["status"] != "u",
-                "proj": {},
-                "scores_gw1": {},
-            },
-        )
-        gw = int(row["computed_for_gw"])
-        scores = {
-            "form": float(row["form_score"] or 0),
-            "fixture": float(row["fixture_score"] or 0),
-            "home": float(row["home_score"] or 0),
-            "xgi": float(row["xgi_score"] or 0),
-            "value": float(row["value_score"] or 0),
-            "minutes": float(row["minutes_score"] or 0),
-            "trend": float(row["trend_score"] or 0),
-        }
-        k = gw - next_gw + 1
-        score = combined_score(scores, weights)
-        avail = availability(
-            chance_of_playing_next_round=row["chance_of_playing_next_round"],
-            status=row["status"],
-            k=max(k, 1),
-        )
-        rec["proj"][gw] = projected_points(
-            score=score,
-            fixture_count=int(row["fixture_count"]),
-            avail=avail,
-            minutes=playing_share(scores["minutes"], row.get("minutes")),
-        )
-        if gw == next_gw:
-            rec["scores_gw1"] = scores
-    locks = set(lock_ids or [])
-    excludes = set(exclude_ids or [])
-    out: list[PlayerOpt] = []
-    for rec in by_id.values():
-        proj = [float(rec["proj"].get(next_gw + i, 0.0)) for i in range(max(horizon, 6))]
-        out.append(
-            PlayerOpt(
-                id=rec["id"],
-                web_name=rec["web_name"],
-                team_id=rec["team_id"],
-                position_id=rec["position_id"],
-                cost=rec["cost"],
-                sell=rec["sell"],
-                in_squad=rec["in_squad"],
-                can_in=rec["can_in"] and rec["id"] not in excludes,
-                locked=rec["id"] in locks,
-                proj=proj,
-                scores_gw1=rec["scores_gw1"],
-            )
-        )
-    return out
 
 
 def _player_brief(conn: Connection, player_id: int | None, season_id: str) -> dict[str, Any]:
@@ -273,12 +181,22 @@ async def run_claimed(
             "flags": snapshot_row["flags"],
             "overrides": snapshot_row["overrides"],
         }
-        next_gw = next_gw_id(conn, str(snapshot["season_id"]))
+        team_snapshot = apply_overrides(snapshot_from_row(snapshot_row), snapshot_row.get("overrides"))
+        next_gw = next_gw_id(conn, team_snapshot.season_id)
         weights = dict(run["weights"] or {})
-        unlimited = (snapshot.get("active_chip") or "") in {"wildcard", "freehit"}
+        unlimited = (team_snapshot.active_chip or "") in {"wildcard", "freehit"}
         results: dict[str, HorizonResult] = {}
         stages = [("horizon_1", 1, 25), ("horizon_3", 3, 50), ("horizon_5", 5, 75)]
-        players_h5 = _player_opts(conn, snapshot=snapshot, weights=weights, next_gw=next_gw, horizon=5)
+        projections_h5 = project_players(
+            conn,
+            weights=weights,
+            horizon=5,
+            season_id=team_snapshot.season_id,
+            next_gw=next_gw,
+        )
+        players_h5 = to_squad_options(projections_h5, team_snapshot)
+        if not players_h5:
+            raise RuntimeError("metrics not ready")
         for stage, horizon, progress in stages:
             update_progress(conn, run_id, stage=stage, progress=progress)
             conn.commit()

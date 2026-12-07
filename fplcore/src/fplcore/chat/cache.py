@@ -11,8 +11,12 @@ from typing import Any
 @dataclass
 class TurnCache:
     data_version: int | None = None
-    ranked: dict[tuple[Any, ...], list[dict[str, Any]]] = field(default_factory=dict)
-    opt: dict[tuple[Any, ...], list[Any]] = field(default_factory=dict)
+    season_id: str | None = None
+    next_gw: int | None = None
+    raw_fields: dict[tuple[str, int, int | None], Any] = field(default_factory=dict)
+    projections: dict[tuple[str, int, int | None, str], tuple[Any, ...]] = field(
+        default_factory=dict
+    )
     lineup: dict[str, Any] | None = None
     lineup_loaded: bool = False
     as_of: str | None = None

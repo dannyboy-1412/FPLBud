@@ -1,11 +1,14 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 import pulp
 
 from fplcore.constants import PREFILTER_PER_POSITION, SQUAD_MAX_PLAY, SQUAD_MIN_PLAY, SQUAD_SELECT
+from fplcore.projections import SquadOption
+
+PlayerOpt = SquadOption
 
 
 @dataclass(frozen=True)
@@ -22,21 +25,6 @@ HORIZON_SETTINGS = {
     3: HorizonSettings(n=3, delta=0.85, hit_margin=1.0, roll_value=1.0, max_hits_default=1),
     5: HorizonSettings(n=5, delta=0.85, hit_margin=0.5, roll_value=0.5, max_hits_default=2),
 }
-
-
-@dataclass
-class PlayerOpt:
-    id: int
-    web_name: str
-    team_id: int
-    position_id: int
-    cost: int
-    sell: int
-    in_squad: bool
-    can_in: bool
-    locked: bool
-    proj: list[float]
-    scores_gw1: dict[str, float]
 
 
 @dataclass
@@ -151,7 +139,7 @@ def solve_for_transfers(
 
     obj = []
     for p in players:
-        proj = p.proj + [0.0] * max(0, horizon - len(p.proj))
+        proj = [*p.proj, *([0.0] * max(0, horizon - len(p.proj)))]
         obj.append(proj[0] * (s[p.id] + c[p.id] + 0.1 * (x[p.id] - s[p.id])))
         for k in range(1, horizon):
             obj.append((delta**k) * proj[k] * x[p.id])
@@ -337,12 +325,10 @@ def optimise_horizon(
     prepared: list[PlayerOpt] = []
     for player in players:
         prepared.append(
-            PlayerOpt(
-                **{
-                    **player.__dict__,
-                    "locked": player.id in locks,
-                    "can_in": player.can_in and player.id not in excludes,
-                }
+            replace(
+                player,
+                locked=player.locked or (player.id in locks),
+                can_in=player.can_in and player.id not in excludes,
             )
         )
     current_ids = {p.id for p in prepared if p.in_squad}

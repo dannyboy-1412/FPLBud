@@ -37,12 +37,25 @@ TOPICS: dict[str, str] = {
         "Price-rise lists are pressure signals, not confirmed changes."
     ),
     "projections": (
-        "FPLBud scores each player on form, fixture difficulty (FDR blended with the opponent's recent xG), "
-        "home or away, expected goal involvement (xGI), value for money, minutes security and price trend. "
-        "Your weights in Settings blend those scores into one rating, which is turned into points per fixture. "
-        "That is scaled down by the chance of playing and is zero for a player with no minutes this season. "
+        "FPLBud scores each player on form, fixture difficulty, home or away, expected goal involvement (xGI), "
+        "value for money, minutes security and price trend. "
+        "Form uses FPL form blended with an EWMA of up to 5 appearances in the previous 5 gameweeks. "
+        "Fixture ease is FDR blended 50/50 with the opponent's recent xG over up to the last 6 finished matches, "
+        "shrunk with a 3-match league prior; fewer matches when a club has not played six. "
+        "Defenders and goalkeepers use the opponent's xG for; attackers use xG against. "
+        "xGI uses the previous 5 gameweeks blended 60/40 with the season rate, shrunk toward the position. "
+        "Minutes security is the last 6 matches as a fraction of a match, not minutes on the pitch. "
+        "Your weights blend those scores into a rating S. Points are "
+        "fixture_count × availability × minutes_share × (1 + 6 × S). "
+        "minutes_share is that 0 to 1 fraction; projected_minutes is the share times 90. "
+        "A player with no minutes this season projects zero. "
+        "The published total is not an FPL scoring card (appearance + goals + clean sheet + bonus). "
+        "For a goalkeeper or defender, a Poisson clean-sheet chance from the opponent's attacking xG "
+        "feeds the fixture score; fixture_points is that component's share of the total, not extra points. "
         "A blank gameweek projects zero and a double gameweek counts both fixtures. "
-        "It is a model estimate, not a prediction."
+        "It is a model estimate, not a prediction. "
+        "last_verified on this card is when this rules text was checked, not when the live numbers were computed. "
+        "Use get_player for the live breakdown."
     ),
 }
 

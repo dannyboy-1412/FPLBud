@@ -403,6 +403,8 @@ def _ranked_dict(player: PlayerProjection, *, rank: int) -> dict[str, Any]:
                 "gw": gw.gw,
                 "proj": round(gw.proj, 2),
                 "fixture_count": gw.fixture_count,
+                "availability": round(gw.availability, 3),
+                "playing_share": round(gw.playing_share, 3),
                 "form": round(gw.scores.get("form", 0.0), 3),
                 "fixture": round(gw.scores.get("fixture", 0.0), 3),
                 "xgi": round(gw.scores.get("xgi", 0.0), 3),

@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 from api.chat.context import pounds
+from fplcore.metrics.breakdown import minutes_fields
 
 
 def compact_player(row: dict[str, Any]) -> dict[str, Any]:
@@ -16,6 +17,21 @@ def compact_player(row: dict[str, Any]) -> dict[str, Any]:
         "proj": row.get("proj"),
         "own": row.get("selected_by_percent"),
         "status": row.get("status"),
+    }
+
+
+def chat_gw(item: dict[str, Any]) -> dict[str, Any]:
+    share = float(item.get("playing_share") or 0.0)
+    return {
+        "gw": item.get("gw"),
+        "proj": item.get("proj"),
+        "fixture_count": item.get("fixture_count"),
+        "availability": item.get("availability"),
+        "form": item.get("form"),
+        "fixture": item.get("fixture"),
+        "xgi": item.get("xgi"),
+        **minutes_fields(share),
+        "matches": item.get("matches") or [],
     }
 
 

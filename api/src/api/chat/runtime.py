@@ -35,7 +35,7 @@ from fplcore.chat.events import (
     UsageEvent,
 )
 from fplcore.chat.guard import GroundingFinaliser, input_check, sanitise_text
-from fplcore.chat.loop import LoopFailed, LoopFinished, run_turn
+from fplcore.chat.loop import CUTOFF_NOTE, LoopFailed, LoopFinished, run_turn
 from fplcore.chat.model import OpenAICompatClient
 from fplcore.chat.prompt import PROMPT_VERSION, RULES_VERSION
 from fplcore.chat.registry import ToolRegistry
@@ -396,6 +396,7 @@ class ChatRuntime:
                 tools_used=[ToolUse(name=item["name"], args_brief=item["args_brief"]) for item in outcome.tools_used],
                 grounding=outcome.grounding,
                 disclaimers=list(outcome.disclaimers),
+                truncated=outcome.truncated,
             )
             for proposal in proposals:
                 yield proposal
@@ -407,10 +408,11 @@ class ChatRuntime:
             raise
         finally:
             logger.info(
-                "chat turn user=%s turn=%s status=%s in=%s out=%s",
+                "chat turn user=%s turn=%s status=%s finish=%s in=%s out=%s",
                 _hash(prepared.user_id, self.settings),
                 prepared.turn_id,
                 "ok" if finished else "incomplete",
+                outcome.finish_reason if outcome is not None else "-",
                 meter.input_tokens,
                 meter.output_tokens,
             )
@@ -700,6 +702,7 @@ async def _replay(prepared: Prepared) -> AsyncIterator[ChatEvent]:
         citations=_citations(prepared.citations),
         tools_used=[ToolUse(name=item["name"], args_brief=item["args_brief"]) for item in prepared.tools_used],
         grounding=grounding,  # type: ignore[arg-type]
+        truncated=CUTOFF_NOTE in prepared.replay_text,
     )
     yield UsageEvent(turns_left_today=prepared.turns_left, tokens={"input": 0, "output": 0, "cached": 0})
     yield DoneEvent(turn_id=prepared.turn_id, status="ok" if grounding != "fallback" else "fallback")

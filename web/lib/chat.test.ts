@@ -2,7 +2,17 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { applyThreadTitle, bubbleFromStored, emptyTurn, messageFrom, plainChatText, pushSse, reduceTurn } from "./chat";
+import {
+  applyThreadTitle,
+  bubbleFromStored,
+  emptyTurn,
+  messageFrom,
+  plainChatText,
+  pushSse,
+  reduceTurn,
+  serverTitleIsReady,
+  TITLE_POLL_MS,
+} from "./chat";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const golden = readFileSync(join(here, "../../contracts/chat/sse/deadline.sse"), "utf8");
@@ -88,5 +98,16 @@ describe("chat sse", () => {
     ]);
     expect(applyThreadTitle(threads, "a", "   ")).toBe(threads);
     expect(applyThreadTitle(threads, "a", "should i captain haaland")).toBe(threads);
+  });
+
+  it("keeps polling while the server still has the truncated first message", () => {
+    const provisional = "do analysis on morgan roge";
+    expect(serverTitleIsReady(provisional, provisional)).toBeNull();
+    expect(serverTitleIsReady(provisional, "  ")).toBeNull();
+    expect(serverTitleIsReady(provisional, null)).toBeNull();
+    expect(serverTitleIsReady(provisional, " Morgan Rogers Replacements ")).toBe(
+      "Morgan Rogers Replacements",
+    );
+    expect(TITLE_POLL_MS).toEqual([5_000, 10_000, 15_000, 20_000, 25_000, 30_000]);
   });
 });

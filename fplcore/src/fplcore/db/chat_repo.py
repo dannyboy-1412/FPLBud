@@ -258,7 +258,7 @@ def claim_turn(
         user_message_id=None,
         charge=True,
         title_seed=text,
-        name_thread=_untitled(locked),
+        name_thread=_untitled(locked, opening_user_text(conn, thread_id, user_id) or text),
     )
 
 
@@ -946,6 +946,28 @@ def _open_turn(
     }
 
 
+def opening_user_text(conn: Connection, thread_id: str, user_id: str) -> str | None:
+    """First user message. A title claim matches left(this, 60)."""
+    row = _one(
+        conn,
+        """
+        select m.content
+          from chat_messages m
+          join chat_threads t on t.id = m.thread_id
+         where m.thread_id = %s
+           and t.user_id = %s
+           and m.role = 'user'
+         order by m.seq
+         limit 1
+        """,
+        [thread_id, user_id],
+    )
+    if row is None:
+        return None
+    content = row.get("content")
+    return content if isinstance(content, str) and content else None
+
+
 def claim_thread_title(conn: Connection, thread_id: str, user_id: str, source: str) -> bool:
     """Take the one title slot while the thread still shows the truncated first message."""
     row = conn.execute(
@@ -961,6 +983,18 @@ def claim_thread_title(conn: Connection, thread_id: str, user_id: str, source: s
         [thread_id, user_id, source],
     ).fetchone()
     return row is not None
+
+
+def release_thread_title(conn: Connection, thread_id: str, user_id: str) -> None:
+    """Give the title slot back when generation did not produce a usable title."""
+    conn.execute(
+        """
+        update chat_threads
+           set title_generated = false
+         where id = %s and user_id = %s and title_generated = true
+        """,
+        [thread_id, user_id],
+    )
 
 
 def set_generated_title(conn: Connection, thread_id: str, user_id: str, title: str) -> None:
@@ -989,8 +1023,13 @@ def try_title_cap(conn: Connection, cap: int) -> bool:
     return row is not None
 
 
-def _untitled(locked: dict[str, Any]) -> bool:
-    return locked.get("title") is None and not bool(locked.get("title_generated"))
+def _untitled(locked: dict[str, Any], opening: str) -> bool:
+    if bool(locked.get("title_generated")):
+        return False
+    title = locked.get("title")
+    if title is None:
+        return True
+    return title == opening[:60]
 
 
 def _release_claim(conn: Connection, *, rollback: bool) -> None:

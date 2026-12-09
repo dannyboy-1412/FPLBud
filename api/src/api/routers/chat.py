@@ -14,6 +14,7 @@ from api.chat.auth_dep import chat_user
 from api.chat.runtime import ChatRuntime, Refuse
 from api.chat.sse import frames
 from api.limiter import limiter
+from fplcore.chat.titles import write_thread_title
 from fplcore.db import chat_repo
 
 router = APIRouter()
@@ -114,6 +115,25 @@ def get_thread(request: Request, thread_id: str, user: dict[str, Any] = Depends(
             raise HTTPException(status_code=404, detail="Thread not found.")
         messages = chat_repo.visible_messages(conn, str(thread["id"]))
     return {"thread": _thread(thread), "messages": [_message(row) for row in messages]}
+
+
+@router.post("/chat/threads/{thread_id}/title")
+@limiter.limit("10/minute")
+async def name_thread(request: Request, thread_id: str, user: dict[str, Any] = Depends(chat_user)) -> dict[str, Any]:
+    runtime = _runtime(request)
+    user_id = _user_id(user)
+    _enabled(runtime, user_id)
+    tid = _thread_id(thread_id)
+    with runtime.open_conn() as conn:
+        thread = chat_repo.get_thread(conn, tid, user_id)
+    if thread is None:
+        raise HTTPException(status_code=404, detail="Thread not found.")
+    await write_thread_title(runtime.open_conn, runtime.settings, tid, user_id, "")
+    with runtime.open_conn() as conn:
+        thread = chat_repo.get_thread(conn, tid, user_id)
+    if thread is None:
+        raise HTTPException(status_code=404, detail="Thread not found.")
+    return {"title": thread.get("title")}
 
 
 @router.delete("/chat/threads/{thread_id}")

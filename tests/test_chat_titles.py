@@ -8,6 +8,7 @@ import pytest
 import respx
 
 from fplcore.chat import titles
+from fplcore.constants import CHAT_MODEL
 from fplcore.db import chat_repo
 from fplcore.settings import Settings
 
@@ -126,6 +127,28 @@ async def test_request_title_sends_the_message_as_data() -> None:
     assert question not in body["messages"][0]["content"]
     assert body["messages"][1] == {"role": "user", "content": question}
     assert seen["auth"] == "Bearer secret"
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_request_title_uses_the_chat_model_and_key_when_the_shared_ones_are_empty() -> None:
+    seen: dict[str, object] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["body"] = json.loads(request.content)
+        seen["auth"] = request.headers.get("authorization")
+        return httpx.Response(200, json={"choices": [{"message": {"content": "Back Three"}}]})
+
+    respx.post("https://openrouter.ai/api/v1/chat/completions").mock(side_effect=handler)
+    title = await titles.request_title(
+        _settings(llm_api_key="", llm_model="", llm_title_model="", chat_llm_api_key="chat-secret"),
+        "what should my back three be?",
+    )
+    body = seen["body"]
+    assert title == "Back Three"
+    assert isinstance(body, dict)
+    assert body["model"] == CHAT_MODEL
+    assert seen["auth"] == "Bearer chat-secret"
 
 
 @pytest.mark.asyncio

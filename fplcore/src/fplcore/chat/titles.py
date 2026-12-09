@@ -59,7 +59,7 @@ def sanitise_title(raw: str) -> str | None:
 
 def title_ready(settings: Settings) -> bool:
     provider = settings.llm_provider.strip().lower()
-    return bool(provider == "openrouter" and settings.llm_api_key and settings.resolved_title_model)
+    return bool(provider == "openrouter" and settings.resolved_chat_api_key and settings.resolved_title_model)
 
 
 async def request_title(
@@ -84,13 +84,13 @@ async def request_title(
         "reasoning": {"effort": "none"},
     }
     headers = {
-        "Authorization": f"Bearer {settings.llm_api_key}",
+        "Authorization": f"Bearer {settings.resolved_chat_api_key}",
         "HTTP-Referer": settings.next_public_site_url,
         "X-Title": "FPLBud",
     }
     try:
         async with httpx.AsyncClient(
-            base_url=settings.llm_base_url.rstrip("/") + "/",
+            base_url=settings.resolved_chat_base_url + "/",
             timeout=settings.llm_timeout_seconds,
             transport=transport,
             follow_redirects=False,

@@ -121,7 +121,6 @@ class ToolRegistry:
         open_conn: ConnFactory,
         db_slots: int = 4,
         optimiser_slots: int = 1,
-        max_optimiser_calls: int = 2,
         result_soft_cap: int = 1500,
         result_hard_cap: int = 3000,
         record_span: SpanRecorder | None = None,
@@ -133,7 +132,6 @@ class ToolRegistry:
         self._optimiser = asyncio.Semaphore(max(optimiser_slots, 1))
         self._flight: dict[tuple[int, str], asyncio.Future[ToolResult]] = {}
         self._flight_lock = asyncio.Lock()
-        self._max_optimiser_calls = max_optimiser_calls
         self._soft_cap = result_soft_cap
         self._hard_cap = result_hard_cap
         self._record_span = record_span
@@ -201,19 +199,10 @@ class ToolRegistry:
             self._span(turn_id, round_no, call, args, result, ctx=ctx, model=model, cached=True)
             return result
         try:
-            if call.name == OPTIMISER_TOOL and counters.optimiser_calls >= self._max_optimiser_calls:
-                result = failure(
-                    "RATE_LIMITED",
-                    "The optimiser has already run enough times this question.",
-                    hint="Use get_plan_suggestions.",
-                )
-            else:
-                started = time.perf_counter()
-                result = await self._invoke(tool, ctx, args, call.name)
-                result.duration_ms = int((time.perf_counter() - started) * 1000)
-                result = _cap_result(result, soft=self._soft_cap, hard=self._hard_cap)
-                if call.name == OPTIMISER_TOOL and result.ok:
-                    counters.optimiser_calls += 1
+            started = time.perf_counter()
+            result = await self._invoke(tool, ctx, args, call.name)
+            result.duration_ms = int((time.perf_counter() - started) * 1000)
+            result = _cap_result(result, soft=self._soft_cap, hard=self._hard_cap)
         except Exception:
             logger.exception("chat tool failed name=%s", call.name)
             result = failure("INTERNAL", "The tool failed. Answer without it.")
@@ -240,8 +229,7 @@ class ToolRegistry:
                 async with self._db_slots:
                     raw = await asyncio.wait_for(asyncio.to_thread(work), timeout=tool.timeout_s)
         except TimeoutError:
-            hint = "Use get_plan_suggestions." if name == OPTIMISER_TOOL else "Try a narrower question."
-            return failure("TIMEOUT", "That lookup took too long.", hint=hint)
+            return failure("TIMEOUT", "That lookup took too long.", hint="Try a narrower question.")
         except Exception:
             logger.exception("chat tool failed name=%s", name)
             return failure("INTERNAL", "The tool failed. Answer without it.", hint="Tell the user what is missing.")

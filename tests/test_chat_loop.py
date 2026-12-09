@@ -127,7 +127,30 @@ async def test_unknown_tool_is_an_error_result_and_then_forced() -> None:
     final = events[-1]
     assert isinstance(final, LoopFinished)
     assert "look that up" in final.text
-    assert llm.tools_sent[-1] is None
+    assert llm.tools_sent[-1] == []
+
+
+async def test_the_model_keeps_tools_until_it_answers() -> None:
+    seen: list[int] = []
+    llm = ScriptedLlm(
+        [
+            tool_turn(("c1", "get_player", {"player_id": 12})),
+            tool_turn(("c2", "get_player", {"player_id": 5})),
+            text_turn("Both checked."),
+        ]
+    )
+    events = await _collect(
+        llm,
+        _registry(_echo_tool(seen)),
+        ChatCfg(max_rounds=2, max_tool_calls=6, turn_timeout_s=30),
+    )
+    final = events[-1]
+    assert isinstance(final, LoopFinished)
+    assert final.text == "Both checked."
+    assert llm.tools_sent[0]
+    assert llm.tools_sent[1]
+    assert llm.tools_sent[2] is None
+    assert sorted(seen) == [5, 12]
 
 
 async def test_tool_cap_forces_a_final_answer() -> None:

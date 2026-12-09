@@ -36,7 +36,9 @@ def _run(ctx: ToolContext, args: BaseModel, conn: Any) -> ToolResult:
 
 get_gameweek_context = BoundTool(
     name="get_gameweek_context",
-    description="Current decision gameweek, deadline, and whether the data is stale. Call this before advice about the week.",
+    description=(
+        "The decision gameweek, its deadline, hours until that deadline, and whether stored metrics are stale."
+    ),
     args_model=NoArgs,
     handler=_run,
 )

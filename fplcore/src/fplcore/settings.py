@@ -138,7 +138,7 @@ class Settings(BaseSettings):
 
     @property
     def resolved_title_model(self) -> str:
-        return self.llm_title_model or self.llm_model
+        return self.llm_title_model or self.llm_model or CHAT_MODEL
 
     @property
     def resolved_chat_api_key(self) -> str:

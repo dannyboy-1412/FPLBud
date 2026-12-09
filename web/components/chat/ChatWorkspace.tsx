@@ -282,17 +282,19 @@ export function ChatWorkspace({
   function watchTitle(id: string, provisional: string) {
     titleWatch.current.get(id)?.();
     let stopped = false;
+    const accept = (title: string | null) => {
+      if (stopped) return;
+      const ready = serverTitleIsReady(provisional, title);
+      if (!ready) return;
+      titled.current.add(id);
+      setNotebook((current) => applyThreadTitle(current, id, ready));
+      cancel();
+    };
+    void requestThreadTitle(id).then(accept);
     const timers = TITLE_POLL_MS.map((delay) =>
       window.setTimeout(() => {
         if (stopped) return;
-        void readChatThreadTitle(id).then((title) => {
-          if (stopped) return;
-          const ready = serverTitleIsReady(provisional, title);
-          if (!ready) return;
-          titled.current.add(id);
-          setNotebook((current) => applyThreadTitle(current, id, ready));
-          cancel();
-        });
+        void readChatThreadTitle(id).then(accept);
       }, delay),
     );
     const cancel = () => {
@@ -425,6 +427,21 @@ function answerFromTurn(turn: LiveTurn, stopped: boolean): ChatBubble {
     stopped,
     steps: stopped ? turn.steps.map((step) => ({ ...step, done: true })) : [],
   };
+}
+
+async function requestThreadTitle(id: string): Promise<string | null> {
+  try {
+    const response = await fetch("/api/chat/title", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ thread_id: id }),
+    });
+    if (!response.ok) return null;
+    const body = (await response.json()) as { title?: unknown };
+    return typeof body.title === "string" ? body.title.trim() || null : null;
+  } catch {
+    return null;
+  }
 }
 
 function rememberThread(id: string) {

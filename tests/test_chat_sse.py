@@ -331,3 +331,45 @@ async def test_prepare_does_not_wait_for_a_title(monkeypatch: pytest.MonkeyPatch
     await asyncio.wait_for(started.wait(), timeout=1)
     release.set()
     await asyncio.gather(*runtime._title_tasks)
+
+
+def test_title_route_asks_the_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[tuple[object, ...]] = []
+
+    async def fake_write(*args: object) -> None:
+        seen.append(args)
+
+    monkeypatch.setattr("api.routers.chat.write_thread_title", fake_write)
+    runtime, _opens, _script = _wire(monkeypatch, _start)
+    monkeypatch.setattr(
+        "api.routers.chat.chat_repo.get_thread",
+        lambda *_a, **_k: {
+            "id": THREAD,
+            "title": "Haaland Captaincy",
+            "message_count": 1,
+            "updated_at": None,
+        },
+    )
+    with TestClient(_app(runtime)) as client:
+        response = client.post(f"/chat/threads/{THREAD}/title", headers=_auth("title"))
+    assert response.status_code == 200
+    assert response.json()["title"] == "Haaland Captaincy"
+    assert len(seen) == 1
+    assert seen[0][2] == THREAD
+    assert seen[0][3] == "user-1"
+
+
+def test_title_route_does_not_name_a_missing_thread(monkeypatch: pytest.MonkeyPatch) -> None:
+    called = False
+
+    async def fake_write(*_args: object) -> None:
+        nonlocal called
+        called = True
+
+    monkeypatch.setattr("api.routers.chat.write_thread_title", fake_write)
+    runtime, _opens, _script = _wire(monkeypatch, _start)
+    monkeypatch.setattr("api.routers.chat.chat_repo.get_thread", lambda *_a, **_k: None)
+    with TestClient(_app(runtime)) as client:
+        response = client.post(f"/chat/threads/{THREAD}/title", headers=_auth("missing"))
+    assert response.status_code == 404
+    assert called is False

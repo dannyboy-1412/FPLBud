@@ -80,15 +80,14 @@ def _optimise(ctx: ToolContext, args: BaseModel, conn: Any) -> ToolResult:
     parsed = OptimiseArgs.model_validate(args.model_dump())
     if not ctx.has_team:
         return failure("NO_TEAM_SAVED", "Save a team on the dashboard first.")
-    if not chat_repo.consume_optimiser(conn, ctx.user_id, ctx.optimiser_hourly_cap):
-        return failure(
-            "RATE_LIMITED",
-            "The optimiser has been used enough this hour.",
-            hint="Use get_plan_suggestions.",
-        )
     snapshot = user_snapshot(ctx, conn)
     if snapshot is None:
         return failure("NO_TEAM_SAVED", "Save a team on the dashboard first.")
+    if not chat_repo.consume_optimiser(conn, ctx.user_id, ctx.optimiser_hourly_cap):
+        return failure(
+            "RATE_LIMITED",
+            "The transfer solver has been used enough this hour.",
+        )
     plan = build_horizon_plan(
         conn,
         snapshot,
@@ -99,7 +98,7 @@ def _optimise(ctx: ToolContext, args: BaseModel, conn: Any) -> ToolResult:
         exclude_ids=parsed.exclude_ids,
     )
     if plan is None:
-        return failure("NO_SOLUTION", "The optimiser could not build a plan.", hint="Use get_plan_suggestions.")
+        return failure("NO_SOLUTION", "The optimiser could not build a plan.")
     raw_captain = plan.get("captain")
     captain = raw_captain if isinstance(raw_captain, dict) else {}
     return ok(
@@ -310,14 +309,22 @@ def _object(raw: object) -> dict[str, Any]:
 
 get_plan_suggestions = BoundTool(
     name="get_plan_suggestions",
-    description="The saved 1, 3 and 5 gameweek plans, with transfers, the XI, alternatives and chip advice. Chip lines are a heuristic.",
+    description=(
+        "The latest saved plans for 1, 3 and 5 gameweeks: transfers, hits, the XI, captain, alternatives, "
+        "and chip lines. Chip lines are a points threshold, not a solved chip schedule. "
+        "The result says when the plan is older than the current squad or the current data."
+    ),
     args_model=PlanArgs,
     handler=_suggestions,
 )
 
 run_transfer_optimiser = BoundTool(
     name="run_transfer_optimiser",
-    description="Re-solve transfers for horizon 1, 3 or 5. Use only when the saved plan does not answer the question. Locks and excludes are player ids.",
+    description=(
+        "A fresh transfer solve for horizon 1, 3 or 5 on the saved squad. "
+        "lock_ids stay in the squad. exclude_ids stay out. "
+        "Returns the headline, hits, captain, and transfers. Chip timing is not part of this solve."
+    ),
     args_model=OptimiseArgs,
     handler=_optimise,
     timeout_s=15.0,
@@ -325,7 +332,11 @@ run_transfer_optimiser = BoundTool(
 
 evaluate_transfers = BoundTool(
     name="evaluate_transfers",
-    description="Legality, projected delta, hit cost and net for one to three moves over 1, 3 or 5 gameweeks. Quote verdict and net_after_hits.",
+    description=(
+        "Checks one to three named moves over horizon 1, 3 or 5. "
+        "Returns whether each move is legal, the projected points delta, the hit cost, and the net after hits. "
+        "Does not search for a different squad."
+    ),
     args_model=EvaluateTransfersArgs,
     handler=_evaluate,
 )

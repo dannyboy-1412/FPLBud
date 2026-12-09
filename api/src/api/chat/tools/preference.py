@@ -65,7 +65,10 @@ def _thread(ctx: ToolContext) -> str | None:
 
 save_preference = BoundTool(
     name="save_preference",
-    description="Propose a preference for the user to confirm. Does not save it until they accept.",
+    description=(
+        "Proposes one saved preference, such as a player to avoid or a captain rule. "
+        "Nothing is stored until the user confirms it."
+    ),
     args_model=PreferenceArgs,
     handler=_run,
 )

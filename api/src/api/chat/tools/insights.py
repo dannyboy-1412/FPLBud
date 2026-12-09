@@ -109,7 +109,12 @@ def _injuries(conn: Any, season_id: str | None) -> list[dict[str, Any]]:
 
 get_insights = BoundTool(
     name="get_insights",
-    description="Shortlists. view is in_form, differentials, defensive, bonus, set_pieces, squad, availability or injuries.",
+    description=(
+        "A ranked shortlist. view in_form, differentials, defensive, bonus, or set_pieces is a league list. "
+        "view squad is ownership and template threats for the saved squad. "
+        "view availability is the flags stored on the squad snapshot. "
+        "view injuries is the league injury list, not only the user's squad."
+    ),
     args_model=InsightArgs,
     handler=_run,
 )

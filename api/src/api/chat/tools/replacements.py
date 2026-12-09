@@ -127,7 +127,10 @@ def _next_fixtures(conn: Any, season_id: str) -> dict[int, list[dict[str, Any]]]
 
 find_replacements = BoundTool(
     name="find_replacements",
-    description="Best affordable replacements for one squad player over 1, 3 or 5 gameweeks, already ranked by projected gain.",
+    description=(
+        "Affordable players who can replace one squad player, ranked by projected gain over 1, 3 or 5 gameweeks. "
+        "Uses the estimated selling price and the bank on the saved squad."
+    ),
     args_model=ReplacementArgs,
     handler=_run,
 )

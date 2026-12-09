@@ -76,7 +76,10 @@ def _sort_value(row: dict[str, Any], sort: str) -> float:
 
 search_players = BoundTool(
     name="search_players",
-    description="Search by name, position, club or max price in £m. Matches accents and surnames. Sort by proj, price, ownership or form.",
+    description=(
+        "Find players by name, position, club, or a maximum price in £m. "
+        "Matches accents and surnames. Sort by projection, price, ownership, or form."
+    ),
     args_model=SearchArgs,
     handler=_run,
 )

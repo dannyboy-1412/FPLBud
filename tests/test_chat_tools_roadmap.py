@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import re
 from datetime import UTC, datetime
 from typing import get_args
 
@@ -17,7 +16,6 @@ from fplcore.chat.knowledge import TOPICS
 from fplcore.chat.loop import LoopFinished, run_turn
 from fplcore.chat.moves import Candidate, MoveInput, quote_transfers, rank_replacements
 from fplcore.chat.names import NameRecord, fold, insert_mentioned, match_query, mentioned_in
-from fplcore.chat.prefetch import prefetch_tool
 from fplcore.chat.prompt import SYSTEM_PROMPT, ContextView
 from fplcore.chat.registry import BoundTool, ToolRegistry, null_connection, strict_schema
 from fplcore.chat.testing import ScriptedLlm, text_turn
@@ -53,20 +51,22 @@ def _players() -> list[NameRecord]:
     ]
 
 
-def test_playbook_calls_match_registered_tools() -> None:
-    playbooks = SYSTEM_PROMPT.split("# PLAYBOOKS", 1)[1].split("# ANSWER", 1)[0]
-    tools = {tool.name: tool for tool in tool_set()}
-    for name, args in re.findall(r"\b([a-z][a-z0-9_]*)\(([^)]*)\)", playbooks):
-        assert name in tools, name
-        fields = set(tools[name].args_model.model_fields)
-        for arg in [part.strip() for part in args.split(",") if part.strip()]:
-            assert arg in fields, (name, arg)
-    mentioned = set(re.findall(r"\b((?:get|evaluate|find|review|resolve|search|compare|explain|save|run)_[a-z0-9_]+)\b", playbooks))
-    assert mentioned <= set(tools)
-    assert "evaluate_transfer(" not in playbooks
-    assert "blanks_doubles" not in playbooks
-    assert "get_insights(my_squad" not in playbooks
-    assert "explain_topic(chip_advice)" not in playbooks
+def test_the_model_chooses_from_tool_descriptions() -> None:
+    lowered = SYSTEM_PROMPT.casefold()
+    assert "# playbooks" not in lowered
+    assert "fewest tools" not in lowered
+    assert "only for lock" not in lowered
+    specs = {
+        spec["function"]["name"]: spec["function"]["description"]
+        for spec in ToolRegistry(tool_set(), open_conn=null_connection).specs()
+    }
+    assert set(specs) == {tool.name for tool in tool_set()}
+    for name, description in specs.items():
+        assert len(description) > 40, name
+        text = description.casefold()
+        assert "only when" not in text
+        assert "if the user" not in text
+        assert "use only" not in text
 
 
 def test_literal_enums_are_the_registered_values() -> None:
@@ -113,19 +113,6 @@ def test_names_fold_nicknames_and_ambiguous_surnames() -> None:
     assert 'AMBIGUOUS "Martinelli"' in found.line
     updated = insert_mentioned("<context>\nSQUAD\n</context>", found.line)
     assert updated.endswith(found.line + "\n</context>")
-
-
-def test_prefetch_runs_only_a_single_read() -> None:
-    assert prefetch_tool("Who should I captain?") == "get_captain_options"
-    assert prefetch_tool("Sort my bench") == "get_best_lineup"
-    assert prefetch_tool("Should I wildcard?") == "get_plan_suggestions"
-    assert prefetch_tool("Rate my team") == "review_my_squad"
-    assert prefetch_tool("Should I play a chip?") == "get_plan_suggestions"
-    assert prefetch_tool("Captain and bench?") is None
-    assert prefetch_tool("Is Saka for Palmer worth a hit?") is None
-    assert prefetch_tool("When is the deadline?") is None
-    assert prefetch_tool("How does the Bench Boost work?") is None
-    assert prefetch_tool("How does Triple Captain work?") is None
 
 
 def test_quote_transfers_prices_the_hit_and_keeps_an_illegal_move_off_the_bank() -> None:
@@ -272,7 +259,12 @@ def test_ticker_marks_blanks_and_sorts_by_ease() -> None:
     assert [club["team"] for club in ticker["clubs"]] == ["ARS", "MCI", "CHE"]
 
 
-async def test_captain_question_prefetches_before_the_model() -> None:
+class _Horizon(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    horizon: int
+
+
+async def test_a_question_does_not_call_a_tool_before_the_model() -> None:
     seen: list[BaseModel] = []
 
     def handler(ctx: ToolContext, args: BaseModel, conn: object) -> ToolResult:
@@ -280,11 +272,11 @@ async def test_captain_question_prefetches_before_the_model() -> None:
         seen.append(args)
         return ToolResult(ok=True, data={"options": [{"id": 1, "name": "Saka", "proj": 6.0}]})
 
-    tool = BoundTool("get_captain_options", "Captain.", _NoArgs, handler)
+    tool = BoundTool("get_captain_options", "Captain ranking for the next gameweek.", _NoArgs, handler)
     events: list[object] = []
     async for event in run_turn(
         [Message(role="user", content="Who should I captain?")],
-        llm=ScriptedLlm([text_turn("Captain Saka projects 6.0 points.")]),
+        llm=ScriptedLlm([text_turn("Roll the transfer.")]),
         tools=ToolRegistry([tool], open_conn=null_connection),
         cfg=ChatCfg(max_rounds=4, max_tool_calls=6, turn_timeout_s=30),
         ctx=_ctx(),
@@ -293,7 +285,33 @@ async def test_captain_question_prefetches_before_the_model() -> None:
         events.append(event)
     final = events[-1]
     assert isinstance(final, LoopFinished)
-    assert len(seen) == 1
-    assert final.tool_call_count == 1
-    assert final.rounds == 1
-    assert final.grounding == "ok"
+    assert seen == []
+    assert final.tool_call_count == 0
+
+
+async def test_the_optimiser_can_run_more_than_twice_in_one_question() -> None:
+    seen: list[int] = []
+
+    def handler(ctx: ToolContext, args: BaseModel, conn: object) -> ToolResult:
+        del ctx, conn
+        assert isinstance(args, _Horizon)
+        seen.append(args.horizon)
+        return ToolResult(ok=True, data={"horizon": args.horizon})
+
+    tool = BoundTool("run_transfer_optimiser", "A fresh transfer solve.", _Horizon, handler)
+    registry = ToolRegistry([tool], open_conn=null_connection)
+    counters = TurnCounters()
+    for horizon in (1, 3, 5):
+        result = await registry.execute(
+            ToolCall(
+                id=f"c{horizon}",
+                name="run_transfer_optimiser",
+                arguments={"horizon": horizon},
+                raw_arguments="{}",
+            ),
+            _ctx(),
+            {},
+            counters,
+        )
+        assert result.ok
+    assert seen == [1, 3, 5]

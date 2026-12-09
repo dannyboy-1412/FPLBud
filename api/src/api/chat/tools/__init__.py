@@ -66,7 +66,6 @@ def build_registry(
         open_conn=open_conn,
         db_slots=db_slots,
         optimiser_slots=1,
-        max_optimiser_calls=2,
         result_soft_cap=settings.chat_tool_result_token_cap,
         result_hard_cap=max(settings.chat_tool_result_token_cap * 2, 3000),
         record_span=_span(settings),

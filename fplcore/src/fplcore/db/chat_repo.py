@@ -612,17 +612,16 @@ def consume_optimiser(conn: Connection, user_id: str, hourly_cap: int) -> bool:
     used = count_optimiser_calls(conn, user_id, within_seconds=3600)
     if used >= hourly_cap:
         return False
-    row = conn.execute(
+    conn.execute(
         """
         insert into chat_usage (user_id, day, optimiser_calls)
         values (%s, current_date, 1)
         on conflict (user_id, day) do update
           set optimiser_calls = chat_usage.optimiser_calls + 1
-        returning optimiser_calls
         """,
         [user_id],
-    ).fetchone()
-    return row is not None
+    )
+    return True
 
 
 def count_optimiser_calls(conn: Connection, user_id: str, *, within_seconds: int) -> int:

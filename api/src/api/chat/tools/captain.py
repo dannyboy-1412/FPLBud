@@ -116,7 +116,10 @@ def _triple(chip: dict[str, Any] | None) -> dict[str, Any] | None:
 
 get_captain_options = BoundTool(
     name="get_captain_options",
-    description="Top captain picks for the next gameweek, the saved plan's captain, the crowd pick, and triple-captain advice when that chip is available.",
+    description=(
+        "Captain ranking for the next gameweek from the saved squad, the captain on the saved plan, "
+        "the highest-owned captain in the game, and triple-captain guidance when that chip is still available."
+    ),
     args_model=NoArgs,
     handler=_run,
 )

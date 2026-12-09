@@ -16,7 +16,6 @@ from fplcore.chat.guard import (
     parse_markup,
     speak_as_advice,
 )
-from fplcore.chat.prefetch import prefetch_tool
 from fplcore.chat.prompt import FORCE_FINAL_INSTRUCTION, ContextView
 from fplcore.chat.registry import ToolRegistry
 from fplcore.chat.types import (
@@ -33,8 +32,6 @@ from fplcore.chat.types import (
 )
 
 logger = logging.getLogger("fplbud.chat")
-
-INVALID_CODES = {"INVALID_ARGUMENT", "UNKNOWN_TOOL"}
 
 
 class AnswerFinaliser(Protocol):
@@ -141,6 +138,41 @@ def _as_of(results: list[ToolResult], context: ContextView) -> str | None:
     return context.data_as_of
 
 
+@dataclass
+class _Forced:
+    text: str
+    finish_reason: str | None
+
+
+async def _forced_answer(
+    llm: LlmLike,
+    messages: list[Message],
+    *,
+    cfg: ChatCfg,
+    counters: TurnCounters,
+    round_no: int,
+) -> AsyncIterator[ChatEvent | _Forced]:
+    """One answer pass after the round budget, with the tools taken away."""
+    streamed = _Round(
+        llm,
+        [*messages, Message(role="user", content=FORCE_FINAL_INSTRUCTION)],
+        tools=None,
+        cfg=cfg,
+        round_no=round_no,
+        attempt=1,
+    )
+    async for delta in streamed:
+        yield delta
+    turn = streamed.turn
+    if streamed.error is not None or turn is None:
+        yield _Forced(text="", finish_reason=None)
+        return
+    counters.rounds += 1
+    counters.usage.add(turn.usage)
+    text = _shorten(turn.text) if turn.finish_reason == "length" else turn.text
+    yield _Forced(text=text, finish_reason=turn.finish_reason)
+
+
 class _Round:
     """Yields text deltas as they arrive, then exposes the finished ModelTurn."""
 
@@ -214,35 +246,22 @@ async def run_turn(
     canary: str = "",
     prompt_text: str = "",
 ) -> AsyncIterator[ChatEvent | LoopFinished | LoopFailed]:
-    """One user turn: model calls and tool calls until an answer or a hard limit."""
+    """One user turn. The model calls tools until it answers. A budget can force that answer."""
     checker = finaliser or IdentityFinaliser()
     counters = TurnCounters()
     seen: dict[str, ToolResult] = {}
     ran: list[tuple[ToolCall, ToolResult]] = []
     deadline = monotonic() + cfg.turn_timeout_s
     yield StatusEvent(phase="thinking")
-    async for event in _prefetch(
-        messages,
-        tools=tools,
-        ctx=ctx,
-        counters=counters,
-        seen=seen,
-        ran=ran,
-        on_round=on_round,
-        turn_id=turn_id,
-        cfg=cfg,
-    ):
-        yield event
     draft = ""
     failed: LoopFailed | None = None
     finish_reason: str | None = None
     while counters.rounds < cfg.max_rounds:
+        # The model keeps the tools until it answers. These are the only reasons to take them away.
         force = (
             counters.tool_calls >= cfg.max_tool_calls
-            or counters.invalid_streak >= 2
             or monotonic() > deadline - 5
             or counters.usage.input_tokens > cfg.turn_input_token_cap
-            or counters.rounds == cfg.max_rounds - 1
         )
         call_messages = messages
         if force:
@@ -315,7 +334,6 @@ async def run_turn(
             ]
         )
         tool_messages: list[Message] = []
-        invalid = True
         for call, result in zip(turn.tool_calls, results, strict=True):
             ran.append((call, result))
             yield ToolEnd(call_id=call.id, ok=result.ok, ms=result.duration_ms, summary=_summary(result))
@@ -327,15 +345,22 @@ async def run_turn(
             )
             messages.append(message)
             tool_messages.append(message)
-            if result.ok or (result.error and result.error.code not in INVALID_CODES):
-                invalid = False
-        if invalid:
-            counters.invalid_streak += 1
-        else:
-            counters.invalid_streak = 0
         if on_round is not None:
             await on_round(turn.as_assistant_message(), tool_messages)
         yield StatusEvent(phase="thinking")
+    if failed is None and not draft and ran:
+        async for event in _forced_answer(
+            llm,
+            messages,
+            cfg=cfg,
+            counters=counters,
+            round_no=counters.rounds + 1,
+        ):
+            if isinstance(event, _Forced):
+                draft = event.text
+                finish_reason = event.finish_reason
+            else:
+                yield event
     if failed is not None:
         yield failed
         return
@@ -392,49 +417,6 @@ def _question_text(messages: list[Message]) -> str:
             continue
         return message.content
     return ""
-
-
-async def _prefetch(
-    messages: list[Message],
-    *,
-    tools: ToolRegistry,
-    ctx: ToolContext,
-    counters: TurnCounters,
-    seen: dict[str, ToolResult],
-    ran: list[tuple[ToolCall, ToolResult]],
-    on_round: OnRound | None,
-    turn_id: int | None,
-    cfg: ChatCfg,
-) -> AsyncIterator[ChatEvent]:
-    name = prefetch_tool(_question_text(messages))
-    if name is None or not tools.has(name) or counters.tool_calls >= cfg.max_tool_calls:
-        return
-    call = ToolCall(id="prefetch-1", name=name, arguments={}, raw_arguments="{}")
-    yield StatusEvent(phase="tool")
-    yield ToolStart(call_id=call.id, name=call.name, label=tool_label(call.name, call.arguments))
-    result = await tools.execute(
-        call,
-        ctx,
-        seen,
-        counters,
-        turn_id=turn_id,
-        round_no=1,
-        model=cfg.model or None,
-    )
-    ran.append((call, result))
-    yield ToolEnd(call_id=call.id, ok=result.ok, ms=result.duration_ms, summary=_summary(result))
-    assistant = Message(role="assistant", content="", tool_calls=[call])
-    tool_message = Message(
-        role="tool",
-        content=result.to_model_text(),
-        tool_call_id=call.id,
-        name=call.name,
-    )
-    messages.append(assistant)
-    messages.append(tool_message)
-    if on_round is not None:
-        await on_round(assistant, [tool_message])
-    yield StatusEvent(phase="thinking")
 
 
 def _corpus(

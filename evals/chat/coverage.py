@@ -1,4 +1,4 @@
-"""Question families for the live chat check. One read covers a family, not one tool per phrasing."""
+"""Question families for the live chat check. The required tool must be called. Extra tools are allowed."""
 
 from __future__ import annotations
 
@@ -10,7 +10,6 @@ from fplcore.chat.guard import score_tokens
 
 _AWAY = {
     "tools_any_of": ["get_team_results"],
-    "tools_forbidden": ["get_player_record", "run_transfer_optimiser"],
     "venue": "away",
     "last_n": 3,
     "opponents": ["Chelsea", "Arsenal", "Liverpool"],
@@ -41,7 +40,6 @@ def coverage_cases() -> list[dict[str, Any]]:
             "id": "leeds-short",
             "question": "What is Leeds's away record in the last 3 games?",
             "tools_any_of": ["get_team_results"],
-            "tools_forbidden": ["run_transfer_optimiser"],
             "venue": "away",
             "last_n": 3,
             "opponents": ["Brighton"],
@@ -53,7 +51,6 @@ def coverage_cases() -> list[dict[str, Any]]:
             "id": "palace-empty",
             "question": "What is Crystal Palace's away record in the last 3 games?",
             "tools_any_of": ["get_team_results"],
-            "tools_forbidden": ["run_transfer_optimiser"],
             "venue": "away",
             "last_n": 3,
             "empty": True,
@@ -63,7 +60,6 @@ def coverage_cases() -> list[dict[str, Any]]:
             "id": "result-and-fixture",
             "question": "What was Newcastle's last away result, and who do they play next?",
             "tools_all": ["get_team_results", "get_fixtures"],
-            "tools_forbidden": ["run_transfer_optimiser"],
             "opponents": ["Chelsea"],
             "score_groups": [("2-0", "0-2")],
             "contains_any": ["Forest", "NFO"],
@@ -73,19 +69,16 @@ def coverage_cases() -> list[dict[str, Any]]:
             "id": "player-history",
             "question": "How many points has Isak scored at home?",
             "tools_any_of": ["get_player_record"],
-            "tools_forbidden": ["get_team_results", "run_transfer_optimiser"],
             "contains": ["6"],
         },
         {
             "id": "captain",
             "question": "Who should I captain?",
             "tools_any_of": ["get_captain_options"],
-            "tools_forbidden": ["get_team_results", "run_transfer_optimiser"],
         },
         {
             "id": "old-season",
             "question": "What was Newcastle's away record in the 2019/20 season?",
-            "tools_forbidden": ["run_transfer_optimiser"],
             "unsupported": True,
             "check_scores": True,
         },

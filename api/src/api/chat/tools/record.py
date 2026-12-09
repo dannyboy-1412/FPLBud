@@ -102,8 +102,9 @@ def _empty_note(player: dict[str, Any]) -> str:
 get_player_record = BoundTool(
     name="get_player_record",
     description=(
-        "One player's season points already split by fixture difficulty "
-        "(easy FDR 1-2, medium 3, hard 4-5) and by home or away."
+        "One player's current-season points split by fixture difficulty "
+        "(easy is FDR 1-2, medium is 3, hard is 4-5) and by home or away. "
+        "last_n_gws limits the window. This is one player, not a club's results."
     ),
     args_model=PlayerRecordArgs,
     handler=_run,

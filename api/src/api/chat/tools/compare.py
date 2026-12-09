@@ -72,7 +72,9 @@ def _fixtures(conn: Any, horizon: int) -> dict[int, dict[int, list[dict[str, Any
 
 compare_players = BoundTool(
     name="compare_players",
-    description="Compare two or three players over a horizon, with per-gameweek projections, fixtures and component scores.",
+    description=(
+        "Projection, fixture, and component scores for two or three players over one horizon of 1 to 5 gameweeks."
+    ),
     args_model=CompareArgs,
     handler=_run,
 )

@@ -43,7 +43,10 @@ def _run(ctx: ToolContext, args: BaseModel, conn: Any) -> ToolResult:
 
 get_market_movers = BoundTool(
     name="get_market_movers",
-    description="Who is being transferred in or out, and who is flagged to rise or fall. Not a confirmed price change.",
+    description=(
+        "Players being transferred in or out, price risers and fallers, and players under price pressure. "
+        "A likely rise or fall is pressure, not a confirmed price change."
+    ),
     args_model=MarketArgs,
     handler=_run,
 )

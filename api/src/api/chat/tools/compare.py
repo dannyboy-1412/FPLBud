@@ -5,7 +5,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from api.chat.context import pounds
-from api.chat.tools.common import ok
+from api.chat.tools.common import as_playing_share, ok
 from api.chat.tools.reading import lookup_as_of, matches_by_team, with_matches
 from api.services import ranked_players
 from fplcore.chat.registry import BoundTool
@@ -55,8 +55,11 @@ def _player(row: dict[str, Any], lookup: dict[int, dict[int, list[dict[str, Any]
         "form": scores.get("form"),
         "fixture": scores.get("fixture"),
         "xgi": scores.get("xgi"),
-        "minutes": scores.get("minutes"),
-        "by_gw": with_matches(list(row.get("by_gw") or [])[:horizon], int(row["team_id"]), lookup),
+        "playing_share": scores.get("minutes"),
+        "by_gw": [
+            as_playing_share(item)
+            for item in with_matches(list(row.get("by_gw") or [])[:horizon], int(row["team_id"]), lookup)
+        ],
     }
 
 

@@ -409,13 +409,15 @@ function userBubble(text: string): ChatBubble {
     feedback: null,
     stopped: false,
     steps: [],
+    truncated: false,
   };
 }
 
 function answerFromTurn(turn: LiveTurn, stopped: boolean): ChatBubble {
+  const text = stopped ? turn.draft : (turn.finalText ?? "");
   return {
     role: "assistant",
-    text: stopped ? turn.draft : (turn.finalText ?? ""),
+    text,
     citations: stopped ? [] : turn.citations,
     toolsUsed: stopped ? [] : turn.toolsUsed,
     dataAsOf: stopped ? null : turn.dataAsOf,
@@ -425,6 +427,7 @@ function answerFromTurn(turn: LiveTurn, stopped: boolean): ChatBubble {
     feedback: null,
     stopped,
     steps: stopped ? turn.steps.map((step) => ({ ...step, done: true })) : [],
+    truncated: !stopped && turn.truncated,
   };
 }
 

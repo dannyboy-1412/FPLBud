@@ -207,9 +207,20 @@ class OpenAICompatClient:
             "max_tokens": max_tokens,
             "stream": True,
             "stream_options": {"include_usage": True},
+            "reasoning": {"effort": "none"},
         }
         if tools:
             payload["tools"] = tools
+        try:
+            return await self._post(payload, on_text)
+        except LlmError as exc:
+            if exc.status != 400 or "reasoning" not in payload:
+                raise
+            payload.pop("reasoning")
+            logger.warning("chat completion rejected reasoning; retrying without it")
+            return await self._post(payload, on_text)
+
+    async def _post(self, payload: dict[str, Any], on_text: OnText | None) -> ModelTurn:
         emitted = False
         try:
             async with self._client.stream(
@@ -283,7 +294,7 @@ class OpenAICompatClient:
             tool_calls=calls,
             finish_reason=_finish(finish, has_tools=bool(calls)),
             usage=usage,
-            model=model,
+            model=str(payload.get("model") or self.model),
         )
 
 

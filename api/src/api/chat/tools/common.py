@@ -19,3 +19,10 @@ def ok(
     notes: list[str] | None = None,
 ) -> ToolResult:
     return ToolResult(ok=True, data=data, as_of=as_of, data_version=data_version, notes=list(notes or []))
+
+
+def as_playing_share(row: dict[str, Any]) -> dict[str, Any]:
+    item = dict(row)
+    if "minutes" in item:
+        item["playing_share"] = item.pop("minutes")
+    return item

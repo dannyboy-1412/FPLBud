@@ -96,6 +96,7 @@ export function Conversation({
                 message={message}
                 latest={index === latestAssistant}
                 arrive={index === bubbles.length - 1}
+                onRetry={index === latestAssistant && canRetry && message.truncated ? onRetry : null}
               />
             ),
           )}

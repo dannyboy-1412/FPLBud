@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { PlayerChip } from "@/components/chat/PlayerChip";
-import type { Citation } from "@/lib/chat";
+import { dropOpenMarkup, type Citation } from "@/lib/chat";
 
 const TOKEN = /(\[\[p:\d+\|[^\]]+\]\]|\*\*[^*]+\*\*)/g;
 
@@ -13,7 +13,9 @@ export function SafeMarkdown({
   citations: Citation[];
   trailing?: ReactNode;
 }) {
-  const blocks = text.split(/\n\n+/).filter((block) => block.length > 0);
+  const blocks = dropOpenMarkup(text)
+    .split(/\n\n+/)
+    .filter((block) => block.length > 0);
   if (blocks.length === 0) {
     return trailing ? <div className="chat-column">{trailing}</div> : null;
   }

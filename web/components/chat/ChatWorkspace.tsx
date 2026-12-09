@@ -14,6 +14,8 @@ import {
   pushSse,
   reduceTurn,
   bubbleFromStored,
+  serverTitleIsReady,
+  TITLE_POLL_MS,
   type ChatBubble,
   type ChatUsage,
   type LiveTurn,
@@ -66,6 +68,7 @@ export function ChatWorkspace({
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const usageRef = useRef(usage);
   const titleWatch = useRef(new Map<string, () => void>());
+  const titled = useRef(new Set<string>());
 
   useLayoutEffect(() => {
     const page = document.querySelector(".page");
@@ -119,6 +122,19 @@ export function ChatWorkspace({
     },
     [],
   );
+
+  useEffect(() => {
+    const id = thread?.id;
+    const shown = thread?.title?.trim() ?? "";
+    const opening = messages.find((item) => item.role === "user")?.content ?? "";
+    if (!id || !opening) return;
+    if (serverTitleIsReady(opening.slice(0, 60), shown)) {
+      titled.current.add(id);
+      return;
+    }
+    if (!shown) return;
+    watchTitle(id, shown);
+  }, []);
 
   function stop() {
     if (!busyRef.current) return;
@@ -248,37 +264,43 @@ export function ChatWorkspace({
     setThreadId(id);
     if (startedWithoutThread) rememberThread(id);
     const existing = notebook.find((item) => item.id === id);
+    const seed = question.slice(0, 60);
+    const provisional = existing?.title?.trim() || seed;
     setNotebook((current) => {
       const prior = current.find((item) => item.id === id);
       const next: StoredThread = {
         id,
-        title: prior?.title ?? question.slice(0, 60),
+        title: prior?.title ?? seed,
         message_count: (prior?.message_count ?? 0) + 1,
         updated_at: new Date().toISOString(),
       };
       return [next, ...current.filter((item) => item.id !== id)];
     });
-    if (!existing?.title?.trim()) watchTitle(id);
+    if (!titled.current.has(id)) watchTitle(id, provisional);
   }
 
-  function watchTitle(id: string) {
+  function watchTitle(id: string, provisional: string) {
     titleWatch.current.get(id)?.();
     let stopped = false;
-    const timers = [1200, 3000, 6000, 10000].map((delay) =>
+    const timers = TITLE_POLL_MS.map((delay) =>
       window.setTimeout(() => {
         if (stopped) return;
         void readChatThreadTitle(id).then((title) => {
-          if (stopped || !title) return;
-          setNotebook((current) => applyThreadTitle(current, id, title));
+          if (stopped) return;
+          const ready = serverTitleIsReady(provisional, title);
+          if (!ready) return;
+          titled.current.add(id);
+          setNotebook((current) => applyThreadTitle(current, id, ready));
+          cancel();
         });
       }, delay),
     );
-    const stop = () => {
+    const cancel = () => {
       stopped = true;
       for (const timer of timers) window.clearTimeout(timer);
       titleWatch.current.delete(id);
     };
-    titleWatch.current.set(id, stop);
+    titleWatch.current.set(id, cancel);
   }
 
   function retry() {

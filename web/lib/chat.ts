@@ -206,6 +206,14 @@ export function plainChatText(text: string): string {
   return text.replace(/\[\[p:\d+\|([^\]]+)\]\]/g, "$1").replace(/\*\*([^*]+)\*\*/g, "$1");
 }
 
+export const TITLE_POLL_MS = [5_000, 10_000, 15_000, 20_000, 25_000, 30_000];
+
+export function serverTitleIsReady(provisional: string, incoming: string | null): string | null {
+  const next = incoming?.trim() ?? "";
+  if (!next || next === provisional.trim()) return null;
+  return next;
+}
+
 export function applyThreadTitle(threads: StoredThread[], id: string, title: string): StoredThread[] {
   const next = title.trim();
   if (!next) return threads;

@@ -968,8 +968,7 @@ a.masthead-link[aria-current="page"] { color: var(--ink); text-decoration-color:
 
 .chat-rail-close,
 .chat-rail-toggle,
-.chat-notebook,
-.chat-expand {
+.chat-notebook {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -986,13 +985,11 @@ a.masthead-link[aria-current="page"] { color: var(--ink); text-decoration-color:
   padding: 0 8px;
 }
 
-.chat-rail-toggle,
-.chat-expand { justify-content: center; padding: 0; }
+.chat-rail-toggle { justify-content: center; padding: 0; }
 
 .chat-rail-close:hover,
 .chat-rail-toggle:hover,
-.chat-notebook:hover,
-.chat-expand:hover { background: var(--chat-hover); }
+.chat-notebook:hover { background: var(--chat-hover); }
 
 .chat-notebook,
 .chat-rail-close { display: none; }

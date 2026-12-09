@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { ArrowDown, Chats, SidebarSimple } from "@phosphor-icons/react";
+import { ArrowDown, Chats } from "@phosphor-icons/react";
 import { AssistantAnswer } from "@/components/chat/AssistantAnswer";
 import { EmptyBriefing } from "@/components/chat/EmptyBriefing";
 import { LiveAnswer } from "@/components/chat/LiveAnswer";
@@ -20,7 +20,6 @@ export function Conversation({
   teamPromise,
   onRetry,
   onOpenNotebook,
-  onExpand,
 }: {
   title: string;
   bubbles: ChatBubble[];
@@ -31,7 +30,6 @@ export function Conversation({
   teamPromise: Promise<BriefingSquad | null>;
   onRetry: () => void;
   onOpenNotebook: (() => void) | null;
-  onExpand: (() => void) | null;
 }) {
   const scrollerRef = useRef<HTMLDivElement>(null);
   const stickRef = useRef(true);
@@ -39,7 +37,7 @@ export function Conversation({
   const showLive = busy || Boolean(live.draft) || Boolean(live.error);
   const showBriefing = bubbles.length === 0 && !showLive;
   const canRetry = bubbles.some((message) => message.role === "user");
-  const showTop = !showBriefing || onOpenNotebook != null || onExpand != null;
+  const showTop = !showBriefing || onOpenNotebook != null;
   const latestAssistant = showLive ? -1 : findLastAssistant(bubbles);
 
   useEffect(() => {
@@ -74,11 +72,6 @@ export function Conversation({
             <button type="button" id="chat-open-notebook" className="chat-notebook" aria-controls="chat-notebook" onClick={onOpenNotebook}>
               <Chats size={16} weight="bold" />
               Chats
-            </button>
-          ) : null}
-          {onExpand ? (
-            <button type="button" className="chat-expand" aria-label="Expand chats" onClick={onExpand}>
-              <SidebarSimple size={18} />
             </button>
           ) : null}
           {showBriefing ? null : <h1 className="chat-title">{title}</h1>}

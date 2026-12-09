@@ -374,7 +374,6 @@ export function ChatWorkspace({
           teamPromise={teamPromise}
           onRetry={retry}
           onOpenNotebook={narrow && showRail ? () => setDrawer(true) : null}
-          onExpand={railCollapsed ? toggleRail : null}
         />
         <Composer
           inputRef={composerRef}

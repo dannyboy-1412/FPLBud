@@ -139,7 +139,10 @@ def _teams(conn: Any, season: str) -> list[dict[str, Any]]:
 
 get_fixtures = BoundTool(
     name="get_fixtures",
-    description="Fixtures for one club (view team) or a league ticker of the easiest runs, blanks and doubles (view ticker).",
+    description=(
+        "Upcoming fixtures. view team is one club. view ticker is every club's run, including blanks and doubles. "
+        "Finished scores are not included."
+    ),
     args_model=FixtureArgs,
     handler=_run,
 )

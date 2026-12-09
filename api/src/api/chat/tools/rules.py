@@ -33,8 +33,8 @@ def _run(ctx: ToolContext, args: BaseModel, conn: Any) -> ToolResult:
 explain_topic = BoundTool(
     name="explain_topic",
     description=(
-        "Official-style rules for squad, transfers, hits, chips, deadlines or prices, "
-        "and how FPLBud projects points. Quote this instead of guessing."
+        "The stored rule text for squad construction, transfers, hits, chips, deadlines, prices, "
+        "or how FPLBud turns metric scores into projected points."
     ),
     args_model=TopicArgs,
     handler=_run,

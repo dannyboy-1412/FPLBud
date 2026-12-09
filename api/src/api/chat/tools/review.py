@@ -162,7 +162,10 @@ def _threats(raw: object) -> list[dict[str, Any]]:
 
 review_my_squad = BoundTool(
     name="review_my_squad",
-    description="Squad score, flags, blank and double exposure, the two weakest starters with one replacement each, and bench changes.",
+    description=(
+        "A score for the saved squad, blank and double exposure, the two weakest starters with one replacement each, "
+        "and suggested bench changes."
+    ),
     args_model=NoArgs,
     handler=_run,
     timeout_s=15.0,

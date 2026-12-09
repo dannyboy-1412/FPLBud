@@ -87,8 +87,9 @@ def _float(value: object) -> float | None:
 get_player = BoundTool(
     name="get_player",
     description=(
-        "One player's price, status, news, last few matches, and projections over 1 to 5 gameweeks. "
-        "Not a season record by fixture difficulty."
+        "One player's price, status, news, ownership, and projected points for each of the next 1 to 5 gameweeks, "
+        "with the fixtures in that window and the last few matches. "
+        "This is not the season split by fixture difficulty or home and away."
     ),
     args_model=PlayerArgs,
     handler=_run,

@@ -110,10 +110,9 @@ def _match_label(venue: str, count: int) -> str:
 get_team_results = BoundTool(
     name="get_team_results",
     description=(
-        "Finished current-season results for one club. "
-        "venue is home, away or all. last_n is 1 to 10, default 3. "
-        "Returns the matches, W-D-L record, goals and clean sheets. "
-        "Not upcoming fixtures, and not one player's points."
+        "Finished current-season matches for one club. venue is home, away, or all. last_n is 1 to 10. "
+        "Returns the matches, the W-D-L record, goals, and clean sheets. "
+        "This is the club, not one player's points, and it is not the upcoming fixture list."
     ),
     args_model=TeamResultArgs,
     handler=_run,

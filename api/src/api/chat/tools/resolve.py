@@ -98,7 +98,10 @@ def _brief(player: NameRecord) -> dict[str, Any]:
 
 resolve_players = BoundTool(
     name="resolve_players",
-    description="Resolve up to five player names to ids. Ambiguous names return PLAYER_AMBIGUOUS with the candidates.",
+    description=(
+        "Turns up to five written player names into ids. "
+        "An ambiguous name returns the matching players instead of one id."
+    ),
     args_model=ResolveArgs,
     handler=_run,
 )

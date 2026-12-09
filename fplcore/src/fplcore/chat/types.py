@@ -169,7 +169,6 @@ class ToolContext:
 class ChatCfg:
     max_rounds: int = 6
     max_tool_calls: int = 10
-    max_optimiser_calls: int = 2
     turn_timeout_s: float = 60.0
     max_output_tokens: int = 900
     turn_input_token_cap: int = 40_000
@@ -186,8 +185,6 @@ class ChatCfg:
 class TurnCounters:
     rounds: int = 0
     tool_calls: int = 0
-    optimiser_calls: int = 0
-    invalid_streak: int = 0
     usage: Usage = field(default_factory=Usage)
 
 

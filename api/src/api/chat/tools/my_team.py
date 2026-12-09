@@ -86,7 +86,11 @@ def _series(ranked: dict[int, dict[str, Any]], player_id: int) -> list[float]:
 
 get_my_team = BoundTool(
     name="get_my_team",
-    description="The user's saved squad, bank, free transfers and flags. Does not include the FPL entry id.",
+    description=(
+        "The saved 15, bank, estimated free transfers, chips, and flags. "
+        "Picks are the last published gameweek. Transfers already made for the next deadline are not included. "
+        "Does not include the FPL entry id."
+    ),
     args_model=NoArgs,
     handler=_run,
 )

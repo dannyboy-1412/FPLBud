@@ -167,7 +167,10 @@ def _changes(
 
 get_best_lineup = BoundTool(
     name="get_best_lineup",
-    description="Suggested XI, bench order, captain and the players who differ from the published picks, with the projection difference.",
+    description=(
+        "Starting XI, bench order, and captain chosen from the players already owned, "
+        "plus who would move compared with the published picks and the projection difference."
+    ),
     args_model=NoArgs,
     handler=_run,
     timeout_s=15.0,

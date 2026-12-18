@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { AccountMenu } from "@/components/programme/AccountMenu";
 import { getSignedIn } from "@/lib/server/session";
 
 export async function AccountSlot() {
@@ -10,9 +11,5 @@ export async function AccountSlot() {
       </Link>
     );
   }
-  return (
-    <Link href="/settings" className="masthead-account" aria-label="Account settings">
-      <span className="masthead-avatar">{signedIn.initial}</span>
-    </Link>
-  );
+  return <AccountMenu initial={signedIn.initial} />;
 }

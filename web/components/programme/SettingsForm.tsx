@@ -14,7 +14,7 @@ import {
   weightsEqual,
   type PlanningSettings,
 } from "@/components/programme/settings-model";
-import { deleteAccount, saveSettings } from "@/lib/server/actions";
+import { deleteAccount, saveSettings, signOut } from "@/lib/server/actions";
 import { createClient } from "@/lib/supabase/client";
 import { applyEdition, persistEdition, readStoredEdition, type Edition } from "@/lib/edition";
 import type { Meta, Profile, Weights } from "@/lib/api";
@@ -383,12 +383,7 @@ export function SettingsForm({
               type="button"
               className="btn btn-secondary"
               disabled={signingOut}
-              onClick={() => {
-                startSignOut(async () => {
-                  await createClient().auth.signOut();
-                  window.location.href = "/";
-                });
-              }}
+              onClick={() => startSignOut(() => signOut())}
             >
               <SignOut size={16} weight="bold" aria-hidden="true" />
               {signingOut ? "Signing out..." : "Sign out"}

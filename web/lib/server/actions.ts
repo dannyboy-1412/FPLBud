@@ -14,6 +14,7 @@ import {
 } from "@/lib/api";
 import { getPublicTeam } from "@/lib/server/data";
 import { getAccessToken } from "@/lib/server/session";
+import { createClient } from "@/lib/supabase/server";
 import {
   LAST_ENTRY_COOKIE,
   LAST_ENTRY_MAX_AGE,
@@ -275,4 +276,10 @@ export async function deleteAccount(): Promise<{ error?: string }> {
   } catch {
     return { error: "Could not delete account." };
   }
+}
+
+export async function signOut(): Promise<void> {
+  const supabase = await createClient();
+  await supabase.auth.signOut();
+  redirect("/");
 }

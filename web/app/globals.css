@@ -224,7 +224,42 @@ a.masthead-link[aria-current="page"] { color: var(--ink); text-decoration-color:
   line-height: 1;
   transition: background-color 150ms var(--ease), color 150ms var(--ease);
 }
-.masthead-account:hover .masthead-avatar { background: var(--ink); color: var(--paper); }
+.masthead-account:hover .masthead-avatar,
+.masthead-account[aria-expanded="true"] .masthead-avatar { background: var(--ink); color: var(--paper); }
+button.masthead-account { padding: 0; border: 0; background: none; font: inherit; cursor: pointer; }
+.account-menu { position: relative; flex-shrink: 0; }
+.account-menu-panel {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  z-index: 50;
+  min-width: 11rem;
+  padding: 4px;
+  border: 1px solid var(--ink);
+  border-radius: 2px;
+  background: var(--paper);
+  box-shadow: 0 6px 18px rgb(0 0 0 / 0.12);
+}
+.account-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 40px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 2px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-weight: 500;
+  text-align: left;
+  text-decoration: none;
+  cursor: pointer;
+}
+.account-menu-item:hover,
+.account-menu-item:focus-visible { background: var(--paper-deep); }
+.account-menu-item:disabled { opacity: 0.6; cursor: progress; }
 .masthead-signin {
   display: inline-flex;
   align-items: center;

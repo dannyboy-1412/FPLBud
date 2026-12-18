@@ -1,7 +1,7 @@
 "use client";
 
-import Link from "next/link";
 import { useRef, useState, type KeyboardEvent } from "react";
+import { GoogleButton } from "@/components/programme/GoogleButton";
 import { Pitch } from "@/components/programme/Pitch";
 import { PitchSkeleton } from "@/components/programme/Skeletons";
 import type { PublicTeam, SuggestedTransfers, SuggestedXi, TransferOption } from "@/lib/api";
@@ -241,12 +241,10 @@ export function PitchSwitcher({ team, lineup }: { team: PublicTeam; lineup: Pitc
   return (
     <div>
       {locked ? (
-        <p className="caption mb-4">
-          <Link href="/login" className="underline">
-            Sign in
-          </Link>{" "}
-          to see a suggested starting XI and a transfer plan.
-        </p>
+        <div className="mb-4 max-w-sm">
+          <p className="caption mb-2">Save this team to see a suggested starting XI and a transfer plan.</p>
+          <GoogleButton entryId={team.entry_id} label="Save this team with Google" />
+        </div>
       ) : null}
       {tab === "suggested" && pending === "suggested" ? (
         <p className="caption mb-4" role="status" aria-live="polite">

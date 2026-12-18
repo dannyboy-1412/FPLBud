@@ -54,6 +54,7 @@ from fplcore.stats.market import movers_24h, price_movers, price_pressure, top_t
 from fplcore.stats.report import (
     SquadScore,
     score_starting_xi,
+    squad_projected_points,
     xi_element_ids,
 )
 from fplcore.stats.score_reason import request_squad_score_reason, squad_team_hash
@@ -186,6 +187,7 @@ def public_team_view(
     squad_score: float = 0.0,
     squad_score_reason: str = "",
     squad_score_notes: dict[str, list[str]] | None = None,
+    projected_points: float | None = None,
 ) -> dict[str, Any]:
     return {
         "entry_id": snapshot.entry_id,
@@ -208,17 +210,27 @@ def public_team_view(
         "squad_score": squad_score,
         "squad_score_reason": squad_score_reason,
         "squad_score_notes": squad_score_notes or {"added": [], "short_of_10": []},
+        "projected_points": projected_points,
     }
 
 
-def compute_squad_score(conn: Connection, snapshot: TeamSnapshot) -> SquadScore:
-    xi_ids = xi_element_ids(snapshot.squad_players or snapshot.picks)
-    projections = project_players(
+def squad_score_projections(conn: Connection, snapshot: TeamSnapshot) -> list[PlayerProjection]:
+    return project_players(
         conn,
         weights=DEFAULT_WEIGHTS,
         horizon=1,
         season_id=snapshot.season_id or None,
     )
+
+
+def compute_squad_score(
+    conn: Connection,
+    snapshot: TeamSnapshot,
+    projections: list[PlayerProjection] | None = None,
+) -> SquadScore:
+    xi_ids = xi_element_ids(snapshot.squad_players or snapshot.picks)
+    if projections is None:
+        projections = squad_score_projections(conn, snapshot)
     return score_starting_xi(xi_ids, projections)
 
 
@@ -251,15 +263,23 @@ def _finish_public_team(
     snapshot: TeamSnapshot,
     scored: SquadScore,
     team_names: dict[int, str] | None,
+    projections: list[PlayerProjection],
 ) -> dict[str, Any]:
+    projected = squad_projected_points(
+        snapshot.squad_players or snapshot.picks, projections, active_chip=snapshot.active_chip
+    )
     view = public_team_view(
         snapshot,
         squad_score=scored.value,
         squad_score_reason=scored.reason,
         squad_score_notes=scored.notes.payload(),
+        projected_points=projected["total"],
     )
     names = team_names if team_names is not None else team_short_names(conn)
-    view["squad_players"] = with_pitch_details(view["squad_players"], names, stats_repo.next_event_fixtures(conn))
+    view["squad_players"] = [
+        {**player, "proj": projected["by_player"].get(int(player["element"]), 0.0)}
+        for player in with_pitch_details(view["squad_players"], names, stats_repo.next_event_fixtures(conn))
+    ]
     squad_ids = {int(player["element"]) for player in snapshot.squad_players}
     rows = apply_live_flags(stats_repo.current_player_rows(conn), view["squad_players"])
     recent = {int(row["id"]): row for row in stats_repo.recent_aggregates(conn)}
@@ -278,7 +298,9 @@ def public_team_payload(
     *,
     team_names: dict[int, str] | None = None,
 ) -> dict[str, Any]:
-    return _finish_public_team(conn, snapshot, compute_squad_score(conn, snapshot), team_names)
+    projections = squad_score_projections(conn, snapshot)
+    scored = compute_squad_score(conn, snapshot, projections)
+    return _finish_public_team(conn, snapshot, scored, team_names, projections)
 
 
 async def cached_openrouter_reason(
@@ -311,9 +333,10 @@ async def public_team_with_reason(
     *,
     team_names: dict[int, str] | None = None,
 ) -> dict[str, Any]:
-    scored = compute_squad_score(conn, snapshot)
+    projections = squad_score_projections(conn, snapshot)
+    scored = compute_squad_score(conn, snapshot, projections)
     reason = await cached_openrouter_reason(conn, snapshot.squad_players, scored, settings)
-    return _finish_public_team(conn, snapshot, replace(scored, reason=reason), team_names)
+    return _finish_public_team(conn, snapshot, replace(scored, reason=reason), team_names, projections)
 
 
 def build_horizon_plan(

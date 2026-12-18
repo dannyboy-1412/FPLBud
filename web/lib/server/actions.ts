@@ -14,20 +14,47 @@ import {
 } from "@/lib/api";
 import { getPublicTeam } from "@/lib/server/data";
 import { getAccessToken } from "@/lib/server/session";
-import { PENDING_ENTRY_COOKIE, PENDING_ENTRY_MAX_AGE } from "@/lib/pending-entry";
+import {
+  LAST_ENTRY_COOKIE,
+  LAST_ENTRY_MAX_AGE,
+  PENDING_ENTRY_COOKIE,
+  PENDING_ENTRY_MAX_AGE,
+  pendingEntryValue,
+  type PendingDestination,
+} from "@/lib/pending-entry";
 import { parseTeamId, type TeamLookupError } from "@/lib/team-id";
 
-export async function rememberPendingEntry(entryId: number): Promise<void> {
+export async function rememberPendingEntry(
+  entryId: number,
+  destination: PendingDestination = "team",
+): Promise<void> {
   const parsed = parseTeamId(String(entryId));
   if (!parsed.ok) return;
   const store = await cookies();
-  store.set(PENDING_ENTRY_COOKIE, String(parsed.id), {
+  store.set(PENDING_ENTRY_COOKIE, pendingEntryValue(parsed.id, destination), {
     httpOnly: true,
     sameSite: "lax",
     path: "/",
     maxAge: PENDING_ENTRY_MAX_AGE,
     secure: process.env.NODE_ENV === "production",
   });
+}
+
+async function rememberLastEntry(entryId: number): Promise<void> {
+  const store = await cookies();
+  store.set(LAST_ENTRY_COOKIE, String(entryId), {
+    httpOnly: true,
+    sameSite: "lax",
+    path: "/",
+    maxAge: LAST_ENTRY_MAX_AGE,
+    secure: process.env.NODE_ENV === "production",
+  });
+}
+
+export async function forgetLastEntry(): Promise<void> {
+  const store = await cookies();
+  store.delete(LAST_ENTRY_COOKIE);
+  refresh();
 }
 
 export type LookupState =
@@ -40,6 +67,7 @@ export async function lookupTeam(_prev: LookupState, formData: FormData): Promis
   if (!parsed.ok) return { status: "error", error: parsed.reason };
   try {
     const team = await getPublicTeam(parsed.id);
+    await rememberLastEntry(team.entry_id);
     return { status: "ok", team };
   } catch (err) {
     if (isTeamNotFound(err)) return { status: "error", error: "not_found" };

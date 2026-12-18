@@ -187,6 +187,7 @@ export type PublicTeam = {
     is_vice_captain: boolean;
     squad_position: number;
     fixtures?: FixtureChip[];
+    proj?: number;
   }>;
   bank: number;
   team_value: number;
@@ -201,6 +202,7 @@ export type PublicTeam = {
   squad_score: number;
   squad_score_reason: string;
   squad_score_notes: SquadScoreNotes;
+  projected_points?: number | null;
   sort_out: AttentionRow[];
   leave_alone: AttentionRow[];
 };

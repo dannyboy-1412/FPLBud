@@ -33,26 +33,44 @@ const SCORE_SCALE =
   "Each starter is marked from 0, an ordinary player with a game, up to 10, a premium one. This is the average of the 11.";
 const EMPTY_NOTES: SquadScoreNotes = { added: [], short_of_10: [] };
 
+const PROJECTED_SCALE = "Your starting 11 as picked for the next gameweek, with the captain counted twice.";
+
 export function SquadScore({
   value,
   reason,
   notes = EMPTY_NOTES,
+  projected,
 }: {
   value: number;
   reason?: string;
   notes?: SquadScoreNotes;
+  projected?: number | null;
 }) {
   const added = (notes?.added ?? []).filter((line) => line.trim());
   const shortOfTen = (notes?.short_of_10 ?? []).filter((line) => line.trim());
   const explained = added.length > 0 || shortOfTen.length > 0;
   return (
     <div className="mt-8 pb-8 border-b border-rule">
-      <p className="kicker">Squad score</p>
-      <p className="stat-xl mt-2 flex items-baseline gap-2">
-        <span>{scoreLabel(value)}</span>
-        <span className="caption">/10</span>
-      </p>
-      <p className="caption mt-3 max-w-xl">{SCORE_SCALE}</p>
+      <div className="flex flex-wrap gap-x-16 gap-y-6">
+        {projected != null ? (
+          <section aria-label="Projected points">
+            <p className="kicker">Projected points</p>
+            <p className="stat-xl mt-2 flex items-baseline gap-2">
+              <span>{scoreLabel(projected)}</span>
+              <span className="caption">pts</span>
+            </p>
+            <p className="caption mt-3 max-w-xs">{PROJECTED_SCALE}</p>
+          </section>
+        ) : null}
+        <section aria-label="Squad score">
+          <p className="kicker">Squad score</p>
+          <p className="stat-xl mt-2 flex items-baseline gap-2">
+            <span>{scoreLabel(value)}</span>
+            <span className="caption">/10</span>
+          </p>
+          <p className={`caption mt-3 ${projected != null ? "max-w-xs" : "max-w-xl"}`}>{SCORE_SCALE}</p>
+        </section>
+      </div>
       {explained ? (
         <ScoreNotes added={added} shortOfTen={shortOfTen} />
       ) : (
@@ -120,7 +138,12 @@ export function TeamView({
       {showHeader ? (
         <ReportHeader name={team.name} manager={team.manager} overallRank={team.overall_rank} />
       ) : null}
-      <SquadScore value={team.squad_score} reason={team.squad_score_reason} notes={team.squad_score_notes} />
+      <SquadScore
+        value={team.squad_score}
+        reason={team.squad_score_reason}
+        notes={team.squad_score_notes}
+        projected={team.projected_points}
+      />
       <div className="mt-8">
         <PitchSwitcher team={team} lineup={lineup} />
       </div>

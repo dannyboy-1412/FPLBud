@@ -10,6 +10,7 @@ from fplcore.stats.market import movers_24h, price_movers, price_pressure, top_t
 from fplcore.stats.report import (
     performing_players,
     score_starting_xi,
+    squad_projected_points,
     squad_score_for_xi,
     xi_element_ids,
     xi_expected_points,
@@ -41,6 +42,7 @@ __all__ = [
     "set_piece_takers",
     "squad_attention",
     "squad_differentials",
+    "squad_projected_points",
     "squad_score_for_xi",
     "template_threats",
     "top_transfers",

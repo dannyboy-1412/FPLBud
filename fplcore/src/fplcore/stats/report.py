@@ -533,6 +533,52 @@ def xi_expected_points(
     return {"total": round(total, 1), "players": players}
 
 
+_TRIPLE_CAPTAIN = "3xc"
+_BENCH_BOOST = "bboost"
+
+
+def squad_projected_points(
+    squad_players: Sequence[dict[str, Any]],
+    projections: Sequence[PlayerProjection],
+    *,
+    active_chip: str | None = None,
+) -> dict[str, Any]:
+    """Next-gameweek projected points for a squad as picked.
+
+    Starters count once, the captain counts twice (three times with Triple
+    Captain), and the bench counts only with Bench Boost. The vice-captain takes
+    the armband when the captain projects nothing.
+    """
+    by_id = {player.id: player for player in projections}
+    per_player: dict[int, float] = {}
+    for player in squad_players:
+        element = int(player.get("element") or player.get("id") or 0)
+        if not element:
+            continue
+        projected = by_id.get(element)
+        per_player[element] = round(projected.by_gw[0].proj, 2) if projected and projected.by_gw else 0.0
+
+    counted = set(xi_element_ids(list(squad_players)))
+    if active_chip == _BENCH_BOOST:
+        counted = set(per_player)
+    total = sum(per_player.get(element, 0.0) for element in counted)
+
+    captain = _armband(squad_players, "is_captain")
+    vice = _armband(squad_players, "is_vice_captain")
+    armband = captain if captain and per_player.get(captain, 0.0) > 0 else vice or captain
+    extra = 2 if active_chip == _TRIPLE_CAPTAIN else 1
+    if armband in counted:
+        total += per_player.get(armband, 0.0) * extra
+    return {"total": round(total, 1), "captain_id": armband, "by_player": per_player}
+
+
+def _armband(squad_players: Sequence[dict[str, Any]], key: str) -> int | None:
+    for player in squad_players:
+        if player.get(key):
+            return int(player.get("element") or player.get("id") or 0) or None
+    return None
+
+
 def performing_players(recent: list[dict[str, Any]], squad_ids: set[int]) -> list[dict[str, Any]]:
     scoped = [row for row in recent if int(row["id"]) in squad_ids]
     return in_form(scoped, n=REPORT_TOP_N)

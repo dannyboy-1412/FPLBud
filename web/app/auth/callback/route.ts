@@ -2,7 +2,7 @@ import { createServerClient } from "@supabase/ssr";
 import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
 import { api } from "@/lib/api";
-import { PENDING_ENTRY_COOKIE } from "@/lib/pending-entry";
+import { parsePendingEntry, PENDING_ENTRY_COOKIE } from "@/lib/pending-entry";
 import { parseTeamId } from "@/lib/team-id";
 
 type SessionCookie = {
@@ -41,8 +41,10 @@ export async function GET(request: Request) {
   const { data, error } = await supabase.auth.exchangeCodeForSession(code);
   const session = error ? null : data.session;
 
-  const pendingParsed = parseTeamId(store.get(PENDING_ENTRY_COOKIE)?.value ?? "");
+  const pending = parsePendingEntry(store.get(PENDING_ENTRY_COOKIE)?.value);
+  const pendingParsed = parseTeamId(pending.id);
   const pendingId = pendingParsed.ok ? pendingParsed.id : null;
+  const afterSave = pending.destination === "chat" ? "/chat" : "/dashboard";
 
   let dest = "/onboarding";
   if (!session?.access_token) {
@@ -54,7 +56,7 @@ export async function GET(request: Request) {
       });
       const saved = me.profile.fpl_entry_id;
       if (saved) {
-        dest = pendingId ? `/try/${saved}` : "/chat";
+        dest = pendingId ? afterSave : "/chat";
       } else if (pendingId) {
         try {
           await api("/me/team", {
@@ -62,7 +64,7 @@ export async function GET(request: Request) {
             token: session.access_token,
             body: JSON.stringify({ entry_id: pendingId }),
           });
-          dest = `/try/${pendingId}`;
+          dest = afterSave;
         } catch {
           dest = "/onboarding";
         }

@@ -1,22 +1,25 @@
 "use client";
 
 import { useState } from "react";
+import type { PendingDestination } from "@/lib/pending-entry";
 import { rememberPendingEntry } from "@/lib/server/actions";
 import { createClient } from "@/lib/supabase/client";
 
 export function GoogleButton({
   label = "Sign in with Google",
   entryId,
+  destination = "team",
 }: {
   label?: string;
   entryId?: number;
+  destination?: PendingDestination;
 }) {
   const [pending, setPending] = useState(false);
   async function signIn() {
     setPending(true);
     if (entryId) {
       try {
-        await rememberPendingEntry(entryId);
+        await rememberPendingEntry(entryId, destination);
       } catch {
         /* still sign in */
       }

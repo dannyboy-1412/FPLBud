@@ -1,15 +1,19 @@
 import Link from "next/link";
 import { Suspense } from "react";
+import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { GoogleButton } from "@/components/programme/GoogleButton";
 import { LandingLookup } from "@/components/programme/LandingLookup";
 import { LandingPitch } from "@/components/programme/LandingPitch";
 import { type Profile } from "@/lib/api";
-import { getMe, loadMeta } from "@/lib/server/data";
+import { LAST_ENTRY_COOKIE } from "@/lib/pending-entry";
+import { forgetLastEntry } from "@/lib/server/actions";
+import { getMe, getPublicTeam, loadMeta } from "@/lib/server/data";
 import { getSignedIn } from "@/lib/server/session";
+import { parseTeamId } from "@/lib/team-id";
 
 const PLAIN_HEADLINE = "Your XI, captain and transfer, worked out";
-const guestLede = "Bring a public team ID and get the starting XI, the captain and one transfer.";
+const guestLede = "Paste your public team ID to see your projected points and why. No sign-in needed.";
 
 const STEPS = [
   ["Import", "A public team ID. No FPL password. Free transfers and selling prices come from the public record."],
@@ -58,10 +62,11 @@ async function GameweekHeadline() {
 async function LandingCopy() {
   const signedIn = await getSignedIn();
   if (!signedIn) {
+    const last = await lastTeam();
     return (
       <>
         <p className="prose-body landing-lede">{guestLede}</p>
-        <GuestAction />
+        <GuestAction last={last} />
       </>
     );
   }
@@ -84,13 +89,40 @@ async function memberProfile(): Promise<Profile | null> {
   }
 }
 
-function GuestAction() {
+type LastTeam = { id: number; name: string | null };
+
+async function lastTeam(): Promise<LastTeam | null> {
+  const store = await cookies();
+  const parsed = parseTeamId(store.get(LAST_ENTRY_COOKIE)?.value ?? "");
+  if (!parsed.ok) return null;
+  try {
+    const team = await getPublicTeam(parsed.id);
+    return { id: parsed.id, name: team.name };
+  } catch {
+    return { id: parsed.id, name: null };
+  }
+}
+
+function GuestAction({ last }: { last: LastTeam | null }) {
   return (
     <div className="landing-action">
-      <LandingLookup />
+      {last ? (
+        <div>
+          <Link href={`/try/${last.id}`} className="btn btn-primary">
+            See {last.name ?? `team ${last.id}`}&apos;s projected points
+          </Link>
+          <form action={forgetLastEntry} className="mt-2">
+            <button type="submit" className="btn-text caption">
+              Not your team? Look up another
+            </button>
+          </form>
+        </div>
+      ) : (
+        <LandingLookup />
+      )}
       <div className="landing-signin">
         <p className="prose-body">Sign in and ask the assistant about this team.</p>
-        <GoogleButton />
+        <GoogleButton entryId={last?.id} destination="chat" />
       </div>
     </div>
   );

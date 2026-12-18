@@ -100,7 +100,7 @@ function PlayerCard({
     <button
       type="button"
       className={`pitch-card${incoming ? " is-in" : ""}`}
-      aria-label={`${player.web_name}, ${club || "club unknown"}, ${fixtureSummary(player.fixtures)}${chanceText ? `, ${chanceText}` : ""}${role ? `, ${role}` : ""}`}
+      aria-label={`${player.web_name}, ${club || "club unknown"}, ${fixtureSummary(player.fixtures)}${chanceText ? `, ${chanceText}` : ""}${role ? `, ${role}` : ""}${player.proj != null ? `, ${player.proj.toFixed(1)} projected points` : ""}`}
     >
       {order != null ? <span className="pitch-order">{order}</span> : null}
       {player.is_captain ? <span className="pitch-badge is-c">C</span> : null}
@@ -116,6 +116,7 @@ function PlayerCard({
             {bar.label}
           </span>
         ))}
+        {player.proj != null ? <span className="pitch-proj">{player.proj.toFixed(1)} pts</span> : null}
       </span>
     </button>
   );

@@ -36,7 +36,7 @@ export async function loadMeta(): Promise<Meta> {
   return getMeta();
 }
 
-const PUBLIC_TEAM_SHAPE = 8;
+const PUBLIC_TEAM_SHAPE = 9;
 
 async function fetchPublicTeam(
   entryId: number,

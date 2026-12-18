@@ -13,6 +13,7 @@ from fplcore.stats.report import (
     explain_squad_score,
     performing_players,
     score_starting_xi,
+    squad_projected_points,
     squad_score_for_xi,
     xi_element_ids,
     xi_expected_points,
@@ -475,6 +476,40 @@ def test_xi_expected_points_sums_projections() -> None:
     assert result["players"][-1]["id"] == 2
     assert result["players"][-1]["proj"] == 0.0
     assert result["total"] == 7.0
+
+
+def _picked_squad(captain: int = 1, vice: int = 2) -> list[dict]:
+    return [
+        {"element": i, "squad_position": i, "is_captain": i == captain, "is_vice_captain": i == vice}
+        for i in range(1, 16)
+    ]
+
+
+def test_squad_projected_points_counts_the_xi_and_doubles_the_captain() -> None:
+    players = [_projected(i, f"P{i}", proj=float(i)) for i in range(1, 16)]
+    result = squad_projected_points(_picked_squad(captain=11, vice=10), players)
+    assert result["total"] == round(sum(range(1, 12)) + 11, 1)
+    assert result["captain_id"] == 11
+    assert result["by_player"][15] == 15.0
+
+
+def test_squad_projected_points_hands_the_armband_to_the_vice_when_the_captain_blanks() -> None:
+    players = [_projected(i, f"P{i}", proj=0.0 if i == 1 else 2.0) for i in range(1, 16)]
+    result = squad_projected_points(_picked_squad(captain=1, vice=2), players)
+    assert result["captain_id"] == 2
+    assert result["total"] == 2.0 * 10 + 2.0
+
+
+def test_squad_projected_points_applies_triple_captain_and_bench_boost() -> None:
+    players = [_projected(i, f"P{i}", proj=1.0) for i in range(1, 16)]
+    assert squad_projected_points(_picked_squad(), players, active_chip="3xc")["total"] == 11 + 2
+    assert squad_projected_points(_picked_squad(), players, active_chip="bboost")["total"] == 15 + 1
+
+
+def test_squad_projected_points_counts_unknown_players_as_zero() -> None:
+    result = squad_projected_points(_picked_squad(), [])
+    assert result["total"] == 0.0
+    assert result["by_player"][1] == 0.0
 
 
 def test_performing_players_stay_inside_squad() -> None:

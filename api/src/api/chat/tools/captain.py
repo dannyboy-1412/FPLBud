@@ -13,6 +13,7 @@ from fplcore.chat.registry import BoundTool
 from fplcore.chat.types import ToolContext, ToolResult
 from fplcore.constants import DEFAULT_WEIGHTS
 from fplcore.db.repos import latest_succeeded_run
+from fplcore.metrics.breakdown import minutes_fields
 
 
 def _run(ctx: ToolContext, args: BaseModel, conn: Any) -> ToolResult:
@@ -43,7 +44,6 @@ def _run(ctx: ToolContext, args: BaseModel, conn: Any) -> ToolResult:
 
 
 def _option(row: dict[str, Any], ranked: dict[str, Any]) -> dict[str, Any]:
-    scores = ranked.get("scores") if isinstance(ranked.get("scores"), dict) else {}
     fixtures = []
     for item in list(row.get("fixtures") or []):
         if not isinstance(item, dict):
@@ -55,12 +55,14 @@ def _option(row: dict[str, Any], ranked: dict[str, Any]) -> dict[str, Any]:
                 "home": bool(item.get("is_home")),
             }
         )
+    by_gw = ranked.get("by_gw") if isinstance(ranked.get("by_gw"), list) else []
+    share = float(by_gw[0].get("playing_share") or 0.0) if by_gw else 0.0
     return {
         "id": int(row["id"]),
         "name": row.get("web_name"),
         "proj": row.get("proj"),
         "fixtures": fixtures,
-        "minutes": scores.get("minutes"),
+        **minutes_fields(share),
         "chance": row.get("chance_of_playing_next_round"),
         "own": row.get("selected_by_percent"),
     }

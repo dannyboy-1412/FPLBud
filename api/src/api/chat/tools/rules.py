@@ -5,6 +5,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict
 
 from api.chat.tools.common import ok
+from api.chat.tools.reading import lookup_as_of
 from fplcore.chat.knowledge import TOPICS, explain
 from fplcore.chat.registry import BoundTool
 from fplcore.chat.types import ToolContext, ToolResult, failure
@@ -18,7 +19,6 @@ class TopicArgs(BaseModel):
 
 
 def _run(ctx: ToolContext, args: BaseModel, conn: Any) -> ToolResult:
-    del conn
     parsed = TopicArgs.model_validate(args.model_dump())
     card = explain(parsed.topic)
     if card is None:
@@ -27,7 +27,7 @@ def _run(ctx: ToolContext, args: BaseModel, conn: Any) -> ToolResult:
             "No rule card for that topic.",
             hint="Topics: " + ", ".join(sorted(TOPICS)),
         )
-    return ok(card, as_of=card["last_verified"], data_version=ctx.data_version)
+    return ok(card, as_of=lookup_as_of(conn), data_version=ctx.data_version)
 
 
 explain_topic = BoundTool(

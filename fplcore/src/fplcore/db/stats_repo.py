@@ -6,7 +6,7 @@ from typing import Any
 from psycopg import Connection
 from psycopg.types.json import Json
 
-from fplcore.constants import DC_THRESHOLD
+from fplcore.constants import DC_THRESHOLD, TEAM_FORM_MATCHES
 from fplcore.db.repos import current_season_id
 from fplcore.gameweeks import pick_started_gameweek, pick_upcoming_gameweek
 
@@ -228,6 +228,31 @@ def fixtures_for(
         params.extend([team, team])
     sql += " order by f.event nulls last, f.kickoff_time nulls last, f.id"
     return [dict(row) for row in conn.execute(sql, params)]
+
+
+def team_recent_attack(
+    conn: Connection,
+    season: str,
+    team_id: int,
+    *,
+    last_n: int = TEAM_FORM_MATCHES,
+) -> list[dict[str, Any]]:
+    """Attacking xG per fixture for one club, newest first."""
+    rows = conn.execute(
+        """
+        select g.fixture_id, g.round,
+               coalesce(sum(g.expected_goals), 0) as xg_for,
+               coalesce(sum(g.goals_scored), 0) as goals
+          from player_gameweek_stats g
+          join players p on p.season_id = g.season_id and p.id = g.player_id
+         where g.season_id = %s and p.team_id = %s
+         group by g.fixture_id, g.round
+         order by g.round desc, g.fixture_id desc
+         limit %s
+        """,
+        [season, team_id, last_n],
+    )
+    return [dict(row) for row in rows]
 
 
 def gameweek_meta_rows(conn: Connection) -> list[dict[str, Any]]:

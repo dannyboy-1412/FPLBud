@@ -54,6 +54,7 @@ class PlayerProjection:
     proj: float
     by_gw: tuple[GameweekProjection, ...]
     effective_weights: Mapping[str, float]
+    season_minutes: int | None = None
 
 
 @dataclass(frozen=True)
@@ -451,6 +452,7 @@ def _fold_field(
                 proj=sum(item.proj for item in gw_tuple),
                 by_gw=gw_tuple,
                 effective_weights=effective,
+                season_minutes=player.season_minutes,
             )
         )
 

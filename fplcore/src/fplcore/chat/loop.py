@@ -135,10 +135,15 @@ def _tools_used(calls: list[tuple[ToolCall, ToolResult]]) -> list[dict[str, str]
 
 
 def _as_of(results: list[ToolResult], context: ContextView) -> str | None:
-    stamps = [result.as_of for result in results if result.as_of]
+    stamps = [result.as_of for result in results if result.as_of and not _date_only(result.as_of)]
     if stamps:
         return max(stamps)
     return context.data_as_of
+
+
+def _date_only(stamp: str) -> bool:
+    text = stamp.strip()
+    return len(text) == 10 and text[4] == "-" and text[7] == "-"
 
 
 class _Round:

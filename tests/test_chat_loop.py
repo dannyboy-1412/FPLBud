@@ -77,6 +77,28 @@ async def test_answer_without_tools_streams_then_finishes() -> None:
     assert llm.tools_sent == [[]] or llm.tools_sent[0] == []
 
 
+async def test_date_only_tool_stamp_does_not_set_the_footer() -> None:
+    def handler(ctx: ToolContext, args: BaseModel, conn: object) -> ToolResult:
+        del ctx, args, conn
+        return ToolResult(
+            ok=True,
+            data={"topic": "projections", "last_verified": "2026-10-12"},
+            as_of="2026-10-12",
+        )
+
+    tool = BoundTool("explain_topic", "Rules card.", _Empty, handler)
+    llm = ScriptedLlm(
+        [
+            tool_turn(("c1", "explain_topic", {"topic": "projections"})),
+            text_turn("Form uses the last five gameweeks."),
+        ]
+    )
+    events = await _collect(llm, _registry(tool))
+    final = events[-1]
+    assert isinstance(final, LoopFinished)
+    assert final.data_as_of == "2026-10-25T05:10:00Z"
+
+
 async def test_tool_call_then_answer() -> None:
     seen: list[int] = []
     llm = ScriptedLlm(

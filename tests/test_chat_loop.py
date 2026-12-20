@@ -7,7 +7,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict
 
 from fplcore.chat.events import MessageDelta, StatusEvent, ToolEnd, ToolStart
-from fplcore.chat.loop import LoopFailed, LoopFinished, run_turn
+from fplcore.chat.loop import CUTOFF_NOTE, LoopFailed, LoopFinished, _shorten, run_turn
 from fplcore.chat.prompt import ContextView
 from fplcore.chat.registry import BoundTool, ToolRegistry, null_connection
 from fplcore.chat.testing import ScriptedLlm, text_turn, tool_turn
@@ -303,6 +303,57 @@ def test_squad_answer_names_the_player_when_the_chip_has_no_id() -> None:
     finished = asyncio.run(go())
     assert finished.text == "No—szoboslai isn't in your saved squad."
     assert finished.citations == []
+
+
+def test_shorten_drops_an_open_chip_and_ends_on_a_real_sentence() -> None:
+    text = (
+        "Start Tzolakis, Gabriel and Groß, and captain Barnes.\n"
+        "- It's close: Barnes's projection edge over Rudoni is just 0.28, "
+        "but Barnes has the easier away fixture at Ipswich.\n"
+        "- I'd bench Pickford, [[p:166|N.Jackson"
+    )
+    out = _shorten(text)
+    assert "[[p:" not in out
+    assert "N.Jackson" not in out
+    assert "Ipswich." in out
+    assert "I'd bench Pickford" not in out
+    assert out.endswith(CUTOFF_NOTE)
+
+
+def test_shorten_does_not_split_on_a_projection_decimal() -> None:
+    text = (
+        "Bench Tonali; he's the clearest GW12 risk of a blank among the players I checked.\n"
+        "- Tonali is projected for 2.11 points, with only 0.6 projected minutes.\n"
+        "**I don't have current GW12 details for every player,**"
+    )
+    out = _shorten(text)
+    assert "2.11 points" in out
+    assert "0.6 projected minutes" in out
+    assert "every player" not in out
+    assert CUTOFF_NOTE in out
+
+
+async def test_length_finish_marks_a_short_answer_cut_off() -> None:
+    llm = ScriptedLlm(
+        [text_turn("I'd bench Pickford, [[p:166|N.Jackson", finish_reason="length")]
+    )
+    events = await _collect(llm, _registry())
+    final = events[-1]
+    assert isinstance(final, LoopFinished)
+    assert final.truncated is True
+    assert final.finish_reason == "length"
+    assert "[[p:" not in final.text
+    assert CUTOFF_NOTE in final.text
+
+
+async def test_stop_finish_does_not_mark_a_short_answer_cut_off() -> None:
+    llm = ScriptedLlm([text_turn("Captain [[p:12|Haaland]].")])
+    events = await _collect(llm, _registry())
+    final = events[-1]
+    assert isinstance(final, LoopFinished)
+    assert final.truncated is False
+    assert CUTOFF_NOTE not in final.text
+    assert final.text == "Captain [[p:12|Haaland]]."
 
 
 def test_failure_helper_shape() -> None:

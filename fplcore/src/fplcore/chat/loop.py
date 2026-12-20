@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from time import monotonic
@@ -35,6 +36,8 @@ from fplcore.chat.types import (
 logger = logging.getLogger("fplbud.chat")
 
 INVALID_CODES = {"INVALID_ARGUMENT", "UNKNOWN_TOOL"}
+CUTOFF_NOTE = "The answer was cut off before it finished."
+_SENTENCE_END = re.compile(r"[.!?](?=\s|$)")
 
 
 class AnswerFinaliser(Protocol):
@@ -71,6 +74,7 @@ class LoopFinished:
     disclaimers: list[str] = field(default_factory=list)
     error_code: str | None = None
     finish_reason: str | None = None
+    truncated: bool = False
 
 
 @dataclass
@@ -293,8 +297,6 @@ async def run_turn(
         if force or not turn.tool_calls:
             draft = turn.text
             finish_reason = turn.finish_reason
-            if turn.finish_reason == "length":
-                draft = _shorten(draft)
             break
         messages.append(turn.as_assistant_message(turn_index=None))
         yield StatusEvent(phase="tool")
@@ -360,10 +362,13 @@ async def run_turn(
     counters.usage.input_tokens += final.extra_input_tokens
     counters.usage.output_tokens += final.extra_output_tokens
     text = speak_as_advice(drop_data_stamp(final.text)) or final.text
+    truncated = finish_reason == "length" and final.grounding != "fallback"
+    if truncated:
+        text = _shorten(text)
     yield LoopFinished(
         text=text,
         grounding=final.grounding,
-        citations=final.citations or parse_markup(text),
+        citations=parse_markup(text) if truncated else (final.citations or parse_markup(text)),
         tools_used=_tools_used(ran),
         data_as_of=_as_of([result for _, result in ran], context),
         flags=final.flags,
@@ -373,15 +378,34 @@ async def run_turn(
         repaired=final.repaired,
         disclaimers=final.disclaimers,
         finish_reason=finish_reason,
+        truncated=truncated,
     )
 
 
 def _shorten(text: str) -> str:
-    clipped = text[:1800]
-    stop = clipped.rfind(". ")
-    if stop > 400:
-        return clipped[: stop + 1] + " (shortened)"
-    return clipped.rstrip() + " (shortened)" if len(text) > 1800 else text
+    body = _drop_open_markup(text).rstrip()
+    if body.endswith(CUTOFF_NOTE):
+        body = body[: -len(CUTOFF_NOTE)].rstrip()
+    stop = _last_sentence_end(body)
+    if stop > 0:
+        body = body[:stop].rstrip()
+    if not body:
+        return CUTOFF_NOTE
+    return f"{body}\n\n{CUTOFF_NOTE}"
+
+
+def _drop_open_markup(text: str) -> str:
+    open_at = text.rfind("[[")
+    if open_at == -1 or "]]" in text[open_at:]:
+        return text
+    return text[:open_at].rstrip()
+
+
+def _last_sentence_end(text: str) -> int:
+    end = -1
+    for match in _SENTENCE_END.finditer(text):
+        end = match.end()
+    return end
 
 
 def _question_text(messages: list[Message]) -> str:

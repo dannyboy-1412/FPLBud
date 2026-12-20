@@ -60,7 +60,7 @@ def _option(row: dict[str, Any], ranked: dict[str, Any]) -> dict[str, Any]:
         "name": row.get("web_name"),
         "proj": row.get("proj"),
         "fixtures": fixtures,
-        "minutes": scores.get("minutes"),
+        "playing_share": scores.get("minutes"),
         "chance": row.get("chance_of_playing_next_round"),
         "own": row.get("selected_by_percent"),
     }

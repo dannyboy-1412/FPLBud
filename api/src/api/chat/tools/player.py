@@ -5,7 +5,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict
 
 from api.chat.context import pounds
-from api.chat.tools.common import ok
+from api.chat.tools.common import as_playing_share, ok
 from api.chat.tools.reading import lookup_as_of, matches_by_team, with_matches
 from api.services import player_detail, ranked_players
 from fplcore.chat.registry import BoundTool
@@ -34,7 +34,10 @@ def _run(ctx: ToolContext, args: BaseModel, conn: Any) -> ToolResult:
         for row in ranked_players(conn, weights=ctx.weights or DEFAULT_WEIGHTS, horizon=parsed.horizon)
     }
     row = ranked.get(int(player["id"]), {})
-    by_gw = _with_fixtures(conn, int(player["team_id"]), list(row.get("by_gw") or []), parsed.horizon)
+    by_gw = [
+        as_playing_share(item)
+        for item in _with_fixtures(conn, int(player["team_id"]), list(row.get("by_gw") or []), parsed.horizon)
+    ]
     history = [
         {
             "round": item.get("round"),

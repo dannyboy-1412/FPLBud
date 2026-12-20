@@ -3,15 +3,18 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
+  CUTOFF_NOTE,
+  TITLE_POLL_MS,
+  answerWasCutOff,
   applyThreadTitle,
   bubbleFromStored,
+  dropOpenMarkup,
   emptyTurn,
   messageFrom,
   plainChatText,
   pushSse,
   reduceTurn,
   serverTitleIsReady,
-  TITLE_POLL_MS,
 } from "./chat";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -85,6 +88,41 @@ describe("chat sse", () => {
     expect(bubble.toolsUsed).toEqual([]);
     expect(bubble.dataAsOf).toBeNull();
     expect(plainChatText(bubble.text)).toBe("Captain Haaland.");
+    expect(bubble.truncated).toBe(false);
+  });
+
+  it("hides an unclosed player chip and treats that stored answer as cut off", () => {
+    const raw = "I'd bench Pickford, [[p:166|N.Jackson";
+    expect(dropOpenMarkup(raw)).toBe("I'd bench Pickford,");
+    expect(plainChatText(raw)).toBe("I'd bench Pickford,");
+    expect(answerWasCutOff(raw)).toBe(true);
+    const stored = messageFrom({
+      id: 12,
+      role: "assistant",
+      content: raw,
+      citations: [],
+      feedback: null,
+      created_at: "2026-12-07T23:59:00Z",
+    });
+    expect(bubbleFromStored(stored!).truncated).toBe(true);
+  });
+
+  it("marks a final event cut off from the truncated flag or the cutoff note", () => {
+    const flagged = reduceTurn(emptyTurn(), {
+      name: "message.final",
+      data: { text: "Captain Haaland.", truncated: true },
+    });
+    expect(flagged.truncated).toBe(true);
+    const noted = reduceTurn(emptyTurn(), {
+      name: "message.final",
+      data: { text: `Captain Haaland.\n\n${CUTOFF_NOTE}` },
+    });
+    expect(noted.truncated).toBe(true);
+    const complete = reduceTurn(emptyTurn(), {
+      name: "message.final",
+      data: { text: "Captain Haaland." },
+    });
+    expect(complete.truncated).toBe(false);
   });
 
   it("replaces a provisional thread title and leaves the others", () => {

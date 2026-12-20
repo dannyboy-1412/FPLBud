@@ -78,6 +78,45 @@ async def test_streams_text_and_reads_usage_from_the_last_chunk() -> None:
     assert seen == {}
 
 
+async def test_asks_the_provider_not_to_spend_tokens_on_reasoning() -> None:
+    seen: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        seen.append(body)
+        return httpx.Response(
+            200,
+            content=_sse([{"choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}]}]),
+        )
+
+    client = _client(handler)
+    turn = await client.stream([Message(role="user", content="hi")], tools=None, max_tokens=20)
+    assert turn.text == "ok"
+    assert seen[0]["reasoning"] == {"effort": "none"}
+    await client.aclose()
+
+
+async def test_retries_once_without_reasoning_on_http_400() -> None:
+    seen: list[bool] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        has_reasoning = "reasoning" in body
+        seen.append(has_reasoning)
+        if has_reasoning:
+            return httpx.Response(400, json={"error": {"message": "Unknown parameter: reasoning"}})
+        return httpx.Response(
+            200,
+            content=_sse([{"choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}]}]),
+        )
+
+    client = _client(handler)
+    turn = await client.stream([Message(role="user", content="hi")], tools=None, max_tokens=20)
+    assert seen == [True, False]
+    assert turn.text == "ok"
+    await client.aclose()
+
+
 async def test_assembles_tool_call_deltas() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(

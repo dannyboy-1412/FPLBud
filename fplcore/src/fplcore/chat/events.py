@@ -80,6 +80,7 @@ class MessageFinal(_Event):
     tools_used: list[ToolUse]
     grounding: Literal["ok", "repaired", "fallback"]
     disclaimers: list[str] = []
+    truncated: bool = False
 
 
 @_event("memory.proposal")

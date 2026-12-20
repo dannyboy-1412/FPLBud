@@ -2,7 +2,7 @@ import { AnswerActions } from "@/components/chat/AnswerActions";
 import { SafeMarkdown } from "@/components/chat/SafeMarkdown";
 import { SourcesLedger } from "@/components/chat/SourcesLedger";
 import { clockTime, londonStamp } from "@/components/chat/stamps";
-import type { ChatBubble, WorkStep } from "@/lib/chat";
+import { CUTOFF_NOTE, type ChatBubble, type WorkStep } from "@/lib/chat";
 
 export function DeskByline({ createdAt, stopped }: { createdAt: string | null; stopped?: boolean }) {
   const time = clockTime(createdAt);
@@ -42,10 +42,12 @@ export function AssistantAnswer({
   message,
   latest,
   arrive,
+  onRetry,
 }: {
   message: ChatBubble;
   latest: boolean;
   arrive: boolean;
+  onRetry?: (() => void) | null;
 }) {
   const className = ["chat-answer", latest ? "is-latest" : "", arrive ? "chat-arrive" : ""].filter(Boolean).join(" ");
   return (
@@ -62,6 +64,14 @@ export function AssistantAnswer({
           ))}
           {message.dataAsOf ? <p className="caption">Data as of {londonStamp(message.dataAsOf)}</p> : null}
         </footer>
+      ) : null}
+      {onRetry ? (
+        <div className="chat-error" role="status">
+          {message.text.includes(CUTOFF_NOTE) ? null : <p>{CUTOFF_NOTE}</p>}
+          <button type="button" className="chat-retry" onClick={onRetry}>
+            Retry
+          </button>
+        </div>
       ) : null}
       <AnswerActions text={message.text} messageId={message.messageId} feedback={message.feedback} />
     </article>

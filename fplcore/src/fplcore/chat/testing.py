@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
-from fplcore.chat.types import Message, ModelTurn, Usage
+from fplcore.chat.types import FinishReason, Message, ModelTurn, Usage
 
 
 class ScriptedLlm:
@@ -39,8 +39,10 @@ class ScriptedLlm:
         return turn
 
 
-def text_turn(text: str, *, model: str = "scripted") -> ModelTurn:
-    return ModelTurn(text=text, tool_calls=[], finish_reason="stop", usage=Usage(12, 8), model=model)
+def text_turn(
+    text: str, *, model: str = "scripted", finish_reason: FinishReason = "stop"
+) -> ModelTurn:
+    return ModelTurn(text=text, tool_calls=[], finish_reason=finish_reason, usage=Usage(12, 8), model=model)
 
 
 def tool_turn(*calls: tuple[str, str, dict[str, Any]], text: str = "", model: str = "scripted") -> ModelTurn:

@@ -29,6 +29,7 @@ export type LiveTurn = {
   done: boolean;
   messageId: number | null;
   proposal: { id: number; key: string; value: string; label: string } | null;
+  truncated: boolean;
 };
 
 export type StoredThread = {
@@ -59,6 +60,7 @@ export type ChatBubble = {
   feedback: 1 | -1 | null;
   stopped: boolean;
   steps: WorkStep[];
+  truncated: boolean;
 };
 
 export type ChatUsage = {
@@ -70,6 +72,7 @@ export type ChatUsage = {
 };
 
 const CHECKING_LABEL = "Checking the answer";
+export const CUTOFF_NOTE = "The answer was cut off before it finished.";
 
 export function emptyTurn(): LiveTurn {
   return {
@@ -90,6 +93,7 @@ export function emptyTurn(): LiveTurn {
     done: false,
     messageId: null,
     proposal: null,
+    truncated: false,
   };
 }
 
@@ -157,10 +161,11 @@ export function reduceTurn(state: LiveTurn, event: ParsedEvent): LiveTurn {
     };
   }
   if (event.name === "message.final") {
+    const text = stringOf(data.text);
     return {
       ...state,
       draft: "",
-      finalText: stringOf(data.text),
+      finalText: text,
       citations: citationsOf(data.citations),
       toolsUsed: toolsOf(data.tools_used),
       grounding: stringOf(data.grounding),
@@ -168,6 +173,7 @@ export function reduceTurn(state: LiveTurn, event: ParsedEvent): LiveTurn {
       disclaimers: stringsOf(data.disclaimers),
       messageId: numberOf(data.message_id),
       steps: finishSteps(state.steps),
+      truncated: data.truncated === true || answerWasCutOff(text),
     };
   }
   if (event.name === "usage") {
@@ -202,8 +208,21 @@ function appendStep(steps: WorkStep[], label: string): WorkStep[] {
   return [...finishSteps(steps), { label, done: false }];
 }
 
+export function dropOpenMarkup(text: string): string {
+  const open = text.lastIndexOf("[[");
+  if (open === -1) return text;
+  if (text.indexOf("]]", open) !== -1) return text;
+  return text.slice(0, open).trimEnd();
+}
+
+export function answerWasCutOff(text: string): boolean {
+  return text.includes(CUTOFF_NOTE) || dropOpenMarkup(text) !== text;
+}
+
 export function plainChatText(text: string): string {
-  return text.replace(/\[\[p:\d+\|([^\]]+)\]\]/g, "$1").replace(/\*\*([^*]+)\*\*/g, "$1");
+  return dropOpenMarkup(text)
+    .replace(/\[\[p:\d+\|([^\]]+)\]\]/g, "$1")
+    .replace(/\*\*([^*]+)\*\*/g, "$1");
 }
 
 export const TITLE_POLL_MS = [5_000, 10_000, 15_000, 20_000, 25_000, 30_000];
@@ -275,6 +294,7 @@ export function bubbleFromStored(message: StoredMessage): ChatBubble {
     feedback: message.feedback,
     stopped: false,
     steps: [],
+    truncated: message.role === "assistant" && answerWasCutOff(message.content),
   };
 }
 

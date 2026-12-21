@@ -61,7 +61,7 @@ def test_playbook_calls_match_registered_tools() -> None:
         fields = set(tools[name].args_model.model_fields)
         for arg in [part.strip() for part in args.split(",") if part.strip()]:
             assert arg in fields, (name, arg)
-    mentioned = set(re.findall(r"\b((?:get|evaluate|find|review|resolve|search|compare|explain|save|run)_[a-z0-9_]+)\b", playbooks))
+    mentioned = set(re.findall(r"\b((?:get|evaluate|find|review|resolve|search|compare|explain|save|run|analyse|rank)_[a-z0-9_]+)\b", playbooks))
     assert mentioned <= set(tools)
     assert "evaluate_transfer(" not in playbooks
     assert "blanks_doubles" not in playbooks

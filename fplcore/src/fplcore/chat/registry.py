@@ -36,6 +36,7 @@ class BoundTool:
     handler: Callable[[ToolContext, BaseModel, Any], ToolResult]
     timeout_s: float = 8.0
     risk: str = "low"
+    result_token_cap: int | None = None
 
 
 def strict_schema(model: type[BaseModel]) -> dict[str, Any]:
@@ -211,7 +212,8 @@ class ToolRegistry:
                 started = time.perf_counter()
                 result = await self._invoke(tool, ctx, args, call.name)
                 result.duration_ms = int((time.perf_counter() - started) * 1000)
-                result = _cap_result(result, soft=self._soft_cap, hard=self._hard_cap)
+                soft = max(tool.result_token_cap or 0, self._soft_cap)
+                result = _cap_result(result, soft=soft, hard=max(self._hard_cap, soft * 2))
                 if call.name == OPTIMISER_TOOL and result.ok:
                     counters.optimiser_calls += 1
         except Exception:

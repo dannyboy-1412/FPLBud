@@ -47,6 +47,8 @@ class Settings(BaseSettings):
     fpl_api_base_url: str = "https://fantasy.premierleague.com/api"
     fpl_request_timeout_seconds: float = 15
     fpl_max_requests_per_second: float = 3
+    archive_base_url: str = "https://raw.githubusercontent.com/vaastav/Fantasy-Premier-League/master/data"
+    archive_seasons: int = 4
 
     internal_api_secret: str = ""
     agent_poll_interval_seconds: float = 5
@@ -81,9 +83,9 @@ class Settings(BaseSettings):
     chat_price_output_per_mtok: float | None = None
     chat_price_cached_per_mtok: float | None = None
     chat_max_tool_rounds: int = 6
-    chat_max_tool_calls: int = 10
+    chat_max_tool_calls: int = 12
     chat_turn_timeout_seconds: float = 60
-    chat_max_output_tokens: int = 900
+    chat_max_output_tokens: int = 1200
     chat_turn_input_token_cap: int = 40_000
     chat_max_input_chars: int = 1500
     chat_history_token_budget: int = 6000

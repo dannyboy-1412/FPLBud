@@ -10,8 +10,10 @@ import pandas as pd
 
 from fplcore.agent.queue import claim_run, enqueue_run
 from fplcore.agent.runner import run_claimed
+from fplcore.archive import fetch_season, previous_seasons
 from fplcore.client import FplClient
 from fplcore.db import connect
+from fplcore.db.history_repo import loaded_past_seasons, replace_past_season
 from fplcore.db.repos import (
     current_season_id,
     log_ingest_finish,
@@ -100,6 +102,47 @@ async def job_element_summaries() -> None:
             log_ingest_finish(conn, run_id, ok=False, detail=str(exc))
             conn.commit()
             raise
+
+
+async def job_past_seasons(*, refresh: bool = False) -> int:
+    """Load earlier seasons from the public archive. Finished seasons never change, so only
+    missing ones are fetched unless `refresh` is set."""
+    settings = get_settings()
+    with connect(settings) as conn:
+        sid = current_season_id(conn)
+        have = loaded_past_seasons(conn)
+        wanted = previous_seasons(sid, settings.archive_seasons)
+        todo = wanted if refresh else [season for season in wanted if season not in have]
+        if not todo:
+            return 0
+        run_id = log_ingest_start(conn, "past_seasons")
+        conn.commit()
+        written = 0
+        try:
+            for season_id in todo:
+                season = await fetch_season(season_id, base_url=settings.archive_base_url)
+                written += replace_past_season(conn, season)
+                conn.commit()
+                log.info("past season %s: %s appearances", season_id, len(season.matches))
+            log_ingest_finish(conn, run_id, ok=True, detail=f"seasons={len(todo)} rows={written}")
+            conn.commit()
+        except Exception as exc:
+            conn.rollback()
+            log_ingest_finish(conn, run_id, ok=False, detail=str(exc))
+            conn.commit()
+            raise
+        return written
+
+
+async def job_refresh_past_seasons() -> int:
+    return await job_past_seasons(refresh=True)
+
+
+async def _past_seasons_if_missing() -> None:
+    try:
+        await job_past_seasons()
+    except Exception:
+        log.exception("past seasons load failed; current-season data is unaffected")
 
 
 async def job_metrics() -> int:
@@ -214,6 +257,7 @@ async def job_lock(*, only_if_due: bool = False) -> None:
     await job_fixtures()
     await job_element_summaries()
     await job_metrics()
+    await _past_seasons_if_missing()
     await job_agent_rerun("data_refresh")
 
 
@@ -319,6 +363,7 @@ JOBS = {
     "element_summaries": job_element_summaries,
     "metrics": job_metrics,
     "agent_rerun": job_agent_rerun,
+    "past_seasons": job_refresh_past_seasons,
 }
 
 
@@ -335,6 +380,7 @@ async def run_named(name: str) -> None:
         await job_fixtures()
         await job_element_summaries()
         await job_metrics()
+        await _past_seasons_if_missing()
         _prune()
         return
     if name == "agent_rerun":

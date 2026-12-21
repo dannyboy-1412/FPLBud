@@ -5,11 +5,14 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
+from api.chat.tools.analysis import analyse_player
 from api.chat.tools.captain import get_captain_options
 from api.chat.tools.compare import compare_players
 from api.chat.tools.fixtures import get_fixtures
 from api.chat.tools.gameweek import get_gameweek_context
+from api.chat.tools.head_to_head import get_head_to_head
 from api.chat.tools.insights import get_insights
+from api.chat.tools.leaders import rank_players
 from api.chat.tools.lineup import get_best_lineup
 from api.chat.tools.market import get_market_movers
 from api.chat.tools.my_team import get_my_team
@@ -23,6 +26,7 @@ from api.chat.tools.review import review_my_squad
 from api.chat.tools.rules import explain_topic
 from api.chat.tools.search import search_players
 from api.chat.tools.team_results import get_team_results
+from api.chat.tools.team_stats import analyse_matchup, get_team_stats
 from fplcore.chat.registry import BoundTool, ToolRegistry
 from fplcore.db import chat_repo
 from fplcore.settings import Settings
@@ -52,6 +56,11 @@ def tool_set() -> list[BoundTool]:
         review_my_squad,
         get_player_record,
         get_team_results,
+        analyse_player,
+        get_head_to_head,
+        analyse_matchup,
+        get_team_stats,
+        rank_players,
     ]
 
 

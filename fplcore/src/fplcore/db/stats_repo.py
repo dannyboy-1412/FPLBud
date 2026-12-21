@@ -49,7 +49,7 @@ def current_player_rows(conn: Connection, *, position: int | None = None) -> lis
         select p.id, p.web_name, p.team_id, t.short_name as team_short, p.position_id,
                p.now_cost, p.selected_by_percent, p.transfers_in_event, p.transfers_out_event,
                p.cost_change_event, p.cost_change_start, p.form, p.event_points,
-               p.goals_scored, p.assists, p.clean_sheets, p.bonus, p.bps,
+               p.total_points, p.points_per_game, p.goals_scored, p.assists, p.clean_sheets, p.bonus, p.bps,
                p.defensive_contribution, p.minutes, p.starts,
                p.expected_goals, p.expected_assists, p.expected_goal_involvements,
                p.penalties_order, p.corners_and_indirect_freekicks_order, p.direct_freekicks_order,
@@ -433,3 +433,113 @@ def _venue_filter(venue: str, team_id: int) -> tuple[str, list[Any]]:
     if venue == "away":
         return "f.team_a = %s", [team_id]
     return "(f.team_h = %s or f.team_a = %s)", [team_id, team_id]
+
+
+def finished_fixtures(conn: Connection, season: str) -> list[dict[str, Any]]:
+    """Every finished, scored league fixture this season, with both clubs' short names."""
+    rows = conn.execute(
+        """
+        select f.id, f.event, f.kickoff_time, f.team_h, f.team_a,
+               f.team_h_score, f.team_a_score,
+               th.short_name as home_short, ta.short_name as away_short
+          from fixtures f
+          join teams th on th.season_id = f.season_id and th.id = f.team_h
+          join teams ta on ta.season_id = f.season_id and ta.id = f.team_a
+         where f.season_id = %s
+           and f.finished = true
+           and f.team_h_score is not null
+           and f.team_a_score is not null
+        """,
+        [season],
+    )
+    return [dict(row) for row in rows]
+
+
+def team_xg_by_fixture(conn: Connection, season: str) -> list[dict[str, Any]]:
+    """Summed player xG per club per fixture, over the rounds kept in player_gameweek_stats."""
+    rows = conn.execute(
+        """
+        select g.fixture_id, min(g.round) as round,
+               case when g.was_home then f.team_h else f.team_a end as team_id,
+               sum(g.expected_goals) as xg
+          from player_gameweek_stats g
+          join fixtures f on f.season_id = g.season_id and f.id = g.fixture_id
+         where g.season_id = %s
+         group by g.fixture_id, case when g.was_home then f.team_h else f.team_a end
+        """,
+        [season],
+    )
+    return [dict(row) for row in rows]
+
+
+def player_window_totals(conn: Connection, season: str, last_n: int) -> dict[int, dict[str, Any]]:
+    """Per-player sums over the latest `last_n` rounds in player_gameweek_stats."""
+    rows = conn.execute(
+        """
+        with latest as (
+          select coalesce(max(round), 0) as r from player_gameweek_stats where season_id = %s
+        )
+        select g.player_id,
+               count(*) filter (where g.minutes > 0) as apps,
+               sum(g.minutes) as minutes, sum(g.starts) as starts,
+               sum(g.total_points) as total_points, sum(g.goals_scored) as goals_scored,
+               sum(g.assists) as assists, sum(g.clean_sheets) as clean_sheets,
+               sum(g.bonus) as bonus, sum(g.bps) as bps, sum(g.saves) as saves,
+               sum(g.defensive_contribution) as defensive_contribution,
+               sum(g.expected_goals) as expected_goals, sum(g.expected_assists) as expected_assists,
+               min(g.round) as from_gw, max(g.round) as to_gw
+          from player_gameweek_stats g
+         where g.season_id = %s and g.round > (select r from latest) - %s
+         group by g.player_id
+        """,
+        [season, season, last_n],
+    )
+    return {int(row["player_id"]): dict(row) for row in rows}
+
+
+def player_recent_matches(conn: Connection, season: str, player_id: int, limit: int) -> list[dict[str, Any]]:
+    """Latest wide match rows for one player, newest first, with the opponent and score."""
+    rows = conn.execute(
+        """
+        select g.round, g.was_home, g.minutes, g.starts, g.total_points, g.goals_scored,
+               g.assists, g.clean_sheets, g.bonus, g.bps, g.saves, g.defensive_contribution,
+               g.expected_goals, g.expected_assists, opp.short_name as opponent,
+               case when g.was_home then f.team_h_score else f.team_a_score end as goals_for,
+               case when g.was_home then f.team_a_score else f.team_h_score end as goals_against
+          from player_gameweek_stats g
+          join fixtures f on f.season_id = g.season_id and f.id = g.fixture_id
+          join teams opp on opp.season_id = g.season_id and opp.id = g.opponent_team
+         where g.season_id = %s and g.player_id = %s
+         order by g.round desc, f.kickoff_time desc nulls last
+         limit %s
+        """,
+        [season, player_id, limit],
+    )
+    return [dict(row) for row in rows]
+
+
+def player_season_matches(
+    conn: Connection,
+    season: str,
+    player_id: int,
+    opponent_team: int | None = None,
+) -> list[dict[str, Any]]:
+    """Season-long per-fixture rows for one player, newest first, with FDR and the score."""
+    sql = """
+        select m.round, m.was_home, m.minutes, m.starts, m.total_points, m.goals_scored,
+               m.assists, m.clean_sheets, m.bonus, m.opponent_team,
+               opp.short_name as opponent,
+               case when m.was_home then f.team_h_difficulty else f.team_a_difficulty end as fdr,
+               case when m.was_home then f.team_h_score else f.team_a_score end as goals_for,
+               case when m.was_home then f.team_a_score else f.team_h_score end as goals_against
+          from player_match_points m
+          join fixtures f on f.season_id = m.season_id and f.id = m.fixture_id
+          join teams opp on opp.season_id = m.season_id and opp.id = m.opponent_team
+         where m.season_id = %s and m.player_id = %s
+    """
+    params: list[Any] = [season, player_id]
+    if opponent_team is not None:
+        sql += " and m.opponent_team = %s"
+        params.append(opponent_team)
+    sql += " order by m.round desc, f.kickoff_time desc nulls last"
+    return [dict(row) for row in conn.execute(sql, params)]

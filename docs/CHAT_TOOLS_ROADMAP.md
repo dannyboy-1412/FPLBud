@@ -11,9 +11,23 @@ Do not add a tool for each phrasing. Group questions by the rows they need, then
 
 1. If a tool already returns those rows, extend that tool. `get_player_record` covers one player's points, home and away, and fixture difficulty. `get_fixtures` covers the upcoming window, blanks and doubles.
 2. If the rows are already in Postgres and no tool returns them, add one bounded read. `get_team_results(team, venue, last_n)` is that read for finished current-season scores. It returns the matches and the W-D-L, goals and clean sheets, so the model does not add them up. Aliases such as Newcastle, NEW and Toon resolve on that tool.
-3. If the feed is not stored, ingest it before adding a tool. Live bonus and previous seasons are in this group. The model should say the data is not available.
+3. If the feed is not stored, ingest it before adding a tool. Live bonus is in this group. The model should say the data is not available. Previous seasons went through this step: the `past_seasons` ingest job loads FPL's archived per-match rows from 2022/23 into `player_past_matches`, `past_fixtures` and `past_teams`, keyed by the stable player and club `code`.
 
 Grade a family, not every wording. `uv run pytest -q tests/test_chat_coverage.py tests/test_team_results.py` checks the grader and the summary without a model. `uv run python -m evals.chat.runner --mode live --suite coverage` asks the model, with the real tools, on the frozen database. It checks the tool, the arguments, and that every score in the answer came back from the tool. The manual `chat-live` job runs that command. The scripted cases in `evals/chat/cases/` stay as a loop and wording check. They do not choose the tool.
+
+## Analysis tools (21 Dec 2026)
+
+Five reads for questions that need more than a projection. Each returns figures already computed, so the guard has nothing to reject.
+
+| Tool | Answers | Reads |
+|---|---|---|
+| `analyse_player(player_id)` | "Analyse X", "is X worth buying", "is X's form real" | players row (season totals, xG, set pieces, price), `player_match_points` (return and haul rates, minutes security, home/away and FDR splits), `player_gameweek_stats` (last 6 matches with xGI and defensive contribution), same-position ranks, the next 5 fixtures with projections, earlier seasons |
+| `get_head_to_head(opponent, player_id \| team)` | "How does X do against Arsenal?", "Liverpool's record against United" | this season plus the archive. Clubs relegated since are still found by name |
+| `analyse_matchup(team, opponent)` | "Preview City v Arsenal", "which side should I target?" | both clubs' table position, attack and defence ranks, season and last-5 form, record at the venue, xG and xGA per game, top projected players, recent meetings |
+| `get_team_stats(sort, venue, last_n)` | "Leakiest defences", "best attacks", "form table" | finished fixtures and summed player xG |
+| `rank_players(stat, ...)` | "Most xG among midfielders under £7m", "best value defenders", "top differentials by xGI in the last 4" | players row for the season, `player_gameweek_stats` for the last 1 to 8 gameweeks |
+
+`BoundTool.result_token_cap` lets a tool return more than the default cap; the scouting report and matchup use it. Answers to a full analysis may run to about 350 words (`MAX_ANSWER_CHARS` 2600, `chat_max_output_tokens` 1200).
 
 ---
 

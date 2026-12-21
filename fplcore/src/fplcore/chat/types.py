@@ -168,10 +168,10 @@ class ToolContext:
 @dataclass
 class ChatCfg:
     max_rounds: int = 6
-    max_tool_calls: int = 10
+    max_tool_calls: int = 12
     max_optimiser_calls: int = 2
     turn_timeout_s: float = 60.0
-    max_output_tokens: int = 900
+    max_output_tokens: int = 1200
     turn_input_token_cap: int = 40_000
     max_input_chars: int = 1500
     history_token_budget: int = 6000

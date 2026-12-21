@@ -202,6 +202,61 @@ create table player_match_points (
 );
 create index player_match_points_player_idx on player_match_points (season_id, player_id);
 
+-- ---------- Previous seasons (public archive of FPL's own per-match data) ----------
+-- Element and team ids change every season, so rows are keyed by the stable `code`.
+-- Only appearances (minutes > 0) are kept. Loaded once per finished season.
+create table past_teams (
+  season_id     text not null,                 -- '2025/26'
+  team_id       smallint not null,             -- that season's id
+  code          integer not null,              -- same as teams.code
+  name          text not null,
+  short_name    text not null,
+  primary key (season_id, team_id)
+);
+create index past_teams_code_idx on past_teams (code);
+
+create table past_fixtures (
+  season_id     text not null,
+  id            integer not null,
+  event         smallint,
+  kickoff_time  timestamptz,
+  home_code     integer not null,
+  away_code     integer not null,
+  home_score    smallint,
+  away_score    smallint,
+  home_difficulty smallint,
+  away_difficulty smallint,
+  primary key (season_id, id)
+);
+create index past_fixtures_home_idx on past_fixtures (home_code);
+create index past_fixtures_away_idx on past_fixtures (away_code);
+
+create table player_past_matches (
+  season_id     text not null,
+  player_code   integer not null,              -- same as players.code
+  fixture_id    integer not null,
+  round         smallint not null,
+  position_id   smallint not null,
+  team_code     integer not null,
+  opponent_code integer not null,
+  was_home      boolean not null,
+  minutes       smallint not null,
+  starts        smallint not null,
+  total_points  smallint not null,
+  goals_scored  smallint not null,
+  assists       smallint not null,
+  clean_sheets  smallint not null,
+  goals_conceded smallint not null,
+  bonus         smallint not null,
+  saves         smallint not null,
+  defensive_contribution smallint,             -- null before 2025/26
+  expected_goals   numeric(5,2),               -- null before 2022/23
+  expected_assists numeric(5,2),
+  value         smallint not null,
+  primary key (season_id, player_code, fixture_id)
+);
+create index player_past_matches_player_idx on player_past_matches (player_code, opponent_code);
+
 -- ---------- Precomputed metric components (written by the ingest job) ----------
 -- One row per player per *target* gameweek (the next GW, and later the next N).
 -- Raw values are kept for display; *_score columns are normalised to 0..1 within position.
@@ -480,6 +535,9 @@ alter table player_daily_snapshots enable row level security;
 alter table player_gameweek_stats enable row level security;
 alter table player_gw_points enable row level security;
 alter table player_match_points enable row level security;
+alter table past_teams enable row level security;
+alter table past_fixtures enable row level security;
+alter table player_past_matches enable row level security;
 alter table player_metrics enable row level security;
 alter table entry_cache enable row level security; alter table ingest_runs enable row level security;
 alter table data_versions enable row level security;

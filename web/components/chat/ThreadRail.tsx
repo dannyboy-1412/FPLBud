@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { NotePencil, SidebarSimple, Trash, X } from "@phosphor-icons/react";
-import { threadBucket, type ThreadBucket } from "@/components/chat/stamps";
+import { threadBucket, threadTitle, type ThreadBucket } from "@/components/chat/stamps";
 import type { StoredThread } from "@/lib/chat";
 import { deleteChatThread } from "@/lib/server/actions";
 
@@ -129,7 +129,7 @@ function ThreadRow({
   const [confirming, setConfirming] = useState(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const title = thread.title?.trim() || "Untitled";
+  const title = threadTitle(thread.title);
 
   if (confirming) {
     return (

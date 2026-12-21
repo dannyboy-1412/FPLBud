@@ -2,13 +2,14 @@
 
 import { Suspense, use } from "react";
 import Link from "next/link";
-import { ArrowsLeftRight, CalendarBlank, Crown, FirstAid, Ticket } from "@phosphor-icons/react";
+import { ArrowRight, ArrowsLeftRight, CalendarBlank, Crown, FirstAid, Ticket } from "@phosphor-icons/react";
 import {
   GENERIC_PROMPTS,
+  briefingFacts,
   greetingName,
   squadPrompts,
-  statusLine,
   type BriefingEvent,
+  type BriefingFact,
   type BriefingSquad,
   type SquadPrompt,
 } from "@/components/chat/briefing";
@@ -60,18 +61,43 @@ function ResolvedGreeting({ teamPromise, event }: { teamPromise: Promise<Briefin
 
 function Greeting({ team, event }: { team: BriefingSquad | null; event: BriefingEvent }) {
   const now = new Date();
+  const facts = briefingFacts(team, event, now);
   return (
     <>
       <h2 className="chat-brief-title" suppressHydrationWarning>
         {greetingName(team, event, now)}
       </h2>
-      <p className="chat-brief-deadline" suppressHydrationWarning>
-        {statusLine(team, event, now)}
-      </p>
+      {facts.length > 0 ? (
+        <dl className="chat-facts" aria-label="This gameweek">
+          {facts.map((fact) => (
+            <Fact key={fact.id} fact={fact} deadline={fact.id === "deadline" ? event?.deadline_time : undefined} />
+          ))}
+        </dl>
+      ) : null}
       <Link href="/dashboard" className="chat-brief-record">
         Open your team
+        <ArrowRight size={14} weight="bold" aria-hidden />
       </Link>
     </>
+  );
+}
+
+function Fact({ fact, deadline }: { fact: BriefingFact; deadline?: string }) {
+  const className = fact.tone ? `chat-fact is-${fact.tone}` : "chat-fact";
+  return (
+    <div className={className}>
+      <dt>{fact.label}</dt>
+      <dd suppressHydrationWarning>
+        {deadline ? (
+          <time dateTime={deadline} title={fact.detail} suppressHydrationWarning>
+            {fact.value}
+          </time>
+        ) : (
+          fact.value
+        )}
+        {fact.detail ? <span className="sr-only">, {fact.detail}</span> : null}
+      </dd>
+    </div>
   );
 }
 

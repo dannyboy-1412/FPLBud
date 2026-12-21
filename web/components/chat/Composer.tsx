@@ -57,7 +57,7 @@ export function Composer({
           rows={1}
           value={value}
           maxLength={MAX}
-          placeholder="Ask about your team, a player, or this gameweek…"
+          placeholder="Ask about your team or this gameweek…"
           title="Enter to send. Shift+Enter for a new line."
           aria-describedby="chat-disclaimer"
           onChange={(change) => onChange(change.target.value)}

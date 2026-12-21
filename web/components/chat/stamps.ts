@@ -34,6 +34,17 @@ export function londonStamp(iso: string): string {
   });
 }
 
+/**
+ * Untitled threads show the first message as typed, often all lower case.
+ * Capitalise the opening letter and a lone "i" so the rail reads cleanly.
+ */
+export function threadTitle(raw: string | null | undefined, fallback = "Untitled"): string {
+  const text = (raw ?? "").replace(/\s+/g, " ").trim();
+  if (!text) return fallback;
+  const fixed = text.replace(/(^|\s)i(?=\s|[,?!]|['’]\w|$)/g, "$1I");
+  return fixed.replace(/\p{L}/u, (letter) => letter.toLocaleUpperCase("en-GB"));
+}
+
 export type ThreadBucket = "today" | "week" | "earlier";
 
 export function threadBucket(iso: string | null, now = new Date()): ThreadBucket {

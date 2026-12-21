@@ -7,9 +7,10 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from api.chat.tools.clubs import one_club, season_clubs
 from api.chat.tools.common import ok
 from api.chat.tools.reading import lookup_as_of
-from fplcore.chat.clubs import ClubRecord, resolve_club
+from fplcore.chat.clubs import ClubRecord
 from fplcore.chat.registry import BoundTool
 from fplcore.chat.types import ToolContext, ToolResult, failure
 from fplcore.db.repos import current_season_id
@@ -30,24 +31,9 @@ def _run(ctx: ToolContext, args: BaseModel, conn: Any) -> ToolResult:
         season = ctx.season_id or current_season_id(conn)
     except RuntimeError:
         return failure("NO_DATA", "No season is loaded.")
-    clubs = _clubs(conn, season)
-    found = resolve_club(parsed.team, clubs)
-    if not found:
-        return failure(
-            "NOT_FOUND",
-            "No club matched that name.",
-            hint="Use the club name or short code, such as Newcastle or NEW.",
-        )
-    if len(found) > 1:
-        return failure(
-            "TEAM_AMBIGUOUS",
-            "That name matches more than one club.",
-            hint="Ask which club.",
-            candidates=[
-                {"team_id": club.team_id, "name": club.name, "team": club.short_name} for club in found
-            ],
-        )
-    club = found[0]
+    club = one_club(parsed.team, season_clubs(conn, season))
+    if not isinstance(club, ClubRecord):
+        return club
     rows, in_progress = finished_team_fixtures(conn, season, club.team_id, parsed.venue)
     record = summarise_results(
         rows,
@@ -63,17 +49,6 @@ def _run(ctx: ToolContext, args: BaseModel, conn: Any) -> ToolResult:
         data_version=ctx.data_version,
         notes=_notes(record, parsed.venue, in_progress),
     )
-
-
-def _clubs(conn: Any, season: str) -> list[ClubRecord]:
-    rows = conn.execute(
-        "select id, name, short_name from teams where season_id = %s order by id",
-        [season],
-    ).fetchall()
-    return [
-        ClubRecord(team_id=int(row["id"]), name=str(row["name"]), short_name=str(row["short_name"]))
-        for row in rows
-    ]
 
 
 def _as_of(conn: Any) -> str | None:

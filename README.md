@@ -30,6 +30,7 @@ uv run python -m ingest.run bootstrap
 uv run python -m ingest.run fixtures
 uv run python -m ingest.run element_summaries
 uv run python -m ingest.run metrics
+uv run python -m ingest.run past_seasons   # earlier seasons for head-to-head answers; `all` and `lock` load missing ones
 
 # API
 uv run --package api uvicorn api.main:app --reload --port 8000

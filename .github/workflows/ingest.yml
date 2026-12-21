@@ -15,7 +15,7 @@ on:
         description: "Job to run"
         default: "all"
         type: choice
-        options: [all, bootstrap, fixtures, element_summaries, metrics, agent_rerun, drain, prices, lock, pre_deadline]
+        options: [all, bootstrap, fixtures, element_summaries, metrics, agent_rerun, past_seasons, drain, prices, lock, pre_deadline]
 
 jobs:
   ingest:

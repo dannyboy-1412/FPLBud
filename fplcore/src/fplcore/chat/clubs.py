@@ -38,6 +38,7 @@ class ClubRecord:
     team_id: int
     name: str
     short_name: str
+    code: int = 0
 
 
 def resolve_club(query: str, clubs: list[ClubRecord]) -> list[ClubRecord]:

@@ -28,7 +28,7 @@ class TemplateExplainer:
         codes = result.get("reason_codes") or []
 
         if not transfers:
-            lead = "Roll the transfer"
+            lead = str(result.get("headline") or "Roll the transfer")
             body = (
                 f"The best move over the next {horizon} gameweek"
                 f"{'s' if horizon != 1 else ''} is to hold. "

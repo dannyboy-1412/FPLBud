@@ -12,7 +12,7 @@ from api.services import build_horizon_plan
 from fplcore.chat.moves import MoveInput, quote_transfers
 from fplcore.chat.registry import BoundTool
 from fplcore.chat.types import ToolContext, ToolResult, failure
-from fplcore.constants import DEFAULT_WEIGHTS
+from fplcore.constants import DEFAULT_WEIGHTS, MAX_FREE_TRANSFERS
 from fplcore.db import chat_repo
 from fplcore.db.repos import latest_succeeded_run
 from fplcore.optimise import PlayerOpt
@@ -43,37 +43,97 @@ class EvaluateTransfersArgs(BaseModel):
     horizon: Literal[1, 3, 5]
 
 
+FRESH_HORIZONS = (1, 3)
+
+
+def free_transfer_facts(free_transfers: int) -> dict[str, Any]:
+    """The banking rule for this squad's count, so the model never has to work it out."""
+    rolled = min(MAX_FREE_TRANSFERS, free_transfers + 1)
+    return {
+        "free_transfers": free_transfers,
+        "cap": MAX_FREE_TRANSFERS,
+        "next_week_if_rolled": rolled,
+        "lost_if_rolled": free_transfers >= MAX_FREE_TRANSFERS,
+        "hit_per_extra_transfer": -4,
+    }
+
+
 def _suggestions(ctx: ToolContext, args: BaseModel, conn: Any) -> ToolResult:
     del args
+    snapshot = user_snapshot(ctx, conn)
     run = latest_succeeded_run(conn, ctx.user_id)
-    if run is None:
+    if snapshot is None and run is None:
         return failure("NO_PLAN", "There is no saved plan yet.", hint="Open the dashboard and let the agent finish.")
-    if plan_squad_differs(ctx.snapshot_id, run.get("snapshot_id")):
-        return ok(
-            {"plans": [], "stale": True, "chips_are_heuristic": True},
-            as_of=None,
-            data_version=ctx.data_version,
-            notes=["The saved plan is for an older squad. A new one is being prepared."],
-        )
-    rows = conn.execute(
-        """
-        select horizon, plan, hits, gain_vs_roll, explanation, alternatives, chip_advice, reason_codes
-          from agent_suggestions
-         where run_id = %s
-         order by horizon
-        """,
-        [run["id"]],
-    ).fetchall()
-    stale = ctx.data_version is not None and run.get("data_version") not in {None, ctx.data_version}
-    plans = [shape_saved_plan(dict(row)) for row in rows]
-    notes = ["Saved plan is older than the current data."] if stale else []
-    notes.append("Chip timing is a heuristic.")
-    return ok(
-        {"plans": plans, "stale": stale, "chips_are_heuristic": True},
-        as_of=lookup_as_of(conn),
-        data_version=ctx.data_version,
-        notes=notes,
+    stale = run is None or plan_squad_differs(ctx.snapshot_id, run.get("snapshot_id")) or (
+        ctx.data_version is not None and run.get("data_version") not in {None, ctx.data_version}
     )
+    notes: list[str] = []
+    rows: list[dict[str, Any]] = []
+    if run is not None:
+        rows = [
+            dict(row)
+            for row in conn.execute(
+                """
+                select horizon, plan, hits, gain_vs_roll, explanation, alternatives, chip_advice, reason_codes
+                  from agent_suggestions
+                 where run_id = %s
+                 order by horizon
+                """,
+                [run["id"]],
+            ).fetchall()
+        ]
+    if stale and snapshot is not None:
+        plans = _fresh_plans(ctx, conn, snapshot, rows)
+        source = "fresh"
+        notes.append("The saved plan was out of date, so these plans were solved now for the current squad.")
+    else:
+        plans = [shape_saved_plan(row) for row in rows]
+        source = "saved_stale" if stale else "saved"
+        if stale:
+            notes.append("Saved plan is older than the current data.")
+    data: dict[str, Any] = {"plans": plans, "source": source, "stale": source == "saved_stale", "chips_are_heuristic": True}
+    if snapshot is not None:
+        data["transfer_rules"] = free_transfer_facts(int(snapshot.free_transfers))
+        if int(snapshot.free_transfers) >= MAX_FREE_TRANSFERS:
+            notes.append(
+                f"At {MAX_FREE_TRANSFERS} free transfers a rolled transfer is lost. Recommend the best move that "
+                "projects higher; roll only if none does, and say a transfer is wasted."
+            )
+    notes.append("Chip timing is a heuristic.")
+    return ok(data, as_of=lookup_as_of(conn), data_version=ctx.data_version, notes=notes)
+
+
+def _fresh_plans(
+    ctx: ToolContext, conn: Any, snapshot: Any, saved_rows: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    chips = {int(row["horizon"]): row.get("chip_advice") for row in saved_rows}
+    plans = []
+    for horizon in FRESH_HORIZONS:
+        plan = build_horizon_plan(
+            conn,
+            snapshot,
+            weights=ctx.weights or DEFAULT_WEIGHTS,
+            horizon=horizon,
+            max_hits=ctx.max_hits,
+        )
+        if plan is None:
+            continue
+        roll = plan.get("roll_alternative")
+        plans.append(
+            shape_saved_plan(
+                {
+                    "horizon": horizon,
+                    "plan": plan,
+                    "hits": plan.get("hits"),
+                    "gain_vs_roll": plan.get("gain_vs_roll"),
+                    "explanation": plan.get("explanation"),
+                    "alternatives": [roll] if isinstance(roll, dict) and plan.get("transfers") else [],
+                    "chip_advice": chips.get(horizon) or [],
+                    "reason_codes": plan.get("reason_codes"),
+                }
+            )
+        )
+    return plans
 
 
 def _optimise(ctx: ToolContext, args: BaseModel, conn: Any) -> ToolResult:
@@ -310,9 +370,14 @@ def _object(raw: object) -> dict[str, Any]:
 
 get_plan_suggestions = BoundTool(
     name="get_plan_suggestions",
-    description="The saved 1, 3 and 5 gameweek plans, with transfers, the XI, alternatives and chip advice. Chip lines are a heuristic.",
+    description=(
+        "This squad's transfer plans for 1, 3 and 5 gameweeks with transfers, the XI, alternatives and chip "
+        "advice, plus transfer_rules for the live free-transfer count. A plan that is out of date is "
+        "re-solved for 1 and 3 gameweeks. Chip lines are a heuristic."
+    ),
     args_model=PlanArgs,
     handler=_suggestions,
+    timeout_s=20.0,
 )
 
 run_transfer_optimiser = BoundTool(

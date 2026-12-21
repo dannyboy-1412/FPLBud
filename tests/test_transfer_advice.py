@@ -56,9 +56,10 @@ def test_option_cost_is_highest_for_the_last_transfer() -> None:
     assert option_cost(1, 1) == 2.5
     assert option_cost(2, 1) == 1.5
     assert option_cost(2, 2) == 4.0
-    assert option_cost(5, 1) == 1.0
-    assert option_cost(5, 3) == 3.0
-    assert option_cost(5, 5) == 7.0
+    assert option_cost(5, 1) == 0.0
+    assert option_cost(5, 3) == 2.0
+    assert option_cost(5, 5) == 6.0
+    assert option_cost(4, 1) == 1.0
 
 
 def test_one_free_transfer_rolls_a_marginal_move() -> None:
@@ -111,10 +112,16 @@ def test_a_spare_transfer_near_the_cap_is_cheaper_to_spend() -> None:
     assert advice.summary == "Sell Cash for Gabriel. Three free transfers stay in the bank."
 
 
-def test_a_sideways_move_still_rolls_at_five_free_transfers() -> None:
+def test_five_free_transfers_spend_one_on_any_upgrade() -> None:
     advice = _advise({0: _plan(0, 10), 1: _plan(1, 10.8, [_move(1, 99)])}, 5)
+    assert advice.action == "transfer"
+    assert len(advice.moves) == 1
+
+
+def test_five_free_transfers_still_roll_when_nothing_improves() -> None:
+    advice = _advise({0: _plan(0, 10), 1: _plan(1, 9.5, [_move(1, 99)])}, 5)
     assert advice.action == "roll"
-    assert advice.summary == "Roll all 5 free transfers. No move is a clear upgrade."
+    assert "lost at the deadline" in advice.summary
 
 
 def test_an_absent_starter_is_sold_even_when_the_gain_is_small() -> None:

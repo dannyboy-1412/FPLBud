@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-RULES_VERSION = "2026-27-b"
+RULES_VERSION = "2026-27-c"
 LAST_VERIFIED = "2026-10-12"
 
 TOPICS: dict[str, str] = {
@@ -12,7 +12,9 @@ TOPICS: dict[str, str] = {
         "You pick 11 starters. A formation needs at least 1 goalkeeper, 3 defenders, 2 midfielders and 1 forward."
     ),
     "transfers": (
-        "A free transfer can be saved, up to a maximum of 5. "
+        "One free transfer is added each gameweek and they can be saved, up to a maximum of 5. "
+        "At 5, a transfer that is not used is lost, because next week is still 5. "
+        "Saved free transfers are kept when a Wildcard or Free Hit is played. "
         "Each transfer beyond the free ones costs 4 points, taken from the gameweek score. "
         "Selling price can be below the current price after a fall. "
         "Budget uses the selling price of the player going out, not the price you paid."

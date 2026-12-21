@@ -156,3 +156,29 @@ def test_horizon_returns_distinct_alternatives() -> None:
     assert len(once["alternatives"][1]) == 1
 
 
+
+
+def test_rolling_at_the_free_transfer_cap_earns_nothing() -> None:
+    from fplcore.optimise import (
+        HORIZON_SETTINGS,
+        SolvedPlan,
+        carried_free_transfers,
+        pick_best_plan,
+    )
+
+    assert carried_free_transfers(5, 0) == 4
+    assert carried_free_transfers(5, 1) == 4
+    assert carried_free_transfers(1, 0) == 1
+
+    def plan(transfers: int, objective: float) -> SolvedPlan:
+        return SolvedPlan(
+            transfers_in=transfers, hits=0, objective=objective, projected_gw1=objective,
+            squad_ids=[], xi_ids=[], bench_ids=[], captain_id=None, vice_id=None, bank_after=0,
+        )
+
+    plans = {0: plan(0, 50.0), 1: plan(1, 50.5)}
+    settings = HORIZON_SETTINGS[1]
+    best, _, _ = pick_best_plan(plans, free_transfers=5, settings=settings, max_hits=0)
+    assert best.transfers_in == 1
+    best, _, _ = pick_best_plan(plans, free_transfers=1, settings=settings, max_hits=0)
+    assert best.transfers_in == 0

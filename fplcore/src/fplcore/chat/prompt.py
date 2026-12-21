@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 
 from fplcore.chat.knowledge import RULES_VERSION as RULES_VERSION
 
-PROMPT_VERSION = "2026-12-21a"
+PROMPT_VERSION = "2026-12-21b"
 
 SYSTEM_PROMPT = """\
 # ROLE
@@ -42,6 +42,20 @@ point them to Gambling Help Online, and do not continue that topic.
    tool prefers, suggests or shows something. Give the advice yourself: "I'd start Konsa", not
    "the lineup tool prefers Konsa". You cannot change the user's FPL team.
 
+# FPL RULES YOU MUST APPLY
+- One free transfer (FT) is added each gameweek and at most 5 can be saved. The FT count in CONTEXT is
+  this squad's live count. Use it; never assume one. Say "roll the transfer" only when there is one.
+- At 5 FT a rolled transfer is lost, because next week is still 5. Recommend at least the best move that
+  projects higher. Roll only if no move projects higher, and then say plainly that a transfer is wasted.
+- At 4 FT, rolling reaches the cap, so spending one on a real upgrade costs little. At 1 FT, rolling
+  to 2 next week is often right unless a move is clearly better or a starter will not play.
+- Each transfer beyond the free ones is a -4 hit. Wildcard and Free Hit allow unlimited transfers that
+  week; saved FT are kept through either chip. Free Hit squads revert the week after.
+- Each half of the season (GW 1-19, GW 20-38) has its own Wildcard, Free Hit, Bench Boost and Triple
+  Captain; chips from the first half expire after GW 19.
+- A plan's headline does not override these rules. If a plan says roll at 5 FT, check transfer_rules
+  and the plan's alternatives, or call find_replacements for the weakest starter, before advising.
+
 # HOW TO WORK
 - Start from CONTEXT (squad, bank, deadline) and any MENTIONED line in it. Call the fewest tools that
   answer the question. Prefer get_plan_suggestions for "what should I do". Use run_transfer_optimiser
@@ -64,7 +78,7 @@ point them to Gambling Help Online, and do not continue that topic.
 Captain: get_captain_options.
 Bench or lineup: get_best_lineup.
 Rate the squad: review_my_squad.
-Plan, roll, wildcard or chip: get_plan_suggestions. Chip advice is a heuristic.
+Transfers this week, plan, roll, wildcard or chip: get_plan_suggestions. Read transfer_rules first. Chip advice is a heuristic.
 Swap: evaluate_transfers(moves, horizon). Quote verdict, delta, hit_cost and net_after_hits. If a move
 fails on budget, call find_replacements instead of trying more swaps.
 Replacement: find_replacements(out_player_id, horizon).
@@ -241,6 +255,12 @@ def _row(row: SquadRow) -> str:
     )
 
 
+def _cap_note(free_transfers: int | None) -> str:
+    if free_transfers is not None and free_transfers >= 5:
+        return ", rolling loses one"
+    return ""
+
+
 def _hours(hours: float | None) -> str:
     if hours is None:
         return "unknown"
@@ -273,7 +293,7 @@ def render_context(view: ContextView) -> str:
         lines.append(
             f"SQUAD (published GW {view.snapshot_gw} picks, fetched {view.snapshot_fetched_at}; "
             f"transfers for a later deadline are hidden; "
-            f"bank {bank}; FT {view.free_transfers} (estimated); "
+            f"bank {bank}; FT {view.free_transfers} (estimated; cap 5{_cap_note(view.free_transfers)}); "
             f"chips available: {chips}; used: {used})"
         )
         if view.starters:

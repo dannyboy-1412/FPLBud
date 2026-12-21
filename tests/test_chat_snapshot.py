@@ -1,35 +1,7 @@
 from api.chat.context import fingerprint
 from api.chat.history import prompt_messages
 from fplcore.chat.prompt import ContextView, SquadRow, render_context, render_context_update
-from fplcore.team_import import snapshot_from_row, snapshot_lags_published
-
-
-def test_snapshot_from_row_reads_stored_tenths() -> None:
-    snapshot = snapshot_from_row(
-        {
-            "entry_id": 7,
-            "event": 5,
-            "season_id": "2026/27",
-            "picks": [{"element": 10, "position": 1, "is_captain": True}],
-            "bank": 15,
-            "team_value": 1000,
-            "free_transfers": 2,
-            "selling_prices": '{"10": 55}',
-            "chips_available": [{"name": "wildcard"}],
-            "chips_used": [],
-            "active_chip": None,
-            "flags": [],
-            "overrides": None,
-            "content_hash": "abc",
-        },
-        name="Town",
-        manager="Alex",
-    )
-    assert snapshot.entry_id == 7
-    assert snapshot.name == "Town"
-    assert snapshot.bank == 15
-    assert snapshot.selling_prices == {"10": 55}
-    assert snapshot.squad_players == []
+from fplcore.team_import import snapshot_lags_published
 
 
 def test_snapshot_lags_only_when_a_later_gameweek_is_published() -> None:

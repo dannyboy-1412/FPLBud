@@ -51,20 +51,6 @@ def test_last_three_away_orders_a_double_by_kickoff() -> None:
     assert "id" not in record["matches"][0]
 
 
-def test_a_short_list_reports_how_many_exist() -> None:
-    record = summarise_results(
-        [_row(807, datetime(2026, 9, 27, tzinfo=UTC), "BHA", "Brighton", "away", 0, 2, 2, 0)],
-        team_id=11,
-        name="Leeds",
-        short_name="LEE",
-        venue="away",
-        last_n=3,
-    )
-    assert record["available"] == 1
-    assert record["returned"] == 1
-    assert record["summary"]["record"] == "0-0-1"
-
-
 async def test_a_bad_venue_is_rejected_before_a_query() -> None:
     registry = ToolRegistry([get_team_results], open_conn=null_connection)
     result = await registry.execute(

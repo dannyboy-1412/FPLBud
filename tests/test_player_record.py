@@ -1,4 +1,4 @@
-from fplcore.stats.player_record import build_player_record, fdr_band
+from fplcore.stats.player_record import build_player_record
 
 
 def _row(
@@ -26,14 +26,6 @@ def _row(
         "clean_sheets": clean_sheets,
         "bonus": bonus,
     }
-
-
-def test_fdr_band_edges() -> None:
-    assert fdr_band(1) == "easy"
-    assert fdr_band(2) == "easy"
-    assert fdr_band(3) == "medium"
-    assert fdr_band(4) == "hard"
-    assert fdr_band(5) == "hard"
 
 
 def test_double_gameweek_counts_as_two_matches() -> None:

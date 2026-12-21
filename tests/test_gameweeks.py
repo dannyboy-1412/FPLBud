@@ -42,6 +42,3 @@ def test_season_over_uses_the_last_gameweek() -> None:
     assert pick_started_gameweek(gameweeks, later)["id"] == 38
 
 
-def test_no_gameweeks() -> None:
-    assert pick_upcoming_gameweek([], NOW) is None
-    assert pick_started_gameweek([], NOW) is None

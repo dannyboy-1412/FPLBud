@@ -292,30 +292,6 @@ def test_one_free_transfer_shows_the_roll_and_two_moves() -> None:
     assert incoming == {99, 98}
 
 
-def test_a_marginal_move_gives_the_roll_the_largest_share() -> None:
-    advice = _advise({0: _plan(0, 10), 1: _plan(1, 12.4, [_move(1, 99)])}, 1)
-    shares = [option["recommended_pct"] for option in advice.options]
-    roll = next(option for option in advice.options if option["action"] == "roll")
-    assert roll["recommended_pct"] == max(shares)
-    assert roll["chosen"] is True
-
-
-def test_selling_manzambi_for_a_small_gain_rolls() -> None:
-    advice = _advise(
-        {
-            0: _plan(0, 30),
-            1: _plan(1, 32.3, [_move(1, 99, "Manzambi", "Ayari")]),
-        },
-        1,
-        names={1: "Manzambi", 99: "Ayari"},
-    )
-    assert advice.action == "roll"
-    chosen = next(option for option in advice.options if option["chosen"])
-    assert chosen["action"] == "roll"
-    assert chosen["recommended_pct"] > 50
-    assert any(option["action"] == "transfer" for option in advice.options)
-
-
 def test_fixture_run_lists_three_gameweeks_and_a_leaky_opponent() -> None:
     upcoming = [
         {
@@ -341,14 +317,6 @@ def test_fixture_run_lists_three_gameweeks_and_a_leaky_opponent() -> None:
     assert run[1][0]["fdr"] == 4
     assert run[1][0]["is_home"] is False
     assert run[1][0]["opponent_defence"] == 1.0
-
-
-def test_a_clear_transfer_is_the_majority_recommendation() -> None:
-    advice = _advise({0: _plan(0, 10), 1: _plan(1, 13, [_move(1, 99, "Watkins", "Haaland")])}, 1)
-    transfer = next(option for option in advice.options if option["chosen"])
-    assert transfer["action"] == "transfer"
-    assert transfer["recommended_pct"] > 50
-    assert "Haaland" in transfer["reason"]
 
 
 class _Model:

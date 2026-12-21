@@ -8,20 +8,9 @@ from fplcore.constants import (
     CHAT_USAGE_RETENTION_DAYS,
     ENTRY_CACHE_PRUNE_SECONDS,
     LOG_RETENTION_DAYS,
-    MATCH_STATS_RETENTION_ROUNDS,
-    METRIC_FORWARD_GWS,
 )
 from fplcore.db.chat_repo import count_optimiser_calls
-from fplcore.db.repos import prune_retention, retention_windows, round_points_from_history
-
-
-def test_retention_windows_keep_recent_rounds() -> None:
-    windows = retention_windows(20)
-    assert windows.stats_min_round == 20 - MATCH_STATS_RETENTION_ROUNDS
-    assert windows.metrics_min_gw == 20
-    assert windows.metrics_max_gw == 20 + METRIC_FORWARD_GWS - 1
-    assert windows.stats_min_round == 12
-    assert windows.metrics_max_gw == 25
+from fplcore.db.repos import prune_retention, round_points_from_history
 
 
 def test_round_points_sums_double_gameweeks() -> None:

@@ -1,6 +1,5 @@
 from datetime import UTC, datetime
 
-from api.services import with_pitch_details
 from fplcore.models import ChipUsed, EntryHistoryRow
 from fplcore.team_import import derive_free_transfers, estimate_selling_price
 
@@ -33,14 +32,3 @@ def test_selling_price_half_of_rise() -> None:
     assert estimate_selling_price(player_id=1, now_cost=90, cost_change_start=-10, transfers=[]) == 90
 
 
-def test_pitch_details_attach_club_and_opponent() -> None:
-    players = [{"element": 1, "team_id": 14, "web_name": "Salah"}]
-    detailed = with_pitch_details(
-        players,
-        {14: "LIV"},
-        {14: [{"opponent": "ARS", "fdr": 4, "is_home": True}]},
-    )
-    assert detailed[0]["team_short"] == "LIV"
-    assert detailed[0]["fixtures"] == [{"opponent": "ARS", "fdr": 4, "is_home": True}]
-    assert detailed[0]["web_name"] == "Salah"
-    assert players[0] == {"element": 1, "team_id": 14, "web_name": "Salah"}

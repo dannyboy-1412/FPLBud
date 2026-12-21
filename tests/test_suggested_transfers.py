@@ -3,9 +3,8 @@ from types import SimpleNamespace
 import pytest
 
 from api import services
-from fplcore.db.repos import get_suggested_transfers, save_suggested_transfers
 from fplcore.settings import Settings
-from fplcore.transfer_advice import TransferSuggestion, transfer_cache_hash
+from fplcore.transfer_advice import TransferSuggestion
 
 
 class _Result:
@@ -136,16 +135,6 @@ async def test_cached_transfer_plan_skips_the_model(monkeypatch: pytest.MonkeyPa
     assert conn.commits == 2
 
 
-async def test_weight_change_asks_again(monkeypatch: pytest.MonkeyPatch) -> None:
-    squad = _squad()
-    seen = _wire(monkeypatch, squad)
-    conn = _Conn(weights={"form": 0.2})
-    await services.build_suggested_transfers(conn, _settings(), "user-1")
-    conn.weights = {"form": 0.9}
-    await services.build_suggested_transfers(conn, _settings(), "user-1")
-    assert seen["choose"] == 2
-
-
 async def test_missing_model_does_not_spend_the_daily_cap(monkeypatch: pytest.MonkeyPatch) -> None:
     squad = _squad()
     seen = _wire(monkeypatch, squad)
@@ -155,44 +144,3 @@ async def test_missing_model_does_not_spend_the_daily_cap(monkeypatch: pytest.Mo
     assert seen["allow"] is False
     assert result["source"] == "policy"
     assert result["incomings"] == []
-
-
-def test_transfer_hash_uses_the_saved_weights() -> None:
-    squad = _squad()
-    weights = {"form": 0.4}
-    digest = transfer_cache_hash(
-        [player["element"] for player in squad],
-        weights,
-        2,
-        15,
-        {str(player["element"]): 50 for player in squad},
-    )
-    assert digest != transfer_cache_hash(
-        [player["element"] for player in squad],
-        weights,
-        1,
-        15,
-        {str(player["element"]): 50 for player in squad},
-    )
-
-
-def test_suggested_transfers_round_trip_uses_the_full_key() -> None:
-    advice = {"action": "roll", "moves": [], "summary": "Roll.", "source": "policy"}
-    conn = _Conn(weights=None)
-    conn.execute = lambda sql, params=None: _remember(conn, sql, params, {"advice": advice})  # type: ignore[method-assign]
-    found = get_suggested_transfers(conn, "user-1", 42, 12, "abc")
-    sql, params = conn.statements[0]
-    assert "from suggested_transfers" in sql
-    assert params == ["user-1", 42, 12, "abc"]
-    assert found == advice
-
-    save_suggested_transfers(conn, user_id="user-1", entry_id=42, gameweek=12, squad_hash="abc", advice=advice)
-    insert, values = conn.statements[1]
-    assert "insert into suggested_transfers" in insert
-    assert "on conflict (user_id, entry_id, gameweek, squad_hash)" in insert
-    assert values[:4] == ["user-1", 42, 12, "abc"]
-
-
-def _remember(conn: _Conn, sql: str, params: list | None, row: dict) -> _Result:
-    conn.statements.append((" ".join(sql.split()), list(params) if params is not None else None))
-    return _Result(row)

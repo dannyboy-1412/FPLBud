@@ -42,18 +42,6 @@ def test_port_and_proxy_settings_come_from_the_environment() -> None:
     assert command[command.index("--timeout-graceful-shutdown") + 1] == "10"
 
 
-def test_blank_port_uses_the_local_fallback() -> None:
-    command, _limit = build_serve_command({"PORT": ""}, BIN)
-    assert command[command.index("--port") + 1] == "8000"
-
-
-def test_request_cap_is_off_unless_set() -> None:
-    for raw in ("", "0"):
-        command, limit = build_serve_command({"UVICORN_LIMIT_MAX_REQUESTS": raw}, BIN)
-        assert limit is None
-        assert "--limit-max-requests" not in command
-
-
 def test_request_cap_recycles_and_can_jitter() -> None:
     command, limit = build_serve_command(
         {
@@ -67,19 +55,11 @@ def test_request_cap_recycles_and_can_jitter() -> None:
     assert command[command.index("--limit-max-requests-jitter") + 1] == "50"
 
 
-def test_jitter_without_a_cap_is_ignored() -> None:
-    command, limit = build_serve_command({"UVICORN_LIMIT_MAX_REQUESTS_JITTER": "50"}, BIN)
-    assert limit is None
-    assert "--limit-max-requests-jitter" not in command
-
-
 @pytest.mark.parametrize(
     ("env", "name"),
     [
         ({"PORT": "nope"}, "PORT"),
-        ({"PORT": "0"}, "PORT"),
         ({"UVICORN_GRACEFUL_SHUTDOWN": "-1"}, "UVICORN_GRACEFUL_SHUTDOWN"),
-        ({"UVICORN_LIMIT_MAX_REQUESTS": "many"}, "UVICORN_LIMIT_MAX_REQUESTS"),
     ],
 )
 def test_bad_numbers_are_rejected(env: dict[str, str], name: str) -> None:

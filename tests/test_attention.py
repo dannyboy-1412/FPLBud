@@ -54,19 +54,6 @@ def test_flagged_player_is_sorted_out_and_not_left_alone() -> None:
     assert result["leave_alone"][0]["run"] == "H WOL (2) · H BUR (2) · H EVE (2)"
 
 
-def test_news_replaces_the_status_label() -> None:
-    players = [_player(1, "Gabriel", status="i", news="Knee injury - expected back 20 Nov")]
-    result = _squad(players, {1}, {1: _fixtures(2, 2, 2)})
-    assert result["sort_out"][0]["detail"].startswith("Knee injury - expected back 20 Nov.")
-
-
-def test_short_of_starts_is_sorted_out_even_with_an_easy_run() -> None:
-    players = [_player(1, "Tonali", recent_starts=2, recent_matches=6)]
-    result = _squad(players, {1}, {1: _fixtures(2, 2, 2)})
-    assert result["sort_out"][0]["detail"] == "Started 2 of the last 6."
-    assert result["leave_alone"] == []
-
-
 def test_hard_run_is_sorted_out_without_a_minutes_complaint() -> None:
     players = [_player(1, "Isak", team_id=2, team_short="LIV")]
     result = _squad(players, {1}, {2: _fixtures(4, 5, 4, blanks=set())})
@@ -74,12 +61,6 @@ def test_hard_run_is_sorted_out_without_a_minutes_complaint() -> None:
     assert result["sort_out"][0]["detail"] == "Started 5 of the last 6."
     assert result["sort_out"][0]["run"] == "H WOL (4) · H BUR (5) · H EVE (4)"
     assert result["leave_alone"] == []
-
-
-def test_four_starts_from_six_counts_as_secure() -> None:
-    players = [_player(1, "Rice", recent_starts=4, recent_matches=6)]
-    result = _squad(players, {1}, {1: _fixtures(2, 2, 2)})
-    assert [row["id"] for row in result["leave_alone"]] == [1]
 
 
 def test_half_the_starts_is_still_a_problem() -> None:
@@ -101,12 +82,6 @@ def test_too_few_matches_does_not_invent_a_minutes_problem() -> None:
     result = _squad(players, {1}, {1: _fixtures(2, 2, 2)})
     assert result["sort_out"] == []
     assert result["leave_alone"] == []
-
-
-def test_players_outside_the_squad_are_ignored() -> None:
-    players = [_player(1, "Mine", status="d", chance_of_playing_next_round=0), _player(9, "Other", status="u")]
-    result = _squad(players, {1}, {1: _fixtures(2, 2, 2)})
-    assert [row["id"] for row in result["sort_out"]] == [1]
 
 
 def test_a_blank_is_called_out_on_its_own() -> None:

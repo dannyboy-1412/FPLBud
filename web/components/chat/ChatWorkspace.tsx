@@ -6,6 +6,7 @@ import { Composer } from "@/components/chat/Composer";
 import { Conversation } from "@/components/chat/Conversation";
 import { PromptChips } from "@/components/chat/EmptyBriefing";
 import { ThreadRail } from "@/components/chat/ThreadRail";
+import { threadTitle } from "@/components/chat/stamps";
 import type { BriefingSquad } from "@/components/chat/briefing";
 import {
   applyThreadTitle,
@@ -328,7 +329,7 @@ export function ChatWorkspace({
   }
 
   const asked = bubbles.find((message) => message.role === "user")?.text.trim().slice(0, 60);
-  const title = notebook.find((item) => item.id === threadId)?.title?.trim() || asked || "New chat";
+  const title = threadTitle(notebook.find((item) => item.id === threadId)?.title?.trim() || asked, "New chat");
   const turnsLeft = live.turnsLeft ?? usage?.turns_left ?? null;
   const showLive = busy || Boolean(live.draft) || Boolean(live.error);
   const empty = bubbles.length === 0 && !showLive;

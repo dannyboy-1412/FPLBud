@@ -46,21 +46,50 @@ export function greetingName(team: Pick<BriefingSquad, "manager"> | null, event:
   return `${partOfDay(now)}, ${first}`;
 }
 
-export function statusLine(team: BriefingSquad | null, event: BriefingEvent, now: Date): string {
-  const parts: string[] = [];
+export type FactTone = "urgent" | "warn";
+
+export type BriefingFact = {
+  id: "deadline" | "transfers" | "bank" | "flagged";
+  label: string;
+  value: string;
+  detail?: string;
+  tone?: FactTone;
+};
+
+const URGENT_MS = 24 * 60 * 60 * 1000;
+
+/** The few numbers a manager checks before asking anything, one fact per cell. */
+export function briefingFacts(team: BriefingSquad | null, event: BriefingEvent, now: Date): BriefingFact[] {
+  const facts: BriefingFact[] = [];
   if (event) {
-    parts.push(`GW${event.id} deadline ${deadlineStamp(event.deadline_time)}`);
-    const left = timeLeft(event.deadline_time, now);
-    if (left) parts.push(left);
+    const ms = new Date(event.deadline_time).getTime() - now.getTime();
+    const passed = !Number.isNaN(ms) && ms <= 0;
+    facts.push({
+      id: "deadline",
+      label: `GW${event.id} deadline`,
+      value: passed ? "Passed" : countdown(ms) || deadlineStamp(event.deadline_time),
+      detail: Number.isNaN(ms) ? undefined : deadlineStamp(event.deadline_time),
+      tone: !Number.isNaN(ms) && ms < URGENT_MS ? "urgent" : undefined,
+    });
   }
   if (team) {
-    parts.push(team.free_transfers === 1 ? "1 free transfer" : `${team.free_transfers} free transfers`);
-    parts.push(money(team.bank));
+    facts.push({
+      id: "transfers",
+      label: team.free_transfers === 1 ? "Free transfer" : "Free transfers",
+      value: String(team.free_transfers),
+    });
+    facts.push({ id: "bank", label: "In the bank", value: money(team.bank) });
     const flagged = team.squad_players.filter(isFlagged).length;
-    if (flagged === 1) parts.push("1 flagged");
-    else if (flagged > 1) parts.push(`${flagged} flagged`);
+    if (flagged > 0) {
+      facts.push({
+        id: "flagged",
+        label: flagged === 1 ? "Player flagged" : "Players flagged",
+        value: String(flagged),
+        tone: "warn",
+      });
+    }
   }
-  return parts.join(" · ");
+  return facts;
 }
 
 export function squadPrompts(team: BriefingSquad | null): SquadPrompt[] {
@@ -133,16 +162,14 @@ function deadlineStamp(iso: string): string {
   return `${value("weekday")} ${value("day")} ${value("month")}, ${value("hour")}:${value("minute")}`;
 }
 
-function timeLeft(iso: string, now: Date): string {
-  const ms = new Date(iso).getTime() - now.getTime();
-  if (Number.isNaN(ms)) return "";
-  if (ms <= 0) return "deadline passed";
+function countdown(ms: number): string {
+  if (Number.isNaN(ms) || ms <= 0) return "";
   const minutes = Math.floor(ms / 60_000);
   const days = Math.floor(minutes / (60 * 24));
   const hours = Math.floor((minutes % (60 * 24)) / 60);
-  if (days > 0) return `${days}d ${hours}h left`;
-  if (hours > 0) return `${hours}h ${minutes % 60}m left`;
-  return `${minutes % 60}m left`;
+  if (days > 0) return `${days}d ${hours}h`;
+  if (hours > 0) return `${hours}h ${minutes % 60}m`;
+  return `${Math.max(1, minutes % 60)}m`;
 }
 
 function money(tenths: number): string {

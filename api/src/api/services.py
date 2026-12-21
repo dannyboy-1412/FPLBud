@@ -39,7 +39,7 @@ from fplcore.lineup import (
     validate_lineup,
 )
 from fplcore.models import BootstrapStatic, Entry, EntryHistory, PicksPayload, TransferRow
-from fplcore.optimise import PlayerOpt, optimise_horizon
+from fplcore.optimise import PlayerOpt, optimise_horizon, roll_headline
 from fplcore.projections import PlayerProjection, project_players, to_squad_options
 from fplcore.settings import Settings
 from fplcore.stats.attention import apply_live_flags, fixture_runs, squad_attention
@@ -532,7 +532,7 @@ def suggestion_from_opt(solved: dict[str, Any], snapshot: TeamSnapshot) -> dict[
         "reason_codes": ["ROLL_PREFERRED"] if not transfers else ["CAPTAIN_MARGIN"],
         "projected_points_by_gw": best.projected_points_by_gw,
         "bank_after": best.bank_after,
-        "headline": "Roll the transfer" if not transfers else ", ".join(
+        "headline": roll_headline(snapshot.free_transfers) if not transfers else ", ".join(
             f"Sell {t['out_name']}, buy {t['in_name']}" for t in transfers
         ),
         "explanation": None,

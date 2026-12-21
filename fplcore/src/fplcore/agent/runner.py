@@ -13,7 +13,7 @@ from fplcore.db.stats_repo import next_gw_id
 from fplcore.explain.factory import get_explainer
 from fplcore.explain.llm import LLMExplainer
 from fplcore.explain.protocol import HorizonResult
-from fplcore.optimise import PlayerOpt, SolvedPlan, optimise_horizon
+from fplcore.optimise import PlayerOpt, SolvedPlan, optimise_horizon, roll_headline
 from fplcore.projections import project_players, to_squad_options
 from fplcore.settings import Settings, get_settings
 from fplcore.team_import import apply_overrides, snapshot_from_row
@@ -110,7 +110,7 @@ def _horizon_result(
             "projected_points_by_gw": best.projected_points_by_gw,
             "bank_after": best.bank_after,
             "headline": (
-                "Roll the transfer"
+                roll_headline(int(snapshot.get("free_transfers") or 1))
                 if not transfers
                 else ", ".join(f"Sell {t['out_name']}, buy {t['in_name']}" for t in transfers)
             ),

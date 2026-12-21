@@ -5,7 +5,13 @@ from typing import Any
 
 import pulp
 
-from fplcore.constants import PREFILTER_PER_POSITION, SQUAD_MAX_PLAY, SQUAD_MIN_PLAY, SQUAD_SELECT
+from fplcore.constants import (
+    MAX_FREE_TRANSFERS,
+    PREFILTER_PER_POSITION,
+    SQUAD_MAX_PLAY,
+    SQUAD_MIN_PLAY,
+    SQUAD_SELECT,
+)
 from fplcore.projections import SquadOption
 
 PlayerOpt = SquadOption
@@ -235,6 +241,24 @@ def solve_for_transfers(
     )
 
 
+def carried_free_transfers(free_transfers: int, used: int) -> int:
+    """Unused free transfers that still count next week.
+
+    Next week adds one and the total is capped, so at most MAX_FREE_TRANSFERS - 1 carry.
+    Starting on 5 and rolling therefore carries 4, the same as using one.
+    """
+    unused = max(0, free_transfers - used)
+    return min(unused, MAX_FREE_TRANSFERS - 1)
+
+
+def roll_headline(free_transfers: int) -> str:
+    if free_transfers >= MAX_FREE_TRANSFERS:
+        return f"No move improves the squad; rolling at {free_transfers} free transfers loses one"
+    if free_transfers <= 1:
+        return "Roll the free transfer"
+    return f"Roll {free_transfers} free transfers"
+
+
 def pick_best_plan(
     plans: dict[int, SolvedPlan],
     *,
@@ -247,8 +271,7 @@ def pick_best_plan(
         raise ValueError("roll plan (0 transfers) is required")
 
     def adjusted(plan: SolvedPlan) -> float:
-        unused_ft = max(0, free_transfers - plan.transfers_in)
-        return plan.objective + settings.roll_value * unused_ft
+        return plan.objective + settings.roll_value * carried_free_transfers(free_transfers, plan.transfers_in)
 
     roll_adj = adjusted(roll)
     eligible: list[SolvedPlan] = [roll]

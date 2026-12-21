@@ -10,7 +10,7 @@ from typing import Any
 
 import pandas as pd
 
-from fplcore.constants import POSITION_SHORT
+from fplcore.constants import MAX_FREE_TRANSFERS, POSITION_SHORT
 from fplcore.llm import LlmError, OpenRouterClient
 from fplcore.metrics.compute import team_form_percentiles, team_form_ratings
 from fplcore.optimise import PlayerOpt, SolvedPlan, TransferMove, optimise_horizon
@@ -18,9 +18,8 @@ from fplcore.settings import Settings
 
 SUMMARY_LIMIT = 400
 PLAN_HORIZON = 3
-MAX_FREE_TRANSFERS = 5
 # Bumped when the transfer rules change, so a stored plan is rebuilt.
-TRANSFER_RULES_VERSION = 4
+TRANSFER_RULES_VERSION = 5
 # How sharply a points gap becomes a recommendation share. One point of
 # net value is a clear lean, not a coin toss.
 RECOMMENDATION_TEMPERATURE = 0.9
@@ -44,7 +43,7 @@ ABSENCE_OBJECTIVE_SLACK = 0.25
 TRANSFER_SYSTEM = """You decide this gameweek's Fantasy Premier League transfers. You think like a manager who finishes in the top 50.
 
 How those managers transfer:
-- Roll is the default. A free transfer is an asset. With one, bank it unless a move is clearly better than having two next week. With two or three, make only the moves that are obvious and leave the rest banked. With four or five, do not sit on transfers that cannot be banked, and still do not make a sideways move.
+- Roll is the default. A free transfer is an asset. With one, bank it unless a move is clearly better than having two next week. With two or three, make only the moves that are obvious and leave the rest banked. With four, spend one on any real upgrade. With five, rolling loses a transfer (five is the cap), so make at least the best move that projects higher; roll only when no move projects higher.
 - A clear move removes a player who will not play, or it is a real upgrade across the next few weeks: nailed minutes, a fixture run, or the underlying numbers. One awkward fixture is not a reason to sell. Last week's points are not a reason to buy.
 - fixtures lists the next gameweeks: opponent, home or away, FDR, opponent_attack and opponent_defence. Those last two are percentiles. A higher opponent_defence means the opponent is conceding more. A hard FDR against a leaky, out-of-form side is not a reason to sell.
 - Do not take a points hit. Never use more transfers than free_transfers.
@@ -145,13 +144,16 @@ def transfer_cache_hash(
 def option_cost(free_transfers: int, used: int) -> float:
     """What the spent free transfers are worth if they are kept instead.
 
-    Transfers are spent from the spare end. Going from five to four is cheap.
-    Spending the last one is not, because next week then starts on one.
+    Transfers are spent from the spare end. Going from five to four is free: at the
+    cap, a rolled transfer is lost, because next week is still five. Spending the
+    last one is not, because next week then starts on one.
     """
     cost = 0.0
-    available = max(0, int(free_transfers))
+    available = max(0, min(MAX_FREE_TRANSFERS, int(free_transfers)))
     for step in range(1, max(0, int(used)) + 1):
         remaining = available - step
+        if remaining >= MAX_FREE_TRANSFERS - 1:
+            continue
         if remaining >= 2:
             cost += THRESHOLD_WHEN_TWO_OR_MORE_REMAIN
         elif remaining == 1:
@@ -284,6 +286,11 @@ def summarise(
             return "Roll the free transfer. No move is clear enough, and banking it leaves two next week."
         if free_transfers == 2:
             return "Roll both free transfers. No move is a clear upgrade."
+        if free_transfers >= MAX_FREE_TRANSFERS:
+            return (
+                f"No move improves the team, so nothing changes, but {free_transfers} is the cap: "
+                "one free transfer is lost at the deadline if you roll."
+            )
         return f"Roll all {free_transfers} free transfers. No move is a clear upgrade."
 
     forced = len(plan.moves) == 1 and plan.moves[0].out_id in absent_starters

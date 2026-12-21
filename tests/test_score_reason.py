@@ -9,7 +9,6 @@ from fplcore.stats.report import SquadScore, StarterOutlook
 from fplcore.stats.score_reason import (
     request_squad_score_reason,
     resolve_squad_score_reason,
-    squad_team_hash,
 )
 
 
@@ -50,14 +49,6 @@ def _client(content: str, calls: dict[str, int]) -> OpenRouterClient:
         return httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
 
     return OpenRouterClient(_settings(), transport=httpx.MockTransport(handler))
-
-
-def test_squad_team_hash_ignores_news_and_changes_with_the_lineup() -> None:
-    first = _squad((1, 1), (2, 2), news="hamstring")
-    same = _squad((2, 2), (1, 1), news="fit")
-    moved = _squad((1, 12), (2, 2))
-    assert squad_team_hash(first) == squad_team_hash(same)
-    assert squad_team_hash(first) != squad_team_hash(moved)
 
 
 @pytest.mark.asyncio

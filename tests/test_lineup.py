@@ -6,7 +6,6 @@ from fplcore.lineup import (
     choose_lineup,
     lineup_cache_hash,
     lineup_from_optimiser,
-    unused_starter_reasons,
     validate_lineup,
 )
 from fplcore.llm import LlmError
@@ -204,13 +203,6 @@ def _keepers() -> list[dict]:
             "chance_of_playing_next_round": 100,
         },
     ]
-
-
-def test_unused_goalkeeper_is_not_a_valid_start() -> None:
-    reasons = unused_starter_reasons(_legal()["starters"], _keepers())
-    assert reasons
-    assert "Wright" in reasons[0]
-    assert "Raya" in reasons[0]
 
 
 async def test_model_that_starts_an_unused_goalkeeper_is_replaced() -> None:

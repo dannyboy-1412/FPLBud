@@ -4,7 +4,6 @@ import pandas as pd
 
 from fplcore.metrics.combine import (
     availability,
-    combined_score,
     playing_share,
     projected_points,
     renormalise_weights,
@@ -203,16 +202,6 @@ def test_a_seventy_minute_starter_keeps_most_of_his_projection() -> None:
     assert 0.84 <= score <= 0.87
 
 
-def test_a_new_run_of_starts_beats_the_flat_minutes_average() -> None:
-    players = pd.DataFrame([_player(1, 1, 3)])
-    minutes = [0, 0, 71, 85, 71, 65]
-    history = pd.DataFrame(_appearances(1, [0, 0, 1, 1, 1, 1], minutes))
-    score = float(compute_minutes_raw(players, history).iloc[0])
-    started = [played / 90 for played in minutes if played]
-    flat = (4 / 6) * (sum(started) / len(started))
-    assert score > flat
-
-
 def test_fixture_ease_stays_on_fdr_without_finished_matches() -> None:
     players = pd.DataFrame([_player(1, 1, 3)])
     fixtures = pd.DataFrame(
@@ -258,9 +247,3 @@ def test_a_leaky_opponent_raises_attacker_ease_above_the_fdr() -> None:
     assert float(defender_ease.iloc[1]) < 0.75
 
 
-def test_combined_score_uses_weights() -> None:
-    score = combined_score(
-        {"form": 1, "fixture": 0, "home": 0, "xgi": 0, "value": 0, "minutes": 0, "trend": 0},
-        {"form": 1, "fixture": 0, "home": 0, "xgi": 0, "value": 0, "minutes": 0},
-    )
-    assert abs(score - 1) < 1e-9

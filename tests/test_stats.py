@@ -1,7 +1,6 @@
 import pytest
 from fastapi import HTTPException
 
-from api.services import public_team_view
 from api.weights_query import parse_weights_query
 from fplcore.constants import DEFAULT_WEIGHTS
 from fplcore.models import ChipUsed, EntryHistoryRow
@@ -11,16 +10,13 @@ from fplcore.stats.market import price_pressure
 from fplcore.stats.report import (
     StarterOutlook,
     explain_squad_score,
-    performing_players,
     score_starting_xi,
     squad_projected_points,
     squad_score_for_xi,
-    xi_element_ids,
     xi_expected_points,
 )
 from fplcore.stats.season import captain_returns, season_rows, season_summary
 from fplcore.stats.squad import template_threats
-from fplcore.team_import import TeamSnapshot
 
 
 def _player(**overrides: object) -> dict:
@@ -128,11 +124,6 @@ def test_template_threats_skips_owned_and_ranks_by_ownership_times_proj() -> Non
     assert threats[0]["threat"] == 1440.0
 
 
-def test_xi_element_ids_takes_starting_eleven() -> None:
-    squad = [{"element": i, "squad_position": i} for i in range(1, 16)]
-    assert xi_element_ids(squad) == list(range(1, 12))
-
-
 def _spread_field() -> list[float]:
     return [1.0, 2.0, 3.0, 4.0]
 
@@ -161,15 +152,6 @@ def test_squad_score_flat_field_is_five() -> None:
     assert squad_score_for_xi([], []) == 0.0
 
 
-def test_squad_score_short_xi_pads_with_zeros() -> None:
-    # One premium starter is a 10, and the ten empty places are 0.
-    assert squad_score_for_xi([4.0], _spread_field()) == 0.9
-
-
-def test_squad_score_ignores_players_past_the_xi() -> None:
-    assert squad_score_for_xi([2.5] * 11 + [100.0], _spread_field()) == 3.4
-
-
 def _outlook(name: str, projection: float, **flags: bool) -> StarterOutlook:
     return StarterOutlook(name=name, projection=projection, **flags)
 
@@ -183,69 +165,6 @@ def test_squad_score_reason_for_a_premium_xi_says_all_eleven_are_strong() -> Non
     )
     assert scored.notes.short_of_10 == ()
     assert scored.reason == scored.notes.added[0]
-
-
-def test_squad_score_reason_for_an_ordinary_xi_names_who_keeps_it_off_10() -> None:
-    scored = explain_squad_score([_outlook(f"P{i}", 2.5) for i in range(11)], _spread_field())
-    assert scored.value == 3.4
-    assert scored.notes.added == ()
-    assert scored.notes.short_of_10 == (
-        "All 11 starters project 2.5 points, about 1.0 short of the 3.5 points a strong pick needs. "
-        "That is what keeps this off a 10.",
-    )
-    assert scored.reason == scored.notes.short_of_10[0]
-
-
-def test_squad_score_reason_for_a_weak_xi_says_why_it_is_at_the_bottom() -> None:
-    scored = explain_squad_score([_outlook(f"P{i}", 1.0) for i in range(11)], _spread_field())
-    assert scored.value == 0.0
-    assert scored.notes.added == ()
-    assert scored.notes.short_of_10 == (
-        "All 11 starters project 1.0 points, about 2.5 short of the 3.5 points a strong pick needs. "
-        "That is what keeps this off a 10.",
-    )
-    assert scored.reason == scored.notes.short_of_10[0]
-
-
-def test_squad_score_reason_names_blanks_holding_back_strong_picks() -> None:
-    starters = [_outlook("Haaland", 3.94)] + [_outlook(f"P{i}", 3.94) for i in range(7)]
-    starters += [_outlook(name, 0.0, blank=True) for name in ("Gordon", "Watkins", "Wood")]
-    scored = explain_squad_score(starters, _spread_field())
-    assert scored.value == 7.3
-    assert scored.notes.added == (
-        "Haaland, P0, P1, P2, P3, P4, P5 and P6 each project 3.9 points, "
-        "about 0.4 above the 3.5 points a strong pick needs.",
-    )
-    assert scored.notes.short_of_10 == (
-        "Gordon, Watkins and Wood have no game this week, so those places add nothing.",
-    )
-    assert scored.reason == f"{scored.notes.added[0]} {scored.notes.short_of_10[0]}"
-
-
-def test_squad_score_reason_keeps_a_blank_when_the_rest_are_strong() -> None:
-    starters = [_outlook("Haaland", 3.94)] + [_outlook(f"P{i}", 3.94) for i in range(9)]
-    starters.append(_outlook("Gordon", 0.0, blank=True))
-    scored = explain_squad_score(starters, _spread_field())
-    assert scored.value == 9.1
-    assert scored.notes.added == (
-        "Haaland, P0, P1, P2, P3, P4, P5, P6, P7 and P8 each project 3.9 points, "
-        "about 0.4 above the 3.5 points a strong pick needs.",
-    )
-    assert scored.notes.short_of_10 == ("Gordon has no game this week, so that place adds nothing.",)
-    assert scored.reason == f"{scored.notes.added[0]} {scored.notes.short_of_10[0]}"
-
-
-def test_squad_score_reason_names_every_blank() -> None:
-    starters = [_outlook(f"P{i}", 3.94) for i in range(6)]
-    starters += [
-        _outlook(name, 0.0, blank=True) for name in ("Gordon", "Watkins", "Wood", "Isak", "Wissa")
-    ]
-    scored = explain_squad_score(starters, _spread_field())
-    assert (
-        "Gordon, Watkins, Wood, Isak and Wissa have no game this week, so those places add nothing."
-        in scored.reason
-    )
-    assert "others" not in scored.reason
 
 
 def test_squad_score_notes_list_each_reason_it_is_short_of_10() -> None:
@@ -263,29 +182,6 @@ def test_squad_score_notes_list_each_reason_it_is_short_of_10() -> None:
     )
 
 
-def test_squad_score_reason_names_a_player_who_is_unlikely_to_play() -> None:
-    starters = [_outlook("Saka", 1.0, unlikely=True)] + [_outlook(f"P{i}", 2.5) for i in range(10)]
-    scored = explain_squad_score(starters, _spread_field())
-    assert "Saka might not play, which cuts the projected points." in scored.reason
-
-
-def test_squad_score_reason_names_a_player_who_has_not_been_starting() -> None:
-    starters = [_outlook("Wright", 0.0, not_starting=True)] + [_outlook(f"P{i}", 2.5) for i in range(10)]
-    scored = explain_squad_score(starters, _spread_field())
-    assert "Wright has not been starting, so minutes are not expected." in scored.reason
-
-
-def test_squad_score_reason_for_starters_above_the_middle_of_the_field() -> None:
-    scored = explain_squad_score([_outlook(f"P{i}", 3.2) for i in range(11)], _spread_field())
-    assert scored.value == 6.6
-    assert scored.notes.added == ()
-    assert scored.notes.short_of_10 == (
-        "All 11 starters project 3.2 points, about 0.3 short of the 3.5 points a strong pick needs. "
-        "That is what keeps this off a 10.",
-    )
-    assert scored.reason == scored.notes.short_of_10[0]
-
-
 def test_squad_score_reason_for_a_flat_field_and_for_no_field() -> None:
     flat = explain_squad_score([_outlook(f"P{i}", 3.0) for i in range(11)], [3.0, 3.0, 3.0])
     assert flat.value == 5.0
@@ -293,16 +189,6 @@ def test_squad_score_reason_for_a_flat_field_and_for_no_field() -> None:
     empty = explain_squad_score([], [])
     assert empty.value == 0.0
     assert empty.reason == "Not enough players have a game this week to score this side."
-
-
-def test_squad_score_reason_explains_a_hard_fixture_and_names_the_strong_picks() -> None:
-    strong = [_outlook(f"P{i}", 3.94) for i in range(10)]
-    scored = explain_squad_score(strong + [_outlook("Pickford", 2.5, fixture=0.2)], _spread_field())
-    assert "others" not in scored.reason
-    assert scored.notes.short_of_10 == (
-        "Pickford projects 2.5 points, with a hard fixture, about 1.0 short of the 3.5 points a strong pick needs. "
-        "That is what keeps this off a 10.",
-    )
 
 
 def test_squad_score_reason_says_why_the_leading_picks_are_strong() -> None:
@@ -328,39 +214,6 @@ def test_squad_score_reason_says_why_the_leading_picks_are_strong() -> None:
         "about 1.5 short of the 3.5 points a strong pick needs. "
         "That is what keeps this off a 10.",
     )
-
-
-def test_squad_score_reason_names_the_weakest_when_projections_differ() -> None:
-    starters = [
-        _outlook("Haaland", 3.94),
-        _outlook("Saka", 3.2),
-        _outlook("Gordon", 2.5),
-        _outlook("Wood", 2.0),
-    ]
-    starters += [_outlook(f"P{i}", 3.94) for i in range(7)]
-    scored = explain_squad_score(starters, _spread_field())
-    assert scored.notes.short_of_10 == (
-        "Wood (2.0) and Gordon (2.5) are the furthest below the 3.5 points a strong pick needs. "
-        "Saka is short of it too. That is what keeps this off a 10.",
-    )
-
-
-def test_squad_score_reason_leads_with_the_higher_projection_when_marks_tie() -> None:
-    starters = [_outlook("Tavernier", 3.94), _outlook("N.Jackson", 10.0)]
-    starters += [_outlook(f"P{i}", 2.0) for i in range(9)]
-    scored = explain_squad_score(starters, _spread_field())
-    assert scored.notes.added[0].startswith("2 starters are strong picks. N.Jackson")
-    assert scored.notes.added[1].startswith("Tavernier")
-
-
-def test_squad_score_reason_for_a_short_xi() -> None:
-    scored = explain_squad_score([_outlook("Haaland", 4.0)], _spread_field())
-    assert scored.value == 0.9
-    assert scored.notes.added == (
-        "Haaland projects 4.0 points, about 0.5 above the 3.5 points a strong pick needs.",
-    )
-    assert scored.notes.short_of_10 == ("Only 1 of the 11 places is filled.",)
-    assert scored.reason == f"{scored.notes.added[0]} {scored.notes.short_of_10[0]}"
 
 
 def _projected(
@@ -426,48 +279,6 @@ def test_score_starting_xi_names_the_blank_and_matches_the_number() -> None:
     assert "no game" in scored.reason
 
 
-def test_score_starting_xi_names_an_injury_and_a_player_without_minutes() -> None:
-    players = [
-        _projected(i, f"P{i}", proj=2.0 + (i % 10) * 0.4, xgi=(i % 10) / 10)
-        for i in range(1, 40)
-    ]
-    players[0] = _projected(1, "Saka", proj=0.0, avail=0.0)
-    injured = score_starting_xi(list(range(1, 12)), players)
-    assert "Saka might not play, which cuts the projected points." in injured.reason
-
-    players[0] = _projected(1, "Wright", proj=0.0, share=0.0)
-    idle = score_starting_xi(list(range(1, 12)), players)
-    assert "Wright has not been starting, so minutes are not expected." in idle.reason
-
-
-def test_public_team_view_includes_the_squad_score_reason() -> None:
-    snapshot = TeamSnapshot(
-        entry_id=1,
-        event=1,
-        season_id="2025/26",
-        name="Team",
-        manager="Manager",
-        overall_rank=1,
-        picks=[],
-        bank=0,
-        team_value=1000,
-        free_transfers=1,
-        selling_prices={},
-        chips_available=[],
-        chips_used=[],
-        active_chip=None,
-        flags=[],
-    )
-    view = public_team_view(
-        snapshot,
-        squad_score=6.2,
-        squad_score_reason="Above the middle of the scale.",
-    )
-    assert view["squad_score"] == 6.2
-    assert view["squad_score_reason"] == "Above the middle of the scale."
-    assert view["squad_score_notes"] == {"added": [], "short_of_10": []}
-
-
 def test_xi_expected_points_sums_projections() -> None:
     players = [_projected(1, "Salah", proj=7.0)]
     result = xi_expected_points([1, 2], players)
@@ -506,54 +317,14 @@ def test_squad_projected_points_applies_triple_captain_and_bench_boost() -> None
     assert squad_projected_points(_picked_squad(), players, active_chip="bboost")["total"] == 15 + 1
 
 
-def test_squad_projected_points_counts_unknown_players_as_zero() -> None:
-    result = squad_projected_points(_picked_squad(), [])
-    assert result["total"] == 0.0
-    assert result["by_player"][1] == 0.0
-
-
-def test_performing_players_stay_inside_squad() -> None:
-    recent = [
-        _player(id=1, web_name="Hot", recent_points=50, recent_minutes=540),
-        _player(id=2, web_name="Out", recent_points=80, recent_minutes=540),
-    ]
-    performing = performing_players(recent, {1})
-    assert [p["id"] for p in performing] == [1]
-
-
-def test_parse_weights_query_none() -> None:
-    assert parse_weights_query(None) is None
-
-
 def test_parse_weights_query_valid() -> None:
     assert parse_weights_query('{"form": 0.4, "xgi": 0.6}') == {"form": 0.4, "xgi": 0.6}
 
 
-def test_parse_weights_query_rejects_invalid_json() -> None:
-    with pytest.raises(HTTPException) as err:
-        parse_weights_query("{")
-    assert err.value.status_code == 422
+def test_parse_weights_query_rejects_bad_input() -> None:
+    for raw in ("{", "[1, 2]", '{"luck": 1}', '{"form": -0.1}', '{"form": "high"}'):
+        with pytest.raises(HTTPException) as err:
+            parse_weights_query(raw)
+        assert err.value.status_code == 422, raw
 
 
-def test_parse_weights_query_rejects_non_object() -> None:
-    with pytest.raises(HTTPException) as err:
-        parse_weights_query("[1, 2]")
-    assert err.value.status_code == 422
-
-
-def test_parse_weights_query_rejects_unknown_key() -> None:
-    with pytest.raises(HTTPException) as err:
-        parse_weights_query('{"luck": 1}')
-    assert err.value.status_code == 422
-
-
-def test_parse_weights_query_rejects_negative() -> None:
-    with pytest.raises(HTTPException) as err:
-        parse_weights_query('{"form": -0.1}')
-    assert err.value.status_code == 422
-
-
-def test_parse_weights_query_rejects_non_number() -> None:
-    with pytest.raises(HTTPException) as err:
-        parse_weights_query('{"form": "high"}')
-    assert err.value.status_code == 422

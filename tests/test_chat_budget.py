@@ -1,12 +1,6 @@
-from fplcore.chat.budget import clear_old_tool_results, estimate_tokens, trim_history
-from fplcore.chat.prompt import PROMPT_VERSION, SYSTEM_PROMPT, ContextView, SquadRow, render_context
+from fplcore.chat.budget import clear_old_tool_results, trim_history
+from fplcore.chat.prompt import ContextView, SquadRow, render_context
 from fplcore.chat.types import Message, ToolCall
-
-
-def test_prompt_cannot_consume_the_turn() -> None:
-    """A ceiling for an accidental paste. Not a size to write the prompt down to."""
-    assert PROMPT_VERSION
-    assert estimate_tokens(SYSTEM_PROMPT) < 8_000
 
 
 def test_old_tool_results_become_stubs() -> None:

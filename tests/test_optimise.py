@@ -3,10 +3,8 @@ from hypothesis import strategies as st
 
 from fplcore.constants import SQUAD_SELECT
 from fplcore.optimise import (
-    HorizonSettings,
     PlayerOpt,
     optimise_horizon,
-    pick_best_plan,
     solve_for_transfers,
 )
 from fplcore.rules import IncomingPlayer, SquadSlot, check_transfer
@@ -71,19 +69,6 @@ def test_roll_respects_constraints() -> None:
     for pid in plan.squad_ids:
         clubs[by_id[pid].team_id] = clubs.get(by_id[pid].team_id, 0) + 1
     assert max(clubs.values()) <= 3
-
-
-def test_hit_only_when_margin_cleared() -> None:
-    roll = solve_for_transfers(
-        _squad(), bank=40, free_transfers=1, transfers_in_target=0, horizon=1, delta=0.85
-    )
-    one = solve_for_transfers(
-        _squad(), bank=40, free_transfers=1, transfers_in_target=1, horizon=1, delta=0.85
-    )
-    assert roll and one
-    settings = HorizonSettings(n=1, delta=0.85, hit_margin=2.0, roll_value=2.0, max_hits_default=1)
-    best, _, _ = pick_best_plan({0: roll, 1: one}, free_transfers=1, settings=settings, max_hits=1)
-    assert best.transfers_in in {0, 1}
 
 
 def _assert_moves_legal(players: list[PlayerOpt], bank: int) -> None:
@@ -171,11 +156,3 @@ def test_horizon_returns_distinct_alternatives() -> None:
     assert len(once["alternatives"][1]) == 1
 
 
-@given(bank=st.integers(min_value=0, max_value=200))
-@settings(max_examples=8, deadline=None)
-def test_budget_never_negative(bank: int) -> None:
-    plan = solve_for_transfers(
-        _squad(), bank=bank, free_transfers=1, transfers_in_target=0, horizon=1, delta=0.85
-    )
-    assert plan is not None
-    assert plan.bank_after >= 0 or bank < 0

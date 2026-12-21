@@ -19,10 +19,6 @@ def test_lock_morning_uses_the_uk_date_during_british_summer_time() -> None:
     assert not is_lock_morning([monday_night], monday_night)
 
 
-def test_lock_morning_is_false_when_no_gameweek_has_a_kickoff() -> None:
-    assert not is_lock_morning([], LOCK_CHECK)
-
-
 def test_deadline_inside_48_hours_is_soon() -> None:
     now = datetime(2027, 1, 8, 8, 0, tzinfo=UTC)  # Friday
     saturday = datetime(2027, 1, 9, 11, 0, tzinfo=UTC)

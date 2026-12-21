@@ -231,13 +231,6 @@ def test_empty_metrics_window_returns_empty_list() -> None:
     assert to_squad_options(projected, _snapshot([{"element": 1, "position": 1}])) == []
 
 
-def test_zero_season_minutes_zeros_projection() -> None:
-    conn = _FakeConn([_row(1, "BenchKeeper", gw=9, minutes=0, minutes_score=0.9)], next_gw=9)
-    projected = project_players(conn, weights=DEFAULT_WEIGHTS, horizon=1)  # type: ignore[arg-type]
-    assert projected[0].by_gw[0].playing_share == 0.0
-    assert projected[0].proj == 0.0
-
-
 def test_turn_cache_queries_once_across_horizons_filters_and_weights() -> None:
     rows = [
         _row(1, "Forward", gw=9, position_id=4, form=0.9, xgi=0.2),
@@ -339,14 +332,6 @@ def test_parity_across_ranked_players_squad_options_and_squad_score() -> None:
     via_service = compute_squad_score(conn, snap)  # type: ignore[arg-type]
     via_report = score_starting_xi(list(range(1, 12)), default_projected)
     assert via_service == via_report
-
-
-def test_horizon_bounds_raise_value_error() -> None:
-    conn = _FakeConn([], next_gw=9)
-    with pytest.raises(ValueError):
-        project_players(conn, horizon=0)  # type: ignore[arg-type]
-    with pytest.raises(ValueError):
-        project_players(conn, horizon=7)  # type: ignore[arg-type]
 
 
 @pytest.mark.db

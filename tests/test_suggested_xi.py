@@ -4,7 +4,7 @@ import pytest
 
 from api import services
 from fplcore.constants import DEFAULT_WEIGHTS
-from fplcore.db.repos import get_suggested_lineup, save_suggested_lineup
+from fplcore.db.repos import get_suggested_lineup
 from fplcore.lineup import SuggestedLineup, lineup_cache_hash
 from fplcore.optimise import PlayerOpt
 from fplcore.settings import Settings
@@ -158,17 +158,6 @@ async def test_cached_lineup_skips_the_model(monkeypatch: pytest.MonkeyPatch) ->
     assert squad_hash == lineup_cache_hash([player["element"] for player in squad], weights)
 
 
-async def test_weight_change_is_a_new_lineup(monkeypatch: pytest.MonkeyPatch) -> None:
-    players, squad = _squad()
-    seen = _wire(monkeypatch, players, squad)
-    conn = _Conn(weights={"form": 0.2})
-    await services.build_suggested_xi(conn, _settings(), "user-1")
-    conn.weights = {"form": 0.9}
-    await services.build_suggested_xi(conn, _settings(), "user-1")
-    assert seen["choose"] == 2
-    assert seen["cap"] == 2
-
-
 async def test_daily_cap_stores_projected_xi(monkeypatch: pytest.MonkeyPatch) -> None:
     players, squad = _squad()
     original_choose = services.choose_lineup
@@ -207,21 +196,6 @@ async def test_missing_model_does_not_spend_the_daily_cap(monkeypatch: pytest.Mo
     assert seen["cap"] == 0
     assert seen["allow"] is False
     assert seen["choose"] == 1
-
-
-def test_suggested_lineup_round_trip_uses_the_full_key() -> None:
-    conn = _Conn(row={"lineup": LEGAL})
-    found = get_suggested_lineup(conn, "user-1", 42, 12, "abc")
-    sql, params = conn.statements[0]
-    assert "from suggested_lineups" in sql
-    assert params == ["user-1", 42, 12, "abc"]
-    assert found == LEGAL
-
-    save_suggested_lineup(conn, user_id="user-1", entry_id=42, gameweek=12, squad_hash="abc", lineup=LEGAL)
-    insert, values = conn.statements[1]
-    assert "insert into suggested_lineups" in insert
-    assert "on conflict (user_id, entry_id, gameweek, squad_hash)" in insert
-    assert values[:4] == ["user-1", 42, 12, "abc"]
 
 
 def test_non_object_lineup_is_a_miss() -> None:

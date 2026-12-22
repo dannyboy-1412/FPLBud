@@ -6,6 +6,7 @@ import {
   applyThreadTitle,
   bubbleFromStored,
   emptyTurn,
+  isOpenChat,
   messageFrom,
   plainChatText,
   planSummary,
@@ -18,6 +19,25 @@ import {
 
 const here = dirname(fileURLToPath(import.meta.url));
 const golden = readFileSync(join(here, "../../contracts/chat/sse/deadline.sse"), "utf8");
+
+describe("open chat", () => {
+  const id = "d87c5b1b-8be7-4e00-870a-711f6fda3049";
+
+  it("matches the address to the chat on screen", () => {
+    expect(isOpenChat(id, id)).toBe(true);
+    expect(isOpenChat(null, null)).toBe(true);
+    expect(isOpenChat(id, null)).toBe(false);
+    expect(isOpenChat(null, id)).toBe(false);
+    expect(isOpenChat("c5ea2164-49d0-4020-8478-3e8dd3a41e97", id)).toBe(false);
+  });
+
+  it("accepts other spellings of the same id, and ignores what is not an id", () => {
+    expect(isOpenChat(id.toUpperCase(), id)).toBe(true);
+    expect(isOpenChat(id.replaceAll("-", ""), id)).toBe(true);
+    expect(isOpenChat("not-a-chat", null)).toBe(true);
+    expect(isOpenChat(" ", null)).toBe(true);
+  });
+});
 
 describe("chat sse", () => {
   it("reduces the golden transcript", () => {

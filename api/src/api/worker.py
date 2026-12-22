@@ -5,6 +5,9 @@ import logging
 import os
 import time
 
+from fastapi.concurrency import contextmanager_in_threadpool
+from psycopg import Connection
+
 from fplcore.agent.queue import claim_run
 from fplcore.agent.runner import run_claimed
 from fplcore.db import pooled_connection
@@ -16,10 +19,17 @@ WORKER_ID = f"api-{os.getpid()}"
 PRUNE_INTERVAL_SECONDS = 3600
 
 
+def _claim(conn: Connection) -> dict | None:
+    run = claim_run(conn, WORKER_ID)
+    conn.commit()
+    return run
+
+
 async def process_one(settings: Settings) -> bool:
-    with pooled_connection() as conn:
-        run = claim_run(conn, WORKER_ID)
-        conn.commit()
+    # Wait for a connection off the event loop. Requests need the loop to hand
+    # theirs back, so waiting here on a full pool stalls the API until it times out.
+    async with contextmanager_in_threadpool(pooled_connection()) as conn:
+        run = await asyncio.to_thread(_claim, conn)
         if run is None:
             return False
         await run_claimed(conn, run, settings=settings, worker_id=WORKER_ID)

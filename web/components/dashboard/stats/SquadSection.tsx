@@ -41,7 +41,9 @@ async function loadSquad() {
         ) : null}
         {board.length >= 2 ? (
           <p className="caption mb-3">
-            {board[0].web_name} leads {board[1].web_name} by {gap.toFixed(1)} projected points.
+            {gap.toFixed(1) === "0.0"
+              ? `${board[0].web_name} and ${board[1].web_name} are level on projected points.`
+              : `${board[0].web_name} leads ${board[1].web_name} by ${gap.toFixed(1)} projected points.`}
           </p>
         ) : null}
         <StatTable

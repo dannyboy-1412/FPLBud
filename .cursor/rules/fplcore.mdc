@@ -38,7 +38,7 @@ Source root: `fplcore/src/fplcore/`.
 | `metrics/compute.py` | Offline component scores. `compute_player_metrics` writes one `MetricRow` per player for `next_gw` through `next_gw+5`, `horizon=1`. |
 | `metrics/combine.py` | Per-request maths: `renormalise_weights`, `combined_score`, `availability`, `playing_share`, `projected_points`. |
 | `optimise.py` | PuLP/CBC. `PlayerOpt` in, `optimise_horizon` out (`best`, `roll`, `fewer`, `all`). |
-| `agent/queue.py` | `enqueue_run`, `claim_run` (`FOR UPDATE SKIP LOCKED`), `fail_stale_runs`, `finish_run`. |
+| `agent/queue.py` | `enqueue_run`, `claim_run` (`FOR UPDATE SKIP LOCKED`), `fail_stale_runs`, `finish_run`. A worker whose run was claimed again gets `RunTakenOver` and writes nothing. |
 | `agent/runner.py` | `run_claimed`: horizons 1, 3 and 5, chip advice, explanations, rewrite `agent_suggestions`. |
 | `agent/chips.py` | Rule thresholds for bench boost, triple captain, free hit, wildcard. |
 | `explain/` | `Explainer` protocol, `TemplateExplainer` (default), `LLMExplainer` (when `LLM_API_KEY` and `LLM_MODEL` are set), `get_explainer`. |

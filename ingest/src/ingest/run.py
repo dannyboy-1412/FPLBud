@@ -7,6 +7,7 @@ import os
 from datetime import UTC, datetime
 
 import pandas as pd
+import psycopg
 
 from fplcore.agent.queue import claim_run, enqueue_run
 from fplcore.agent.runner import run_claimed
@@ -339,18 +340,25 @@ async def job_agent_rerun(trigger: str = "data_refresh") -> int:
         for row in users:
             if row["snapshot_id"] is None:
                 continue
-            enqueue_run(
-                conn,
-                user_id=row["user_id"],
-                entry_id=int(row["entry_id"]),
-                snapshot_id=int(row["snapshot_id"]),
-                trigger=trigger,
-                weights=row["weights"],
-                data_version=data_version,
-                priority=10,
-            )
+            try:
+                enqueue_run(
+                    conn,
+                    user_id=row["user_id"],
+                    entry_id=int(row["entry_id"]),
+                    snapshot_id=int(row["snapshot_id"]),
+                    trigger=trigger,
+                    weights=row["weights"],
+                    data_version=data_version,
+                    priority=10,
+                )
+            except psycopg.IntegrityError:
+                # The account or its snapshot was deleted since the list was read.
+                conn.rollback()
+                log.exception("could not queue a rerun")
+                continue
+            # One user at a time. An open insert blocks that user's own save until it commits.
+            conn.commit()
             queued += 1
-        conn.commit()
     drained = await drain_queue()
     log.info("enqueued %s reruns, drained %s", queued, drained)
     _prune()

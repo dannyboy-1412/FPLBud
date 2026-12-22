@@ -11,13 +11,16 @@ import {
   plainChatText,
   planSummary,
   pushSse,
+  queueLabel,
   reduceTurn,
+  refusalFrom,
   serverTitleIsReady,
   TITLE_POLL_MS,
   usageFrom,
 } from "./chat";
 
 const here = dirname(fileURLToPath(import.meta.url));
+const queued = readFileSync(join(here, "../../contracts/chat/sse/queued.sse"), "utf8");
 const golden = readFileSync(join(here, "../../contracts/chat/sse/deadline.sse"), "utf8");
 
 describe("open chat", () => {
@@ -131,6 +134,69 @@ describe("chat sse", () => {
       "Morgan Rogers Replacements",
     );
     expect(TITLE_POLL_MS).toEqual([5_000, 10_000, 15_000, 20_000, 25_000, 30_000]);
+  });
+});
+
+describe("waiting in line", () => {
+  const at = (position: unknown) =>
+    queueLabel(reduceTurn(emptyTurn(), { name: "status", data: { phase: "queued", position } }));
+
+  it("shows each place, then clears when work starts", () => {
+    let turn = emptyTurn();
+    const labels: (string | null)[] = [];
+    for (const event of pushSse("", queued).events) {
+      turn = reduceTurn(turn, event);
+      if (event.name === "status") labels.push(queueLabel(turn));
+    }
+    expect(labels).toEqual([
+      "Chat is busy. You're 3rd in line.",
+      "Chat is busy. You're 3rd in line.",
+      "Chat is busy. You're next.",
+      null,
+    ]);
+    expect(turn.position).toBeNull();
+    expect(turn.steps).toEqual([]);
+    expect(turn.finalText).toContain("Haaland");
+  });
+
+  it("words the place", () => {
+    expect([2, 4, 11, 12, 13, 21, 22].map((place) => at(place)?.match(/\d+\w+/)?.[0])).toEqual([
+      "2nd", "4th", "11th", "12th", "13th", "21st", "22nd",
+    ]);
+    expect(at(null)).toBe("Chat is busy. You're in line.");
+    expect(at(0)).toBe("Chat is busy. You're in line.");
+  });
+
+  it("gives way to the error when the wait runs out", () => {
+    let turn = reduceTurn(emptyTurn(), { name: "status", data: { phase: "queued", position: 2 } });
+    turn = reduceTurn(turn, {
+      name: "error",
+      data: { code: "BUSY", message: "Chat is busy.", retryable: true, turns_left_today: 5 },
+    });
+    expect(queueLabel(turn)).toBeNull();
+    expect(turn.error).toBe("Chat is busy.");
+    expect(turn.turnsLeft).toBe(5);
+  });
+
+  it("takes an unknown phase as ordinary work", () => {
+    const turn = reduceTurn(emptyTurn(), { name: "status", data: { phase: "daydreaming", position: 2 } });
+    expect(queueLabel(turn)).toBeNull();
+    expect(turn.position).toBeNull();
+    expect(turn.steps).toEqual([]);
+  });
+});
+
+describe("refused questions", () => {
+  it("keeps the server's words and count", () => {
+    const body = { detail: { code: "USER_BUSY", message: "Another chat is still answering.", turns_left_today: 4 } };
+    expect(refusalFrom(body, "Fallback.")).toEqual({ message: "Another chat is still answering.", turnsLeft: 4 });
+    expect(refusalFrom({ detail: "sign in required" }, "Fallback.").message).toBe("sign in required");
+  });
+
+  it("falls back when there is no message", () => {
+    for (const body of [null, "x", {}, { detail: null }, { detail: { code: "BUSY" } }, { error: "Rate limit exceeded" }]) {
+      expect(refusalFrom(body, "Fallback.")).toEqual({ message: "Fallback.", turnsLeft: null });
+    }
   });
 });
 

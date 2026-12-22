@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any
@@ -19,6 +20,7 @@ from api.worker import poll_loop
 from fplcore.db import close_pool, create_pool
 from fplcore.settings import get_settings
 
+WORKER_THREADS = 32
 # Preview deploys use a different host than the production alias.
 VERCEL_PREVIEW_ORIGIN = r"https://fplbud(?:-[a-z0-9-]+)?\.vercel\.app"
 
@@ -33,6 +35,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             send_default_pii=False,
             before_send=_scrub_chat,  # type: ignore[arg-type]
         )
+    # Python sizes its default pool from the CPU count, which is about five threads on a small host.
+    # Lookups, news searches and slot checks all share it, and nearly all of that time is waiting.
+    asyncio.get_running_loop().set_default_executor(
+        ThreadPoolExecutor(max_workers=WORKER_THREADS, thread_name_prefix="fplbud")
+    )
     app.state.settings = settings
     app.state.db_pool = create_pool(settings)
     app.state.chat_runtime = build_chat_runtime(settings, app.state.db_pool)

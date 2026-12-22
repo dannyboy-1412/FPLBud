@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import random
 import time
 from collections import deque
 from collections.abc import AsyncIterator, Callable
@@ -30,6 +31,7 @@ from fplcore.chat.events import (
     ErrorEvent,
     MemoryProposalEvent,
     MessageFinal,
+    StatusEvent,
     ToolUse,
     TurnStart,
     UsageEvent,
@@ -51,6 +53,18 @@ OpenConn = Callable[[], AbstractContextManager[Any]]
 BREAKER_WINDOW = 20
 BREAKER_ERROR_RATE = 0.30
 BREAKER_OPEN_SECONDS = 300
+# Several renewals fit in one SLOT_LEASE_SECONDS, so one slow write does not lose the slot.
+SLOT_RENEW_SECONDS = 20.0
+QUEUE_POLL_SECONDS = 1.0
+# Right after a deadline every squad is out of date at once. Each refresh holds a connection while
+# it waits on the FPL site, so only a few run together and a slow one is not waited for.
+SQUAD_REFRESHES = 2
+CLOSE_SECONDS = 5.0
+# About twice what one model call has cost in practice.
+CUT_CALL_USD = 0.002
+QUICK_WAIT_SECONDS = 3.0
+SQUAD_REFRESH_SECONDS = 8.0
+BUSY_MESSAGE = "Chat is busy right now. This question was not counted, so try again in a minute."
 
 
 @dataclass
@@ -82,6 +96,15 @@ class Prepared:
     message_id: int = 0
     data_as_of: str | None = None
     needs_title: bool = False
+    charged: bool = False
+    # False while the question is still waiting in line for a slot.
+    active: bool = True
+    # Whether anyone started reading the answer.
+    opened: bool = False
+
+    @property
+    def shared_budget(self) -> bool:
+        return self.limits.global_cost_usd is not None
 
 
 @dataclass
@@ -114,15 +137,21 @@ class ChatRuntime:
         tools: ToolRegistry,
         finaliser: Any | None = None,
         canary: str = "",
+        quick_conn: OpenConn | None = None,
     ) -> None:
         self.settings = settings
         self.open_conn = open_conn
+        # For work that is better skipped than kept waiting when every connection is taken.
+        self.quick_conn = quick_conn or open_conn
         self.llm = llm
         self.tools = tools
         self.finaliser = finaliser or GroundingFinaliser()
         self.canary = canary or hashlib.sha256(b"fplbud-chat").hexdigest()[:16]
         self.cfg = cfg_from(settings)
-        self._slots = asyncio.Semaphore(max(settings.chat_max_concurrent_turns, 1))
+        self.slots = max(settings.chat_max_concurrent_turns, 1)
+        self._refreshes = asyncio.Semaphore(SQUAD_REFRESHES)
+        self._refresh_tasks: set[asyncio.Task[None]] = set()
+        self._closing: set[asyncio.Task[Any]] = set()
         self._title_tasks: set[asyncio.Task[None]] = set()
         self.breaker = Breaker()
 
@@ -136,17 +165,20 @@ class ChatRuntime:
         paid = not super_user and chat_repo.is_paid(conn, user_id)
         return account_limits(self.settings, super_user=super_user, paid=paid)
 
-    async def acquire(self) -> bool:
-        try:
-            await asyncio.wait_for(self._slots.acquire(), timeout=2)
-        except TimeoutError:
-            return False
-        return True
-
-    def release(self) -> None:
-        self._slots.release()
-
     async def aclose(self) -> None:
+        # Turns cut by a shutdown still have to record their cost and free their slot, and the
+        # connection pool closes right after this.
+        give_up = time.monotonic() + CLOSE_SECONDS
+        # A cut turn starts its closing write a moment after it is cancelled, so look more than once.
+        while time.monotonic() < give_up:
+            await asyncio.sleep(0.1)
+            if not self._closing:
+                break
+            await asyncio.wait(self._closing, timeout=max(0.0, give_up - time.monotonic()))
+        try:
+            await asyncio.wait_for(self.tools.drain(), timeout=CLOSE_SECONDS)
+        except TimeoutError:
+            logger.warning("chat traces were still being written at shutdown")
         close = getattr(self.llm, "aclose", None)
         if close is not None:
             await close()
@@ -189,9 +221,24 @@ class ChatRuntime:
         return prepared
 
     async def _refresh_squad(self, user_id: str) -> None:
-        try:
+        def refresh() -> None:
+            # Its own event loop in a worker thread: the reads and writes in it are blocking.
             with self.open_conn() as conn:
-                await refresh_published_squad(conn, self.settings, user_id)
+                asyncio.run(refresh_published_squad(conn, self.settings, user_id))
+
+        async def limited() -> None:
+            async with self._refreshes:
+                await asyncio.to_thread(refresh)
+
+        # Shielded, so a refresh nobody waits for any more keeps its place until its thread lets go
+        # of the connection. It still saves the squad for the next question.
+        task = asyncio.create_task(limited(), name="chat-squad")
+        self._refresh_tasks.add(task)
+        task.add_done_callback(self._refresh_tasks.discard)
+        try:
+            await asyncio.wait_for(asyncio.shield(task), timeout=SQUAD_REFRESH_SECONDS)
+        except TimeoutError:
+            logger.warning("published squad refresh is slow; answering with the saved squad")
         except Exception:
             logger.exception("published squad refresh failed")
 
@@ -227,6 +274,13 @@ class ChatRuntime:
     ) -> Prepared | Refuse:
         with self.open_conn() as conn:
             limits = self.limits_for(conn, user_id, super_user=super_user)
+            try:
+                chat_repo.sweep_dead_turns(conn)
+                conn.commit()
+            except Exception:
+                # Housekeeping for other people's turns must not cost this user their question.
+                logger.exception("chat sweep failed")
+                conn.rollback()
             claim = chat_repo.claim_turn(
                 conn,
                 user_id=user_id,
@@ -239,15 +293,37 @@ class ChatRuntime:
                 data_version=None,
                 daily_cap=limits.turns_per_day,
                 global_cap_usd=limits.global_cost_usd,
+                daily_cost_usd=limits.daily_cost_usd,
+                running_cap=limits.running_turns,
+                minute_cap=limits.turns_per_minute,
+                slots=self.slots,
+                queue_length=max(self.settings.chat_queue_length, 0),
             )
+            # Locks from the claim are shared with other users. Let go before the slower reads below.
+            conn.commit()
             status = str(claim["status"])
             if status == "missing":
                 return Refuse(404, "NOT_FOUND", "Thread not found.")
             if status == "busy":
                 return Refuse(409, "TURN_IN_PROGRESS", "A question is already running in this thread.")
+            if status == "user_busy":
+                return Refuse(
+                    409, "USER_BUSY", "You already have an answer running in another chat. Wait for it to finish."
+                )
+            if status == "too_fast":
+                return Refuse(429, "TOO_FAST", "You're asking too quickly. Wait a minute and try again.")
+            if status == "full":
+                return Refuse(503, "BUSY", BUSY_MESSAGE, retryable=True)
             if status == "capped":
                 if claim.get("scope") == "global":
                     return Refuse(503, "GLOBAL_CAP", "Chat is paused until tomorrow.", turns_left=0)
+                if claim.get("scope") == "cost":
+                    return Refuse(
+                        429,
+                        "CAPPED",
+                        f"You've reached today's chat limit on the {limits.plan} plan. It resets at 00:00 UTC.",
+                        turns_left=0,
+                    )
                 return Refuse(
                     429,
                     "CAPPED",
@@ -272,51 +348,78 @@ class ChatRuntime:
                     message_id=int(claim.get("message_id") or 0),
                     tools_used=used,
                 )
-            thread = chat_repo.get_thread(conn, thread_id, user_id) or {}
-            cache = TurnCache()
-            token = activate_cache(cache)
-            try:
-                view = build_context(conn, user_id, now=datetime.now(UTC))
-                history = chat_repo.model_messages(conn, thread_id)
-                stored = thread.get("context") if isinstance(thread.get("context"), dict) else None
-                messages, _pinned, to_pin, update = prompt_messages(
-                    canary=self.canary,
-                    view=view,
-                    stored_context=stored,
-                    history_rows=history,
-                    history_budget=self.settings.chat_history_token_budget,
+        try:
+            with self.open_conn() as conn:
+                return self._read_context(conn, claim, limits, user_id=user_id, thread_id=thread_id, text=text)
+        except Exception:
+            # On a fresh connection: a lost one may be what went wrong.
+            with self.open_conn() as conn:
+                chat_repo.refund_turn(
+                    conn,
+                    int(claim["turn_id"]),
+                    user_id=user_id,
+                    charged=bool(claim.get("charged")),
+                    error_code="CONTEXT",
                 )
-                if to_pin is not None:
-                    write_context = chat_repo.replace_context if stored else chat_repo.pin_context
-                    write_context(conn, thread_id, to_pin, view.data_version)
-                if update:
-                    chat_repo.append_messages(
-                        conn,
-                        thread_id,
-                        int(claim["turn_id"]),
-                        [{"role": "system", "content": update}],
-                    )
-                _stamp_version(conn, int(claim["turn_id"]), view.data_version)
-                if not messages or messages[-1].role != "user" or messages[-1].content != text:
-                    messages.append(Message(role="user", content=text))
-                apply_mentions(conn, text, view, messages)
-            finally:
-                reset_cache(token)
-            return Prepared(
-                kind="start",
-                thread_id=thread_id,
-                user_id=user_id,
-                turn_id=int(claim["turn_id"]),
-                user_message_id=int(claim["user_message_id"]),
-                turns_left=claim.get("turns_left"),
-                limits=limits,
-                text=text,
-                messages=messages,
+            raise
+
+    def _read_context(
+        self,
+        conn: Any,
+        claim: dict[str, Any],
+        limits: AccountLimits,
+        *,
+        user_id: str,
+        thread_id: str,
+        text: str,
+    ) -> Prepared:
+        thread = chat_repo.get_thread(conn, thread_id, user_id) or {}
+        cache = TurnCache()
+        token = activate_cache(cache)
+        try:
+            view = build_context(conn, user_id, now=datetime.now(UTC))
+            history = chat_repo.model_messages(conn, thread_id)
+            stored = thread.get("context") if isinstance(thread.get("context"), dict) else None
+            messages, _pinned, to_pin, update = prompt_messages(
+                canary=self.canary,
                 view=view,
-                cache=cache,
-                data_as_of=view.data_as_of,
-                needs_title=bool(claim.get("needs_title")),
+                stored_context=stored,
+                history_rows=history,
+                history_budget=self.settings.chat_history_token_budget,
             )
+            if to_pin is not None:
+                write_context = chat_repo.replace_context if stored else chat_repo.pin_context
+                write_context(conn, thread_id, to_pin, view.data_version)
+            if update:
+                chat_repo.append_messages(
+                    conn,
+                    thread_id,
+                    int(claim["turn_id"]),
+                    [{"role": "system", "content": update}],
+                )
+            _stamp_version(conn, int(claim["turn_id"]), view.data_version)
+            if not messages or messages[-1].role != "user" or messages[-1].content != text:
+                messages.append(Message(role="user", content=text))
+            apply_mentions(conn, text, view, messages)
+        finally:
+            reset_cache(token)
+        return Prepared(
+            kind="start",
+            thread_id=thread_id,
+            user_id=user_id,
+            turn_id=int(claim["turn_id"]),
+            user_message_id=int(claim["user_message_id"]),
+            turns_left=claim.get("turns_left"),
+            limits=limits,
+            text=text,
+            messages=messages,
+            view=view,
+            cache=cache,
+            data_as_of=view.data_as_of,
+            needs_title=bool(claim.get("needs_title")),
+            charged=bool(claim.get("charged")),
+            active=bool(claim.get("active", True)),
+        )
 
     def schedule_title(self, thread_id: str, user_id: str, text: str) -> None:
         task = asyncio.create_task(
@@ -332,13 +435,17 @@ class ChatRuntime:
             async for event in _replay(prepared):
                 yield event
             return
+        prepared.opened = True
         started = time.perf_counter()
         first_token: int | None = None
         meter = Usage()
         tool_spend = Usage()
+        # True once the write that closes the turn has begun. It runs to its end even if the reader leaves.
+        closing = False
         finished = False
         outcome: LoopFinished | None = None
         failed: LoopFailed | None = None
+        renewing: asyncio.Task[None] | None = None
         try:
             yield TurnStart(
                 turn_id=prepared.turn_id,
@@ -347,7 +454,24 @@ class ChatRuntime:
                 prompt_version=PROMPT_VERSION,
                 model=self.cfg.model,
             )
-            ctx = _tool_context(prepared, self.settings)
+            if not prepared.active:
+                async for place in self._wait_in_line(prepared):
+                    yield StatusEvent(phase="queued", position=place)
+                if not prepared.active:
+                    closing = True
+                    await self._settle(self._refund, prepared)
+                    finished = True
+                    yield ErrorEvent(
+                        code="BUSY",
+                        message=BUSY_MESSAGE,
+                        retryable=True,
+                        turns_left_today=_refunded(prepared),
+                    )
+                    yield DoneEvent(turn_id=prepared.turn_id, status="error")
+                    return
+                started = time.perf_counter()
+            renewing = asyncio.create_task(self._keep_slot(prepared.turn_id), name="chat-slot")
+            ctx = _tool_context(prepared, self.settings, self.quick_conn)
             ctx.spend = tool_spend
             proposals: list[MemoryProposalEvent] = []
 
@@ -357,7 +481,7 @@ class ChatRuntime:
 
             async for item in run_turn(
                 prepared.messages,
-                llm=_Meter(self.llm, meter),
+                llm=_Meter(self.llm, meter, hold=self.settings.chat_price_input_per_mtok is None),
                 tools=self.tools,
                 cfg=self.cfg,
                 ctx=ctx,
@@ -379,7 +503,8 @@ class ChatRuntime:
                 yield item
             if failed is not None:
                 self.breaker.record(False)
-                await asyncio.to_thread(self._fail, prepared, failed, meter, tool_spend)
+                closing = True
+                await self._settle(self._fail, prepared, failed, meter, tool_spend)
                 yield ErrorEvent(
                     code=failed.code,
                     message=failed.message,
@@ -391,12 +516,14 @@ class ChatRuntime:
             if outcome is None:
                 failed = LoopFailed("UNAVAILABLE", "Chat is unavailable right now.", True, meter)
                 self.breaker.record(False)
-                await asyncio.to_thread(self._fail, prepared, failed, meter, tool_spend)
+                closing = True
+                await self._settle(self._fail, prepared, failed, meter, tool_spend)
                 yield ErrorEvent(code="UNAVAILABLE", message=failed.message, retryable=True, turns_left_today=prepared.turns_left)
                 yield DoneEvent(turn_id=prepared.turn_id, status="error")
                 return
             self.breaker.record(True)
-            message_id = await asyncio.to_thread(
+            closing = True
+            message_id = await self._settle(
                 self._complete, prepared, outcome, meter, tool_spend, started, first_token
             )
             finished = True
@@ -415,10 +542,27 @@ class ChatRuntime:
             yield UsageEvent(turns_left_today=prepared.turns_left, tokens=_tokens(outcome.usage))
             yield DoneEvent(turn_id=prepared.turn_id, status="fallback" if outcome.grounding == "fallback" else "ok")
         except (asyncio.CancelledError, GeneratorExit):
-            if not finished:
-                await asyncio.to_thread(self._abandon, prepared, meter, tool_spend)
+            if not closing:
+                if prepared.active:
+                    await self._settle(self._abandon, prepared, meter, tool_spend)
+                else:
+                    await self._settle(self._refund, prepared)
             raise
+        except Exception:
+            # Without this the turn stays "running" and locks the user out until its slot lapses.
+            logger.exception("chat turn crashed turn=%s", prepared.turn_id)
+            if finished:
+                return
+            closing = True
+            crashed = LoopFailed("UNAVAILABLE", "Chat is unavailable right now.", True, meter)
+            await self._settle(self._fail, prepared, crashed, meter, tool_spend)
+            yield ErrorEvent(
+                code=crashed.code, message=crashed.message, retryable=True, turns_left_today=prepared.turns_left
+            )
+            yield DoneEvent(turn_id=prepared.turn_id, status="error")
         finally:
+            if renewing is not None:
+                renewing.cancel()
             logger.info(
                 "chat turn user=%s turn=%s status=%s in=%s out=%s",
                 _hash(prepared.user_id, self.settings),
@@ -426,6 +570,81 @@ class ChatRuntime:
                 "ok" if finished else "incomplete",
                 meter.input_tokens,
                 meter.output_tokens,
+            )
+
+    async def _wait_in_line(self, prepared: Prepared) -> AsyncIterator[int]:
+        """Yield the place in line each time it changes. Sets prepared.active once a slot is ours."""
+
+        def look() -> int | None:
+            with self.open_conn() as conn:
+                return chat_repo.take_slot(conn, prepared.turn_id, slots=self.slots)
+
+        give_up = time.monotonic() + self.settings.chat_queue_seconds
+        shown: int | None = None
+        while True:
+            try:
+                place = await asyncio.to_thread(look)
+            except Exception:
+                # A full pool or a slow database is what a busy spell looks like. Keep the place.
+                logger.warning("chat queue check failed turn=%s", prepared.turn_id, exc_info=True)
+                place = shown or 1
+            if place == 0:
+                prepared.active = True
+                return
+            if place is None or time.monotonic() >= give_up:
+                return
+            if place != shown:
+                shown = place
+                yield place
+            # Those further back look less often. The jitter keeps a crowd from looking all at once.
+            pause = QUEUE_POLL_SECONDS * (1 if place <= 3 else 2) * random.uniform(0.8, 1.2)
+            await asyncio.sleep(max(0.0, min(pause, give_up - time.monotonic())))
+
+    async def _settle(self, work: Callable[..., Any], *args: Any) -> Any:
+        """Run a write that closes a turn, to its end, whatever happens to the caller.
+
+        When a reader disconnects, the server cancels this task again and again until it ends. An
+        ordinary await would be cancelled before the write began, and the user would stay locked out.
+        """
+        task = asyncio.create_task(asyncio.to_thread(work, *args), name="chat-close")
+        self._closing.add(task)
+        task.add_done_callback(self._closed)
+        return await asyncio.shield(task)
+
+    def _closed(self, task: asyncio.Task[Any]) -> None:
+        self._closing.discard(task)
+        if not task.cancelled() and task.exception() is not None:
+            logger.error("chat turn could not be closed", exc_info=task.exception())
+
+    def close_unread(self, prepared: Prepared) -> None:
+        """For a reader who left before the first event, when events() never ran."""
+        if prepared.kind != "start" or prepared.opened:
+            return
+        prepared.opened = True
+        task = asyncio.create_task(asyncio.to_thread(self._refund, prepared), name="chat-close")
+        self._closing.add(task)
+        task.add_done_callback(self._closed)
+
+    async def _keep_slot(self, turn_id: int) -> None:
+        def renew() -> None:
+            with self.open_conn() as conn:
+                chat_repo.renew_slot(conn, turn_id)
+
+        while True:
+            await asyncio.sleep(SLOT_RENEW_SECONDS)
+            try:
+                await asyncio.to_thread(renew)
+            except Exception:
+                logger.exception("chat slot renewal failed turn=%s", turn_id)
+
+    def _refund(self, prepared: Prepared) -> None:
+        with self.open_conn() as conn:
+            chat_repo.refund_turn(
+                conn,
+                prepared.turn_id,
+                user_id=prepared.user_id,
+                charged=prepared.charged,
+                error_code="BUSY",
             )
 
     async def _persist_round(self, prepared: Prepared, assistant: Message, tool_messages: list[Message]) -> None:
@@ -469,6 +688,7 @@ class ChatRuntime:
                 grounding_flags={"flags": outcome.flags} if outcome.flags else None,
                 repaired=outcome.repaired,
                 error_code=outcome.error_code,
+                shared_budget=prepared.shared_budget,
             )
 
     def _fail(self, prepared: Prepared, failed: LoopFailed, meter: Usage, tool_spend: Usage) -> None:
@@ -482,6 +702,7 @@ class ChatRuntime:
                 input_tokens=usage.input_tokens,
                 output_tokens=usage.output_tokens,
                 cost_usd=cost,
+                shared_budget=prepared.shared_budget,
             )
 
     def _abandon(self, prepared: Prepared, meter: Usage, tool_spend: Usage) -> None:
@@ -495,16 +716,24 @@ class ChatRuntime:
                 output_tokens=usage.output_tokens,
                 cached_tokens=usage.cached_tokens,
                 cost_usd=cost,
+                shared_budget=prepared.shared_budget,
             )
 
 
 class _Meter:
-    def __init__(self, inner: Any, usage: Usage) -> None:
+    def __init__(self, inner: Any, usage: Usage, *, hold: bool) -> None:
         self.inner = inner
         self.usage = usage
+        self.hold = hold
 
     async def stream(self, messages: list[Message], **kwargs: Any) -> Any:
-        turn = await self.inner.stream(messages, **kwargs)
+        try:
+            turn = await self.inner.stream(messages, **kwargs)
+        except asyncio.CancelledError:
+            # The provider still charges for a call we cut, but never tells us how much.
+            if self.hold:
+                self.usage.add(Usage(cost_usd=CUT_CALL_USD))
+            raise
         self.usage.add(turn.usage)
         return turn
 
@@ -514,6 +743,7 @@ def cfg_from(settings: Settings) -> ChatCfg:
         max_rounds=settings.chat_max_tool_rounds,
         max_tool_calls=settings.chat_max_tool_calls,
         turn_timeout_s=settings.chat_turn_timeout_seconds,
+        hard_stop_s=settings.chat_turn_hard_stop_seconds,
         max_output_tokens=settings.chat_max_output_tokens,
         turn_input_token_cap=settings.chat_turn_input_token_cap,
         max_input_chars=settings.chat_max_input_chars,
@@ -534,23 +764,24 @@ def build_chat_runtime(settings: Settings, pool: ConnectionPool) -> ChatRuntime:
         base_url=settings.resolved_chat_base_url,
         model=settings.resolved_chat_model,
         fallback_model=settings.chat_llm_fallback_model,
-        timeout=settings.chat_turn_timeout_seconds,
+        timeout=settings.chat_model_silence_seconds,
         site_url=settings.next_public_site_url,
         reasoning_effort=settings.chat_reasoning_effort,
     )
     return ChatRuntime(
         settings=settings,
         open_conn=opener,
+        quick_conn=committed(pool, wait_s=QUICK_WAIT_SECONDS),
         llm=llm,
         tools=build_registry(opener, settings, db_slots=slots),
         finaliser=GroundingFinaliser(),
     )
 
 
-def committed(pool: ConnectionPool) -> OpenConn:
+def committed(pool: ConnectionPool, *, wait_s: float | None = None) -> OpenConn:
     @contextmanager
     def open_conn() -> Any:
-        with pooled_connection(pool) as conn:
+        with pooled_connection(pool, wait_s=wait_s) as conn:
             try:
                 yield conn
             except Exception:
@@ -577,7 +808,13 @@ def _stamp_version(conn: Any, turn_id: int, data_version: int | None) -> None:
     )
 
 
-def _tool_context(prepared: Prepared, settings: Settings) -> ToolContext:
+def _refunded(prepared: Prepared) -> int | None:
+    if prepared.turns_left is None or not prepared.charged:
+        return prepared.turns_left
+    return prepared.turns_left + 1
+
+
+def _tool_context(prepared: Prepared, settings: Settings, open_conn: OpenConn) -> ToolContext:
     view = prepared.view
     weights = getattr(view, "weights", None)
     cache = prepared.cache or TurnCache(data_version=getattr(view, "data_version", None))
@@ -595,6 +832,8 @@ def _tool_context(prepared: Prepared, settings: Settings) -> ToolContext:
         onboarded=bool(view.has_team),
         thread_id=prepared.thread_id,
         optimiser_hourly_cap=prepared.limits.optimiser_per_hour,
+        open_conn=open_conn,
+        hours_to_deadline=view.hours_to_deadline,
         cache=cache,
     )
 

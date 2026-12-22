@@ -28,6 +28,7 @@ type Error struct {
 	Code       string
 	Message    string
 	RetryAfter time.Duration
+	TurnsLeft  *int
 }
 
 func (e *Error) Error() string {
@@ -519,11 +520,13 @@ func parseError(status int, raw []byte, header http.Header) *Error {
 		return out
 	}
 	var detail struct {
-		Code    string `json:"code"`
-		Message string `json:"message"`
+		Code      string `json:"code"`
+		Message   string `json:"message"`
+		TurnsLeft *int   `json:"turns_left_today"`
 	}
 	if err := json.Unmarshal(wrap.Detail, &detail); err == nil {
 		out.Code = detail.Code
+		out.TurnsLeft = detail.TurnsLeft
 		if detail.Message != "" {
 			out.Message = detail.Message
 		}

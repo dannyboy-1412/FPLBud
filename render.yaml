@@ -4,7 +4,12 @@ services:
     runtime: docker
     dockerfilePath: ./Dockerfile
     healthCheckPath: /health
+    # A deploy lets running answers finish. A question can wait 30s in line and then run for 240s;
+    # the rest is for saving it. 300 is Render's maximum.
+    maxShutdownDelaySeconds: 300
     envVars:
+      - key: UVICORN_GRACEFUL_SHUTDOWN
+        value: "275"
       - key: APP_ENV
         value: production
       - key: DATABASE_URL

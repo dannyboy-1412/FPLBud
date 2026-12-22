@@ -10,24 +10,26 @@ from fastapi import Depends, Header, HTTPException, Request
 from jwt import PyJWKClient
 from psycopg import Connection
 
-from api.deps import db_conn, get_settings_dep
+from api.deps import ShortDb, db_conn, get_settings_dep, short_db
 from fplcore.settings import Settings
 
 _jwks_client: PyJWKClient | None = None
-_jwks_failed = False
+_jwks_retry_at = 0.0
+JWKS_RETRY_SECONDS = 30
 
 
 def _jwks(settings: Settings) -> PyJWKClient | None:
-    global _jwks_client, _jwks_failed
-    if _jwks_failed:
-        return None
+    global _jwks_client, _jwks_retry_at
     if _jwks_client is None:
+        # One failed fetch must not turn away every sign-in until the server restarts.
+        if time.monotonic() < _jwks_retry_at:
+            return None
         url = settings.supabase_url.rstrip("/") + "/auth/v1/.well-known/jwks.json"
         try:
             httpx.get(url, timeout=5).raise_for_status()
             _jwks_client = PyJWKClient(url)
         except Exception:
-            _jwks_failed = True
+            _jwks_retry_at = time.monotonic() + JWKS_RETRY_SECONDS
             return None
     return _jwks_client
 
@@ -71,21 +73,39 @@ def _bearer(authorization: str | None) -> str | None:
 
 
 def mark_super_user(request: Request, claims: dict[str, Any], settings: Settings) -> bool:
-    """Use the signed top-level email claim. `user_metadata` is editable by the user."""
+    """Note whose verified request this is, for the rate limiter.
+
+    Super users go by the signed top-level email claim. `user_metadata` is editable by the user.
+    """
+    request.state.user_id = claims.get("sub")
     request.state.super_user = settings.is_super_user(claims.get("email"))
     return request.state.super_user
 
 
-def current_user(
-    request: Request,
+def token_claims(
     authorization: str | None = Header(default=None),
     settings: Settings = Depends(get_settings_dep),
-    conn: Connection = Depends(db_conn),
 ) -> dict[str, Any]:
+    """Checked before a connection is borrowed: it may fetch signing keys from Supabase."""
     token = _bearer(authorization)
     if not token:
         raise HTTPException(status_code=401, detail="sign in required")
-    payload = decode_access_token(token, settings)
+    return decode_access_token(token, settings)
+
+
+def optional_claims(
+    authorization: str | None = Header(default=None),
+    settings: Settings = Depends(get_settings_dep),
+) -> dict[str, Any] | None:
+    try:
+        return token_claims(authorization, settings)
+    except HTTPException:
+        return None
+
+
+def _load_user(
+    conn: Connection, request: Request, payload: dict[str, Any], settings: Settings
+) -> dict[str, Any]:
     user_id = UUID(payload["sub"])
     row = conn.execute("select last_active_at from public.profiles where id = %s", [user_id]).fetchone()
     if row is None:
@@ -109,16 +129,38 @@ def current_user(
     return {"id": user_id, "claims": payload, "super_user": mark_super_user(request, payload, settings)}
 
 
+def current_user(
+    request: Request,
+    claims: dict[str, Any] = Depends(token_claims),
+    settings: Settings = Depends(get_settings_dep),
+    conn: Connection = Depends(db_conn),
+) -> dict[str, Any]:
+    return _load_user(conn, request, claims, settings)
+
+
 def optional_user(
     request: Request,
-    authorization: str | None = Header(default=None),
+    claims: dict[str, Any] | None = Depends(optional_claims),
     settings: Settings = Depends(get_settings_dep),
     conn: Connection = Depends(db_conn),
 ) -> dict[str, Any] | None:
-    token = _bearer(authorization)
-    if not token:
-        return None
-    try:
-        return current_user(request, authorization, settings, conn)
-    except HTTPException:
-        return None
+    return _load_user(conn, request, claims, settings) if claims else None
+
+
+async def current_user_short(
+    request: Request,
+    claims: dict[str, Any] = Depends(token_claims),
+    settings: Settings = Depends(get_settings_dep),
+    db: ShortDb = Depends(short_db),
+) -> dict[str, Any]:
+    """`current_user` for routes that wait on HTTP and must not hold a connection meanwhile."""
+    return await db.run(_load_user, request, claims, settings)
+
+
+async def optional_user_short(
+    request: Request,
+    claims: dict[str, Any] | None = Depends(optional_claims),
+    settings: Settings = Depends(get_settings_dep),
+    db: ShortDb = Depends(short_db),
+) -> dict[str, Any] | None:
+    return await db.run(_load_user, request, claims, settings) if claims else None

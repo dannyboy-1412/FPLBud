@@ -263,7 +263,8 @@ Auth: **Public** = anyone, rate-limited by IP. **Optional** = guest behaviour un
 
 | Method & path | Auth | Purpose |
 |---|---|---|
-| `GET /health` | Public | liveness check, plus the last successful `ingest_runs` time and queue depth |
+| `GET /health` | Public | liveness check for Render. No database, so a full pool does not restart the service |
+| `GET /status` | Public | the last `ingest_runs` row and queue depth |
 | `GET /meta` | Public | current/next GW, deadline, default weights, metric descriptions, game settings, `data_version` |
 | `GET /public/team/{entry_id}` | Public | guest preview: squad, bank, estimated FT and selling prices, chips and flags. Uses `entry_cache` only; nothing stored |
 | `POST /suggestions` | Optional | Guests get body `{entry_id, overrides?}` with **horizon 1 and default weights enforced server-side** (client values ignored). Signed-in users can also send `{weights, horizon:1-6, max_hits, lock_ids, exclude_ids}` for instant slider previews. Synchronous. |

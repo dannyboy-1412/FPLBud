@@ -12,6 +12,10 @@ from psycopg.types.json import Json
 from fplcore.settings import Settings, get_settings
 
 
+class RunTakenOver(RuntimeError):
+    """The run timed out and was queued again, so whoever claimed it next owns the row."""
+
+
 def _weights_hash(weights: dict[str, Any]) -> str:
     return hashlib.sha256(json.dumps(weights, sort_keys=True).encode()).hexdigest()
 
@@ -33,6 +37,17 @@ def fail_stale_runs(conn: Connection, settings: Settings | None = None) -> int:
     return len(rows)
 
 
+def _active_run(conn: Connection, user_id: UUID, entry_id: int) -> dict[str, Any] | None:
+    return conn.execute(
+        """
+        select * from agent_runs
+         where user_id = %s and entry_id = %s and status in ('queued', 'running')
+         order by created_at desc limit 1
+        """,
+        [user_id, entry_id],
+    ).fetchone()
+
+
 def enqueue_run(
     conn: Connection,
     *,
@@ -45,14 +60,7 @@ def enqueue_run(
     priority: int = 0,
 ) -> dict[str, Any]:
     w_hash = _weights_hash(weights)
-    existing = conn.execute(
-        """
-        select * from agent_runs
-         where user_id = %s and entry_id = %s and status in ('queued', 'running')
-         order by created_at desc limit 1
-        """,
-        [user_id, entry_id],
-    ).fetchone()
+    existing = _active_run(conn, user_id, entry_id)
     if existing:
         return existing
 
@@ -69,15 +77,23 @@ def enqueue_run(
     if latest and trigger == "import":
         return latest
 
-    return conn.execute(
-        """
-        insert into agent_runs
-            (user_id, entry_id, snapshot_id, trigger, priority, status, weights, weights_hash, data_version)
-        values (%s, %s, %s, %s, %s, 'queued', %s, %s, %s)
-        returning *
-        """,
-        [user_id, entry_id, snapshot_id, trigger, priority, Json(weights), w_hash, data_version],
-    ).fetchone()
+    # Two saves at once both get here. The unique index lets one in, and the other uses its row.
+    # That row can finish in between, so go round again.
+    for _ in range(3):
+        created = conn.execute(
+            """
+            insert into agent_runs
+                (user_id, entry_id, snapshot_id, trigger, priority, status, weights, weights_hash, data_version)
+            values (%s, %s, %s, %s, %s, 'queued', %s, %s, %s)
+            on conflict (user_id, entry_id) where status in ('queued', 'running') do nothing
+            returning *
+            """,
+            [user_id, entry_id, snapshot_id, trigger, priority, Json(weights), w_hash, data_version],
+        ).fetchone()
+        run = created or _active_run(conn, user_id, entry_id)
+        if run:
+            return run
+    raise RuntimeError("could not queue the agent run")
 
 
 def claim_run(conn: Connection, worker_id: str) -> dict[str, Any] | None:
@@ -102,19 +118,32 @@ def claim_run(conn: Connection, worker_id: str) -> dict[str, Any] | None:
     ).fetchone()
 
 
-def update_progress(conn: Connection, run_id: int, *, stage: str, progress: int) -> None:
-    conn.execute(
-        "update agent_runs set stage = %s, progress = %s where id = %s",
-        [stage, progress, run_id],
+# `run` is the row from claim_run. The attempt number matters as well as the worker: one process
+# can time out on a run and then claim it again itself.
+_OWNED = "id = %s and status = 'running' and locked_by = %s and attempts = %s"
+
+
+def _owner(run: dict[str, Any]) -> list[Any]:
+    return [run["id"], run["locked_by"], run["attempts"]]
+
+
+def update_progress(conn: Connection, run: dict[str, Any], *, stage: str, progress: int) -> None:
+    updated = conn.execute(
+        f"update agent_runs set stage = %s, progress = %s where {_OWNED}",
+        [stage, progress, *_owner(run)],
     )
+    if updated.rowcount == 0:
+        raise RunTakenOver(f"agent run {run['id']}")
 
 
-def finish_run(conn: Connection, run_id: int, *, ok: bool, error: str | None = None) -> None:
-    conn.execute(
-        """
+def finish_run(conn: Connection, run: dict[str, Any], *, ok: bool, error: str | None = None) -> None:
+    updated = conn.execute(
+        f"""
         update agent_runs
            set status = %s, finished_at = now(), error = %s, locked_by = null, progress = case when %s then 100 else progress end
-         where id = %s
+         where {_OWNED}
         """,
-        ["succeeded" if ok else "failed", error, ok, run_id],
+        ["succeeded" if ok else "failed", error, ok, *_owner(run)],
     )
+    if updated.rowcount == 0:
+        raise RunTakenOver(f"agent run {run['id']}")

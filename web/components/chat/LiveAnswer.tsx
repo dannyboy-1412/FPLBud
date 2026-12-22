@@ -1,6 +1,6 @@
 import { DeskByline, LiveStep } from "@/components/chat/AssistantAnswer";
 import { SafeMarkdown } from "@/components/chat/SafeMarkdown";
-import type { LiveTurn } from "@/lib/chat";
+import { queueLabel, type LiveTurn } from "@/lib/chat";
 
 export function LiveAnswer({
   live,
@@ -11,8 +11,14 @@ export function LiveAnswer({
   busy: boolean;
   onRetry: (() => void) | null;
 }) {
-  const steps =
-    live.steps.length > 0 ? live.steps : busy && !live.draft ? [{ label: "Reading the brief", done: false }] : [];
+  const waiting = queueLabel(live);
+  const steps = waiting
+    ? [{ label: waiting, done: false }]
+    : live.steps.length > 0
+      ? live.steps
+      : busy && !live.draft
+        ? [{ label: "Reading the brief", done: false }]
+        : [];
   const caret = busy ? <span className="chat-caret" aria-hidden /> : null;
 
   return (

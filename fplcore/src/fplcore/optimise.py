@@ -1,6 +1,10 @@
 from __future__ import annotations
 
+import asyncio
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
+from functools import partial
 from typing import Any
 
 import pulp
@@ -15,6 +19,8 @@ from fplcore.constants import (
 from fplcore.projections import SquadOption
 
 PlayerOpt = SquadOption
+
+_SOLVERS = ThreadPoolExecutor(max_workers=2, thread_name_prefix="solver")
 
 
 @dataclass(frozen=True)
@@ -384,3 +390,9 @@ def optimise_horizon(
         "alternatives": alternatives,
         "settings": settings,
     }
+
+
+async def run_solver[**P, T](solve: Callable[P, T], *args: P.args, **kwargs: P.kwargs) -> T:
+    """Run a solve off the event loop. More than two at once wait here, not in shared threads."""
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(_SOLVERS, partial(solve, *args, **kwargs))

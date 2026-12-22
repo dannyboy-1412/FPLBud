@@ -462,6 +462,7 @@ func (m model) send(text string) (model, tea.Cmd) {
 	m.messages = append(m.messages, message{kind: kindUser, text: text})
 	m.messages = append(m.messages, message{kind: kindAssistant, pending: true})
 	m.lastSent = text
+	m.notice = ""
 	m.streaming = true
 	m.waking = false
 	m.live = chat.Turn{}
@@ -505,6 +506,10 @@ func (m model) gotStream(msg api.StreamMsg) (model, tea.Cmd) {
 			m.messages = append(m.messages, note(msg.Err.Error()))
 		}
 		m.commitLive(errors.Is(msg.Err, api.ErrStopped) || errors.Is(msg.Err, api.ErrIdle))
+		if m.live.Error != "" && m.live.Retryable && m.input.Value() == "" {
+			m.input.SetValue(m.lastSent)
+			m.fitInput()
+		}
 		return m, m.input.Focus()
 	}
 	if start, ok := msg.Event.(protocol.TurnStart); ok && !protocol.Compatible(start.ProtocolVersion) {
@@ -527,6 +532,10 @@ func (m model) gotStream(msg api.StreamMsg) (model, tea.Cmd) {
 }
 
 func (m model) failSend(msg streamFailed) (model, tea.Cmd) {
+	if errors.Is(msg.err, context.Canceled) || errors.Is(msg.err, api.ErrStopped) {
+		// Stopping already tidied up, and another question may be running by now.
+		return m, nil
+	}
 	m.streaming = false
 	m.waking = false
 	m.stopStream(false)
@@ -540,6 +549,10 @@ func (m model) failSend(msg streamFailed) (model, tea.Cmd) {
 		m.mode = screenLogin
 		m.notice = "Sign in again to keep chatting."
 		return m, nil
+	}
+	var refused *api.Error
+	if errors.As(msg.err, &refused) && refused.TurnsLeft != nil && m.usage != nil {
+		m.usage.TurnsLeft = refused.TurnsLeft
 	}
 	text := "The message didn't send."
 	if msg.err != nil && msg.err.Error() != "" {

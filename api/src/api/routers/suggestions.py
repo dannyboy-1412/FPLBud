@@ -1,20 +1,13 @@
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from psycopg import Connection
 from pydantic import BaseModel, Field
 
-from api.auth import optional_user
-from api.deps import db_conn, get_settings_dep
+from api.auth import optional_user_short
+from api.deps import ShortDb, get_settings_dep, short_db
 from api.limiter import is_super_request, limiter
-from api.services import (
-    build_horizon_plan,
-    load_merged_entry,
-    snapshot_from_cache,
-)
-from fplcore.client import FplClient, FplNotFoundError
+from api.services import fetch_entry_or_404, suggest_plan
 from fplcore.constants import DEFAULT_WEIGHTS
-from fplcore.db.repos import current_season_id
 from fplcore.settings import Settings
 
 router = APIRouter()
@@ -35,23 +28,19 @@ class SuggestionBody(BaseModel):
 async def suggestions(
     request: Request,
     body: SuggestionBody,
-    user: dict | None = Depends(optional_user),
-    conn: Connection = Depends(db_conn),
+    user: dict | None = Depends(optional_user_short),
+    db: ShortDb = Depends(short_db),
     settings: Settings = Depends(get_settings_dep),
 ) -> dict:
     guest = user is None
     horizon = 1 if guest else body.horizon
     weights = dict(DEFAULT_WEIGHTS) if guest else (body.weights or DEFAULT_WEIGHTS)
-    try:
-        async with FplClient(settings) as client:
-            payload, bootstrap = await load_merged_entry(conn, client, body.entry_id)
-    except FplNotFoundError:
-        raise HTTPException(status_code=404, detail="team not found") from None
-    season_id = current_season_id(conn)
-    snapshot = snapshot_from_cache(payload, bootstrap, season_id, body.overrides)
-    plan = build_horizon_plan(
-        conn,
-        snapshot,
+    payload, bootstrap = await fetch_entry_or_404(db, settings, body.entry_id)
+    plan = await suggest_plan(
+        db,
+        payload,
+        bootstrap,
+        body.overrides,
         weights=weights,
         horizon=horizon,
         max_hits=None if guest else body.max_hits,

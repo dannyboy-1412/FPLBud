@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from contextlib import contextmanager
 from typing import Any
 
 from api.chat.tools.analysis import analyse_player
 from api.chat.tools.captain import get_captain_options
+from api.chat.tools.common import limit_queries
 from api.chat.tools.compare import compare_players
 from api.chat.tools.fixtures import get_fixtures
 from api.chat.tools.gameweek import get_gameweek_context
@@ -25,6 +27,7 @@ from api.chat.tools.replacements import find_replacements
 from api.chat.tools.resolve import resolve_players
 from api.chat.tools.review import review_my_squad
 from api.chat.tools.rules import explain_topic
+from api.chat.tools.scout import scout_my_squad, scout_targets
 from api.chat.tools.search import search_players
 from api.chat.tools.team_results import get_team_results
 from api.chat.tools.team_stats import analyse_matchup, get_team_stats
@@ -39,6 +42,8 @@ ConnFactory = Callable[[], Any]
 
 def tool_set() -> list[BoundTool]:
     return [
+        scout_my_squad,
+        scout_targets,
         get_gameweek_context,
         get_my_team,
         search_players,
@@ -83,7 +88,7 @@ def build_registry(
     ]
     return ToolRegistry(
         tools,
-        open_conn=open_conn,
+        open_conn=_with_time_limit(open_conn),
         db_slots=db_slots,
         optimiser_slots=1,
         max_optimiser_calls=3,
@@ -91,6 +96,18 @@ def build_registry(
         result_hard_cap=max(settings.chat_tool_result_token_cap * 2, 3000),
         record_span=_span(settings),
     )
+
+
+def _with_time_limit(open_conn: ConnFactory) -> ConnFactory:
+    @contextmanager
+    def limited() -> Any:
+        with open_conn() as conn:
+            # The registry stops waiting for a slow lookup but cannot stop its thread. This ends the
+            # query too, so the connection comes back.
+            limit_queries(conn)
+            yield conn
+
+    return limited
 
 
 def _span(settings: Settings) -> Callable[[Any, dict[str, Any]], None]:

@@ -44,6 +44,8 @@ type TurnStart struct {
 
 type Status struct {
 	Phase string `json:"phase"`
+	// Position is the place in line while Phase is "queued". 1 is next.
+	Position *int `json:"position"`
 }
 
 type ToolStart struct {

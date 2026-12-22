@@ -13,7 +13,7 @@ import pandas as pd
 from fplcore.constants import MAX_FREE_TRANSFERS, POSITION_SHORT
 from fplcore.llm import LlmError, OpenRouterClient
 from fplcore.metrics.compute import team_form_percentiles, team_form_ratings
-from fplcore.optimise import PlayerOpt, SolvedPlan, TransferMove, optimise_horizon
+from fplcore.optimise import PlayerOpt, SolvedPlan, TransferMove, optimise_horizon, run_solver
 from fplcore.settings import Settings
 
 SUMMARY_LIMIT = 400
@@ -1058,7 +1058,8 @@ async def choose_transfers(
 ) -> TransferSuggestion:
     """Ask the model whether the best legal moves are clear, else apply the rules."""
     available = max(0, min(MAX_FREE_TRANSFERS, int(free_transfers)))
-    solved = optimise_horizon(
+    solved = await run_solver(
+        optimise_horizon,
         players,
         bank=bank,
         free_transfers=available,

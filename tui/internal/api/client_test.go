@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -58,6 +59,23 @@ func TestGetRetriesGateway(t *testing.T) {
 	health, err := client.Health(context.Background())
 	if err != nil || !health.Enabled {
 		t.Fatal(err, health)
+	}
+}
+
+func TestRefusalKeepsTheServerWords(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusConflict)
+		_, _ = io.WriteString(w, `{"detail":{"code":"USER_BUSY","message":"Another chat is still answering.","turns_left_today":4}}`)
+	}))
+	defer srv.Close()
+	client := &Client{BaseURL: srv.URL}
+	_, err := client.OpenStream(context.Background(), "thread", "hi", "msg", time.Second)
+	var refused *Error
+	if !errors.As(err, &refused) || refused.Code != "USER_BUSY" || refused.Error() != "Another chat is still answering." {
+		t.Fatalf("%#v", err)
+	}
+	if refused.TurnsLeft == nil || *refused.TurnsLeft != 4 {
+		t.Fatalf("%#v", refused)
 	}
 }
 

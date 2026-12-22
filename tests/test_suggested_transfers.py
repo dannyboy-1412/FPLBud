@@ -1,4 +1,5 @@
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -27,6 +28,14 @@ class _Conn:
 
     def commit(self) -> None:
         self.commits += 1
+
+
+class _Db:
+    def __init__(self, conn: _Conn) -> None:
+        self.conn = conn
+
+    async def run(self, work: Any, *args: Any, **kwargs: Any) -> Any:
+        return work(self.conn, *args, **kwargs)
 
 
 def _squad() -> list[dict]:
@@ -64,7 +73,7 @@ def _wire(monkeypatch: pytest.MonkeyPatch, squad: list[dict]) -> dict:
     box: dict[tuple, dict] = {}
     seen = {"choose": 0, "cap": 0, "allow": None, "ft": None}
 
-    async def load(conn: object, client: object, entry_id: int) -> tuple[dict, SimpleNamespace]:
+    async def load(db: object, client: object, entry_id: int) -> tuple[dict, SimpleNamespace]:
         assert entry_id == 42
         return {}, SimpleNamespace(teams=[])
 
@@ -101,7 +110,7 @@ def _wire(monkeypatch: pytest.MonkeyPatch, squad: list[dict]) -> dict:
         seen["cap"] += 1
         return True
 
-    monkeypatch.setattr(services, "load_merged_entry", load)
+    monkeypatch.setattr(services, "fetch_merged_entry", load)
     monkeypatch.setattr(services, "snapshot_from_cache", lambda *args, **kwargs: _snapshot(squad))
     monkeypatch.setattr(services, "current_season_id", lambda conn: "2026/27")
     monkeypatch.setattr(services, "_transfer_opts", lambda conn, snapshot, weights: [object()])
@@ -124,8 +133,8 @@ async def test_cached_transfer_plan_skips_the_model(monkeypatch: pytest.MonkeyPa
     squad = _squad()
     seen = _wire(monkeypatch, squad)
     conn = _Conn(weights={"form": 0.4})
-    first = await services.build_suggested_transfers(conn, _settings(), "user-1")
-    second = await services.build_suggested_transfers(conn, _settings(), "user-1")
+    first = await services.build_suggested_transfers(_Db(conn), _settings(), "user-1")
+    second = await services.build_suggested_transfers(_Db(conn), _settings(), "user-1")
 
     assert first["action"] == "roll"
     assert second == first
@@ -139,7 +148,7 @@ async def test_missing_model_does_not_spend_the_daily_cap(monkeypatch: pytest.Mo
     squad = _squad()
     seen = _wire(monkeypatch, squad)
     conn = _Conn(weights={"form": 1})
-    result = await services.build_suggested_transfers(conn, _settings(llm_api_key="", llm_model=""), "user-1")
+    result = await services.build_suggested_transfers(_Db(conn), _settings(llm_api_key="", llm_model=""), "user-1")
     assert seen["cap"] == 0
     assert seen["allow"] is False
     assert result["source"] == "policy"

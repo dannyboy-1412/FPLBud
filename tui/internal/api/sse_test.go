@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"errors"
 	"io"
 	"os"
@@ -64,21 +65,52 @@ func TestOversizedLine(t *testing.T) {
 	}
 }
 
+func TestQueuedTranscriptDecodesThePlace(t *testing.T) {
+	events, err := ReadAll(bytes.NewReader(readSample(t, "queued.sse")), MaxLine)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var state chat.Turn
+	var labels []string
+	for _, raw := range events {
+		ev, err := protocol.Decode(raw.Name, raw.Data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		state = chat.Apply(state, ev)
+		if raw.Name == "status" {
+			labels = append(labels, state.QueueLabel())
+		}
+	}
+	want := "Chat is busy. You're 3rd in line.|Chat is busy. You're 3rd in line.|Chat is busy. You're next.|"
+	if got := strings.Join(labels, "|"); got != want {
+		t.Fatal(got)
+	}
+	if !state.Done || !strings.Contains(state.Text(), "Haaland") {
+		t.Fatalf("%#v", state)
+	}
+}
+
 func readGolden(t *testing.T) []byte {
+	t.Helper()
+	return readSample(t, "deadline.sse")
+}
+
+func readSample(t *testing.T, name string) []byte {
 	t.Helper()
 	dir, err := os.Getwd()
 	if err != nil {
 		t.Fatal(err)
 	}
 	for {
-		candidate := filepath.Join(dir, "contracts", "chat", "sse", "deadline.sse")
+		candidate := filepath.Join(dir, "contracts", "chat", "sse", name)
 		raw, err := os.ReadFile(candidate)
 		if err == nil {
 			return raw
 		}
 		parent := filepath.Dir(dir)
 		if parent == dir {
-			t.Fatal("contracts/chat/sse/deadline.sse not found")
+			t.Fatal("contracts/chat/sse/" + name + " not found")
 		}
 		dir = parent
 	}

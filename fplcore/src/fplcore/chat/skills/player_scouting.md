@@ -16,15 +16,16 @@ Weigh the evidence in this order. The first two decide most cases.
 4. Trend. Recent xGI per 90 against his season rate tells you whether form is real.
 5. Price and ownership. Value per £m, and whether he is a template pick or a differential.
 6. History against an opponent is a small sample. Mention it, never let it decide.
+A projection is not on this list. It can support a verdict and never makes one.
 Then compare him with one or two alternatives at a similar price. "Good player" is not a verdict;
 "better than the alternatives over the horizon" is.
 
 ## Tools
 Call these in one round where possible:
+- scout_targets(position, max_price_m) for the alternatives, with comparable evidence.
 - analyse_player(player_id) for season, recent matches, fixtures, peers and earlier seasons.
 - analyse_matchup(team, opponent) for his next fixture when it matters.
-- Alternatives: rank_players(stat, position, max_price_m, last_n_gws) or search_players(query,
-  horizon, sort), then compare_players(player_ids, horizon) for the best two or three.
+- rank_players(stat, position, max_price_m, last_n_gws) when one stat is the question.
 - get_head_to_head(opponent, player_id) only when the opponent is the question.
 - Injury doubts or a new role: search_news.
 

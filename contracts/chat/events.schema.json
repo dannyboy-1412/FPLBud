@@ -45,12 +45,25 @@
       "properties": {
         "phase": {
           "enum": [
+            "queued",
             "thinking",
             "tool",
             "checking"
           ],
           "title": "Phase",
           "type": "string"
+        },
+        "position": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Position"
         }
       },
       "required": [

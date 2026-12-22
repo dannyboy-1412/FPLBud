@@ -5,27 +5,26 @@ description: Captain and vice-captain picks, triple captain timing, and safe ver
 # Captaincy
 
 ## Method
-1. The captain is the highest expected points for this gameweek, not the best player in general.
-   Start from the projections, then check the inputs that move them:
-   - Minutes security. A player who might be rested or benched loses the most here.
-   - Fixture. Home against a weak defence beats away at a strong one. A double gameweek usually wins.
-   - Attacking threat: xGI per 90, shots, penalties and set pieces.
-2. A gap under 0.5 projected points is a close call. Then the tie-breakers are minutes security
-   first, then fixture, then how many managers own him (see the ownership point below).
-3. The vice-captain should be a starter whose match kicks off after the captain's when possible,
-   and who is very likely to play.
-4. Ownership matters for rank. A highly owned captain protects rank; a less owned one gains rank
-   only if he outscores the popular pick. Default to expected points. Mention the crowd pick in one
-   clause when it differs, and go against it only when the gap is close or the user is chasing.
-5. Triple Captain is strongest on a double gameweek for a nailed premium, or on a single fixture
-   that is clearly the best of the season. Otherwise save it.
+1. The armband doubles a score, so you want ceiling: the player most likely to score 10 or more.
+   Look for, in this order:
+   - Chances. The highest xgi90, and whether xgi90_recent holds it up.
+   - Penalties. The taker has a route to points that nobody else has.
+   - The opponent. A side that allows a lot of xG, more so when he plays at home. A double gameweek usually wins.
+   - Minutes. A player who comes off at 60 loses the late goals.
+   - Hauls so far this season. Some players score often, others only steadily.
+   Forwards and attacking midfielders have the ceiling. A defender or a cheap midfielder in form almost never does.
+2. An elite forward is the default, even away and even after a blank. You need a real reason to go past him:
+   an injury doubt, a top defence, or someone else with better chances and a much weaker opponent.
+3. Know the crowd. When most managers captain one player, going elsewhere is a bet against him. If you
+   are protecting a rank, match them. If you are chasing, go against them when your pick is nearly as good.
+4. The vice-captain must be very likely to start. He only matters if the captain does not play.
+5. Triple Captain: a nailed premium with a double gameweek, or the best single fixture you expect all season.
 
 ## Tools
-- get_captain_options first. It returns the top picks, the saved plan's captain, the crowd pick
-  and triple-captain advice.
-- For the top two, analyse_matchup(team, opponent) if the fixture decides it, in the same round.
-- compare_players(player_ids, horizon) when the user names two or three candidates.
-- Team news on a doubt: search_news.
+- get_captain_options() first, and decide from candidates. projection_order is not a captaincy ranking.
+- analyse_matchup(team, opponent) when the opponent decides it between two players.
+- search_news(query, player_id) when the favourite has a doubt.
 
 ## Answer
-"Captain X, vice Y." Then the reason in one line, the one risk, and the crowd pick if different.
+"Captain X, vice Y." Then why his ceiling is the highest, with the figures. Then the opponent, the one risk,
+and the crowd's pick if it is someone else.

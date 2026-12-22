@@ -114,3 +114,26 @@ def test_daily_limit_follows_the_plan() -> None:
         conn.execute("set role authenticated")
         assert conn.execute("select count(*) as n from paid_accounts").fetchone()["n"] == 0
         conn.rollback()
+
+
+def test_a_failed_signing_key_fetch_is_tried_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    from api import auth
+
+    calls: list[str] = []
+
+    def get(url: str, **_kwargs: Any) -> Any:
+        calls.append(url)
+        if len(calls) == 1:
+            raise OSError("down")
+        return SimpleNamespace(raise_for_status=lambda: None)
+
+    now = [1000.0]
+    monkeypatch.setattr(auth, "_jwks_client", None)
+    monkeypatch.setattr(auth, "_jwks_retry_at", 0.0)
+    monkeypatch.setattr(auth.httpx, "get", get)
+    monkeypatch.setattr(auth, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    settings = _settings()
+    assert auth._jwks(settings) is None
+    assert auth._jwks(settings) is None and len(calls) == 1
+    now[0] += auth.JWKS_RETRY_SECONDS + 1
+    assert auth._jwks(settings) is not None

@@ -5,21 +5,24 @@ description: Rate my team, squad problems, structure, bench order and the weakes
 # Squad review
 
 ## Method
-Check in this order and report only what matters:
-1. Availability. Any starter injured, suspended or flagged. These are the first fixes.
-2. Weakest starters by projection over the next few gameweeks, and the best affordable fix for each.
-3. Fixture exposure: blank and double gameweeks ahead, and clubs with a hard run.
-4. Structure: money tied up in the bench, three from one club blocking a move, and a bench that
-   cannot cover an injury.
-5. Lineup: whether the best eleven and bench order are set.
-Finish with the one change that would help most, and whether it needs a hit or can wait.
+Judge the team as a whole before you judge players.
+1. Availability. Any starter injured, suspended, flagged or losing his place. These come first.
+2. Where the points come from. Name the two or three players carrying the team and whether their chances
+   support it. Name anyone living on finishing well above xG.
+3. Weak links in the eleven, for a footballing reason: minutes, chances, a poor defence behind him, or a hard run.
+   A low projection alone is not a weakness.
+   Check each against the bench: starting a better bench player costs nothing. Compare the two goalkeepers.
+4. Structure. Money on the bench, too many from one club when its fixtures turn, a missing premium captain,
+   and enough playing bench cover for a busy period.
+5. The next four gameweeks. When do the fixtures turn, and which players are you carrying into it?
+6. Against the field. Which popular players in form are missing, and is that on purpose?
+Finish with the one change that would help most, and what can wait.
 
 ## Tools
-- review_my_squad for the score, flags, exposure and the two weakest starters with replacements.
-- get_best_lineup for the eleven and bench order.
-- find_replacements(out_player_id, horizon) for a named weak spot.
-- get_insights(view) with view availability for this squad's flags.
+- scout_my_squad() for the evidence on all 15.
+- review_my_squad() for the squad score, blank and double exposure and template threats.
+- scout_targets(position, max_price_m) for the one fix you recommend.
 
 ## Answer
-Lead with the overall read in one sentence and the top fix. Then up to four bullets: problems in
-order of cost. Do not list every player.
+The overall read in one sentence and the first fix. Then strengths, problems in order of cost, and what can
+wait. Do not list every player.

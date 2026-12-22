@@ -1,7 +1,9 @@
 package ui
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -9,6 +11,7 @@ import (
 
 	"github.com/dannyboy-1412/FPLBud/tui/internal/api"
 	"github.com/dannyboy-1412/FPLBud/tui/internal/config"
+	"github.com/dannyboy-1412/FPLBud/tui/internal/protocol"
 )
 
 func visibleWidth(line string) int {
@@ -110,5 +113,64 @@ func TestServerTextCannotMoveTheCursor(t *testing.T) {
 	}
 	if !strings.Contains(got, "hello") {
 		t.Fatal(got)
+	}
+}
+
+func askingModel() model {
+	m := menuModel(true)
+	m.streaming = true
+	m.lastSent = "Who should I captain?"
+	m.messages = []message{{kind: kindUser, text: m.lastSent}, {kind: kindAssistant, pending: true}}
+	return m
+}
+
+func TestQueuedQuestionShowsItsPlace(t *testing.T) {
+	m := askingModel()
+	place := 3
+	m, _ = m.gotStream(api.StreamMsg{Event: protocol.Status{Phase: "queued", Position: &place}})
+	if got := m.render(); !strings.Contains(got, "Chat is busy. You're 3rd in line.") || strings.Contains(got, "Thinking") {
+		t.Fatal(got)
+	}
+	m, _ = m.gotStream(api.StreamMsg{Event: protocol.Status{Phase: "thinking"}})
+	if got := m.render(); strings.Contains(got, "in line") || !strings.Contains(got, "Thinking") {
+		t.Fatal(got)
+	}
+}
+
+func TestExpiredWaitPutsTheQuestionBack(t *testing.T) {
+	m := askingModel()
+	m, _ = m.gotStream(api.StreamMsg{Event: protocol.ErrorEvent{Code: "BUSY", Message: "Chat is still busy.", Retryable: true}})
+	m, _ = m.gotStream(api.StreamMsg{Event: protocol.Done{Status: "error"}})
+	m, _ = m.gotStream(api.StreamMsg{Done: true})
+	if m.streaming || m.input.Value() != "Who should I captain?" || !strings.Contains(m.render(), "Chat is still busy.") {
+		t.Fatal(m.render())
+	}
+}
+
+func TestRefusedQuestionShowsTheReasonAndComesBack(t *testing.T) {
+	m := askingModel()
+	before, left := 9, 4
+	m.usage = &api.Usage{TurnsLeft: &before}
+	m, _ = m.failSend(streamFailed{id: "thread", err: &api.Error{
+		Status: 409, Code: "USER_BUSY", Message: "Another chat is still answering.", TurnsLeft: &left,
+	}})
+	if m.input.Value() != "Who should I captain?" || len(m.messages) != 0 || *m.usage.TurnsLeft != 4 {
+		t.Fatalf("%q %d %d", m.input.Value(), len(m.messages), *m.usage.TurnsLeft)
+	}
+	if !strings.Contains(m.render(), "Another chat is still answering.") {
+		t.Fatal(m.render())
+	}
+	m, _ = m.send("Again")
+	if m.notice != "" {
+		t.Fatal(m.notice)
+	}
+	m.stopStream(false)
+}
+
+func TestStoppedSendDoesNotDisturbTheNextOne(t *testing.T) {
+	m := askingModel()
+	next, _ := m.failSend(streamFailed{err: fmt.Errorf("post: %w", context.Canceled)})
+	if !next.streaming || next.notice != "" || len(next.messages) != 2 {
+		t.Fatalf("%#v", next.messages)
 	}
 }

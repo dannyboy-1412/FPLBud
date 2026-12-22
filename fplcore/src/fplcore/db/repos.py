@@ -552,6 +552,8 @@ def save_snapshot(conn: Connection, snapshot: TeamSnapshot, user_id: UUID | None
           entry_id, event, season_id, picks, bank, team_value, free_transfers, selling_prices,
           chips_available, chips_used, active_chip, flags, overrides, created_by, content_hash
         ) values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+        -- Two saves at once can both miss the row above. An update, because only that returns it.
+        on conflict (entry_id, created_by, content_hash) do update set content_hash = excluded.content_hash
         returning *
         """,
         [

@@ -2,13 +2,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 from typing import Any
 
 from psycopg import Connection
 from psycopg.types.json import Json
 
 from fplcore.agent.chips import advise_chips
-from fplcore.agent.queue import finish_run, update_progress
+from fplcore.agent.queue import RunTakenOver, finish_run, update_progress
 from fplcore.db.stats_repo import next_gw_id
 from fplcore.explain.factory import get_explainer
 from fplcore.explain.llm import LLMExplainer
@@ -17,6 +18,8 @@ from fplcore.optimise import PlayerOpt, SolvedPlan, optimise_horizon, roll_headl
 from fplcore.projections import project_players, to_squad_options
 from fplcore.settings import Settings, get_settings
 from fplcore.team_import import apply_overrides, snapshot_from_row
+
+log = logging.getLogger(__name__)
 
 
 def _plan_hash(plan: dict[str, Any]) -> str:
@@ -159,7 +162,8 @@ async def run_claimed(
     cfg = settings or get_settings()
     run_id = int(run["id"])
     try:
-        update_progress(conn, run_id, stage="context", progress=5)
+        update_progress(conn, run, stage="context", progress=5)
+        conn.commit()
         snapshot_row = conn.execute(
             "select * from team_snapshots where id = %s", [run["snapshot_id"]]
         ).fetchone()
@@ -198,7 +202,7 @@ async def run_claimed(
         if not players_h5:
             raise RuntimeError("metrics not ready")
         for stage, horizon, progress in stages:
-            update_progress(conn, run_id, stage=stage, progress=progress)
+            update_progress(conn, run, stage=stage, progress=progress)
             conn.commit()
             solved = optimise_horizon(
                 players_h5,
@@ -207,7 +211,8 @@ async def run_claimed(
                 horizon=horizon,
                 unlimited_transfers=unlimited,
             )
-            update_progress(conn, run_id, stage="chips", progress=progress + 5)
+            update_progress(conn, run, stage="chips", progress=progress + 5)
+            conn.commit()
             chips = advise_chips(
                 snapshot=snapshot,
                 best=solved["best"],
@@ -226,12 +231,16 @@ async def run_claimed(
                 chip_tips=chips,
             )
 
-        update_progress(conn, run_id, stage="explain", progress=90)
+        update_progress(conn, run, stage="explain", progress=90)
         conn.commit()
         allow_llm = bool(cfg.llm_api_key and cfg.llm_model) and run.get("trigger") in {"import", "user_rerun"}
         if allow_llm and not try_llm_cap(conn, cfg.llm_daily_call_cap):
             allow_llm = False
+        # The counter is one row shared by everyone. Held over the model call, it blocks all of them.
+        conn.commit()
         texts, source = await _explanations(results, cfg, allow_llm=allow_llm)
+        # First, because it locks the row: nobody can take the run over while its results are written.
+        finish_run(conn, run, ok=True)
         conn.execute("delete from agent_suggestions where run_id = %s", [run_id])
         for horizon, result in results.items():
             result["explanation"] = texts.get(str(horizon), "")
@@ -261,10 +270,15 @@ async def run_claimed(
                     source,
                 ],
             )
-        finish_run(conn, run_id, ok=True)
         conn.commit()
+    except RunTakenOver:
+        conn.rollback()
+        log.warning("agent run %s was taken over by another worker", run_id)
     except Exception as exc:
         conn.rollback()
-        finish_run(conn, run_id, ok=False, error=str(exc))
+        try:
+            finish_run(conn, run, ok=False, error=str(exc))
+        except RunTakenOver:
+            log.warning("agent run %s was taken over by another worker", run_id)
         conn.commit()
         raise

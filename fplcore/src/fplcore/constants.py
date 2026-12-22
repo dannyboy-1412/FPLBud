@@ -19,6 +19,8 @@ POSITION_IDS = {"GKP": 1, "DEF": 2, "MID": 3, "FWD": 4}
 # FPL caps saved free transfers at 5. A week that starts on 5 and rolls gains nothing:
 # next week is still 5, so the unused transfer is simply lost.
 MAX_FREE_TRANSFERS = 5
+# Each half of the season has its own set of chips. This is the first gameweek of the second half.
+SECOND_HALF_START = 20
 POSITION_SHORT = {1: "GKP", 2: "DEF", 3: "MID", 4: "FWD"}
 
 SQUAD_SELECT = {1: 2, 2: 5, 3: 5, 4: 3}

@@ -1,13 +1,15 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from time import monotonic
 from typing import Any, Protocol
 
 from fplcore.chat.events import ChatEvent, MessageDelta, StatusEvent, ToolEnd, ToolStart
+from fplcore.chat.evidence import REVIEW_MARK, decision_kind, missing_lenses, review_message
 from fplcore.chat.guard import (
     Finalised,
     IdentityFinaliser,
@@ -36,6 +38,8 @@ from fplcore.chat.types import (
 logger = logging.getLogger("fplbud.chat")
 
 INVALID_CODES = {"INVALID_ARGUMENT", "UNKNOWN_TOOL"}
+# Kept back from the hard stop so the grounding check still runs after the model or a tool is cut.
+CHECK_RESERVE_S = 15.0
 
 
 class AnswerFinaliser(Protocol):
@@ -114,6 +118,8 @@ def tool_label(name: str, arguments: dict[str, Any] | None) -> str:
         "load_skill": "Reading the playbook",
         "calculate": "Running the numbers",
         "search_news": "Searching the latest news",
+        "scout_my_squad": "Scouting your squad",
+        "scout_targets": "Scouting targets",
     }
     label = labels.get(name, "Looking that up")
     if name == "get_player" and arguments:
@@ -151,8 +157,50 @@ def _as_of(results: list[ToolResult], context: ContextView) -> str | None:
     return context.data_as_of
 
 
+class _HardStop:
+    """When each part of the turn is cut, counted from the moment the turn starts."""
+
+    def __init__(self, hard_stop_s: float) -> None:
+        self.started = monotonic()
+        end = self.started + hard_stop_s
+        reserve = min(CHECK_RESERVE_S, hard_stop_s / 4)
+        # How long cut work gets to clean up. After that it is left behind rather than waited for.
+        self.grace = reserve / 10
+        self.answer_by = end - reserve
+        self.check_by = end - self.grace
+
+
+async def _stop(tasks: Sequence[asyncio.Future[Any]], grace: float) -> None:
+    """Cancel what is still running. asyncio.wait never swallows a cancel aimed at the turn itself."""
+    running = [task for task in tasks if not task.done()]
+    if not running:
+        return
+    for task in running:
+        task.cancel()
+    done, _ = await asyncio.wait(running, timeout=grace)
+    for task in done:
+        if not task.cancelled():
+            task.exception()  # Read it, or asyncio logs it as never retrieved.
+
+
+async def _finish_by[T](works: Sequence[Awaitable[T]], by: float, grace: float) -> list[asyncio.Future[T] | None]:
+    """Run works together until the deadline. Each comes back finished, or as None if it was cut.
+
+    Work that needs no waiting finishes even when the deadline has already passed.
+    """
+    tasks = [asyncio.ensure_future(work) for work in works]
+    try:
+        await asyncio.wait(tasks, timeout=max(by - monotonic(), 0))
+        return [task if task.done() else None for task in tasks]
+    finally:
+        await _stop(tasks, grace)
+
+
 class _Round:
-    """Yields text deltas as they arrive, then exposes the finished ModelTurn."""
+    """Yields text deltas as they arrive, then exposes the finished ModelTurn.
+
+    `cut` is set instead when the hard stop arrives before the model has finished.
+    """
 
     def __init__(
         self,
@@ -163,6 +211,7 @@ class _Round:
         cfg: ChatCfg,
         round_no: int,
         attempt: int,
+        stop: _HardStop,
     ) -> None:
         self.llm = llm
         self.messages = messages
@@ -172,8 +221,13 @@ class _Round:
         self.attempt = attempt
         self.turn: ModelTurn | None = None
         self.error: BaseException | None = None
+        self.stop = stop
+        self.cut = False
 
     async def __aiter__(self) -> AsyncIterator[MessageDelta]:
+        if monotonic() >= self.stop.answer_by:
+            self.cut = True
+            return
         queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
 
         async def drive() -> None:
@@ -192,7 +246,15 @@ class _Round:
         task = asyncio.create_task(drive())
         try:
             while True:
-                kind, payload = await queue.get()
+                # A reply that finished while the reader was slow still counts, however late it is read.
+                left = None if task.done() else self.stop.answer_by - monotonic()
+                if left is not None and left <= 0:
+                    self.cut = True
+                    return
+                try:
+                    kind, payload = await asyncio.wait_for(queue.get(), timeout=left)
+                except TimeoutError:
+                    continue
                 if kind == "text":
                     yield MessageDelta(text=str(payload), round=self.round_no, attempt=self.attempt)
                 elif kind == "done":
@@ -202,12 +264,7 @@ class _Round:
                     self.error = payload
                     return
         finally:
-            if not task.done():
-                task.cancel()
-            try:
-                await task
-            except asyncio.CancelledError:
-                pass
+            await _stop([task], self.stop.grace)
 
 
 async def run_turn(
@@ -230,7 +287,15 @@ async def run_turn(
     The loop ends when the model answers without calling a tool. Budgets only exist to stop a
     runaway turn: when one is hit the tools are taken away and the model answers with what it has.
     Reasoning blocks ride along on each assistant message so the model's plan survives tool rounds.
+
+    Advice gets one review. The first draft is held back, the model is told which evidence it skipped
+    and which questions the draft must survive, and it answers again with the tools still available.
+    If anything goes wrong after that, the held draft is sent.
+
+    turn_timeout_s is the soft limit: no more tools. hard_stop_s is the real end. Whatever is still
+    running then is cut, and the held draft, or else the lookups that finished, make the answer.
     """
+    stop = _HardStop(cfg.hard_stop_s)
     checker = finaliser or IdentityFinaliser()
     counters = TurnCounters()
     seen: dict[str, ToolResult] = {}
@@ -238,11 +303,17 @@ async def run_turn(
     deadline = monotonic() + cfg.turn_timeout_s
     ctx.figures.clear()
     ctx.figures.update(figures_in_text(context_text(context)))
+    # Read before this turn adds anything, so an unchecked draft never counts as a source.
+    earlier = earlier_evidence(messages)
+    for past in earlier:
+        ctx.figures.update(collect_numbers(past.data)[2])
     yield StatusEvent(phase="thinking")
     draft = ""
     failed: LoopFailed | None = None
     finish_reason: str | None = None
     answered = False
+    held: str | None = None
+    cut: str | None = None
     while counters.rounds < cfg.max_rounds:
         force = (
             counters.tool_calls >= cfg.max_tool_calls
@@ -261,9 +332,27 @@ async def run_turn(
             cfg=cfg,
             round_no=round_no,
             attempt=1,
+            stop=stop,
+        )
+        kind = decision_kind(ran) if cfg.review_advice and held is None else None
+        reviewable = (
+            kind is not None
+            and not force
+            and counters.rounds + 2 <= cfg.max_rounds
+            and monotonic() < deadline - cfg.review_min_seconds
         )
         async for delta in streamed:
-            yield delta
+            # A draft that is about to be reviewed may change, so it is not shown.
+            if not reviewable:
+                yield delta
+        if streamed.cut:
+            cut = "model call"
+            break
+        if streamed.error is not None and held is not None:
+            logger.warning("chat review failed, sending the draft: %s", streamed.error)
+            draft = held
+            answered = True
+            break
         if streamed.error is not None:
             from fplcore.chat.model import LlmError
 
@@ -297,8 +386,15 @@ async def run_turn(
             break
         counters.rounds += 1
         counters.usage.add(turn.usage)
+        if reviewable and kind is not None and not turn.tool_calls and turn.text.strip():
+            held = turn.text
+            missing = missing_lenses(kind, ran, news_available=tools.has("search_news"))
+            messages.append(turn.as_assistant_message(turn_index=None))
+            messages.append(Message(role="user", content=review_message(kind, missing, free_transfers=context.free_transfers)))
+            yield StatusEvent(phase="checking")
+            continue
         if force or not turn.tool_calls:
-            draft = turn.text
+            draft = turn.text if turn.text.strip() else held or turn.text
             finish_reason = turn.finish_reason
             if turn.finish_reason == "length":
                 draft = _shorten(draft)
@@ -309,8 +405,9 @@ async def run_turn(
         yield StatusEvent(phase="tool")
         for call in turn.tool_calls:
             yield ToolStart(call_id=call.id, name=call.name, label=tool_label(call.name, call.arguments))
-        results = await asyncio.gather(
-            *[
+        tools_started = monotonic()
+        ended = await _finish_by(
+            [
                 tools.execute(
                     call,
                     ctx,
@@ -321,11 +418,19 @@ async def run_turn(
                     model=turn.model or cfg.model or None,
                 )
                 for call in turn.tool_calls
-            ]
+            ],
+            stop.answer_by,
+            stop.grace,
         )
         tool_messages: list[Message] = []
         invalid = True
-        for call, result in zip(turn.tool_calls, results, strict=True):
+        unfinished: list[str] = []
+        for call, task in zip(turn.tool_calls, ended, strict=True):
+            if task is None:
+                unfinished.append(call.name)
+                yield ToolEnd(call_id=call.id, ok=False, ms=int((monotonic() - tools_started) * 1000))
+                continue
+            result = task.result()
             ran.append((call, result))
             if result.ok:
                 ctx.figures.update(collect_numbers(result.data)[2])
@@ -340,14 +445,24 @@ async def run_turn(
             tool_messages.append(message)
             if result.ok or (result.error and result.error.code not in INVALID_CODES):
                 invalid = False
+        if unfinished:
+            # Not saved: a stored round needs a result for every call, and these never came.
+            cut = "tools " + ", ".join(unfinished)
+            break
         if invalid:
             counters.invalid_streak += 1
         else:
             counters.invalid_streak = 0
         if on_round is not None:
-            await on_round(turn.as_assistant_message(), tool_messages)
+            [saved] = await _finish_by(
+                [on_round(turn.as_assistant_message(), tool_messages)], stop.answer_by, stop.grace
+            )
+            if saved is None:
+                cut = "saving the round"
+                break
+            saved.result()
         yield StatusEvent(phase="thinking")
-    if failed is None and not answered:
+    if failed is None and not answered and cut is None:
         # The round budget ran out, or the model returned no visible text. One last pass with the
         # tools taken away turns what was gathered into an answer.
         async for event in _forced_answer(
@@ -356,33 +471,53 @@ async def run_turn(
             cfg=cfg,
             counters=counters,
             round_no=counters.rounds + 1,
+            stop=stop,
         ):
             if isinstance(event, _Forced):
-                draft = event.text
+                cut = "final model call" if event.cut else None
+                draft = event.text if event.text.strip() else held or event.text
                 finish_reason = event.finish_reason or finish_reason
             else:
                 yield event
+    if cut is not None:
+        logger.warning("chat hard stop at %.1fs, cut: %s", monotonic() - stop.started, cut)
+        # Half an answer is never sent. The held draft is whole, and is still checked below.
+        draft = held or ""
+        if not draft and not any(result.ok for _, result in ran):
+            failed = LoopFailed(
+                code="TIMEOUT",
+                message="That took too long. Try again, or ask a narrower question.",
+                retryable=True,
+                usage=counters.usage,
+                rounds=counters.rounds,
+                tool_call_count=counters.tool_calls,
+            )
     if failed is not None:
         yield failed
         return
     corpus = _corpus(
         context,
         ran,
+        earlier=earlier,
         canary=canary,
         prompt_text=prompt_text,
         user_text=_question_text(messages),
     )
     yield StatusEvent(phase="checking")
-    try:
-        final = await checker.finalise(draft, llm=llm, cfg=cfg, corpus=corpus)
-    except Exception:
-        final = Finalised(
-            text=corpus.fallback_text,
-            grounding="fallback",
-            citations=[],
-            flags=[{"check": "finaliser", "detail": "failed"}],
-            repaired=True,
+    if cut is not None and not draft:
+        final = _unchecked(corpus, "hard_stop", cut)
+    else:
+        [checked] = await _finish_by(
+            [checker.finalise(draft, llm=llm, cfg=cfg, corpus=corpus)], stop.check_by, stop.grace
         )
+        if checked is None:
+            logger.warning("chat hard stop at %.1fs, cut: grounding check", monotonic() - stop.started)
+            final = _unchecked(corpus, "finaliser", "timed out")
+        else:
+            try:
+                final = checked.result()
+            except Exception:
+                final = _unchecked(corpus, "finaliser", "failed")
     counters.usage.input_tokens += final.extra_input_tokens
     counters.usage.output_tokens += final.extra_output_tokens
     text = speak_as_advice(drop_data_stamp(final.text)) or final.text
@@ -402,10 +537,22 @@ async def run_turn(
     )
 
 
+def _unchecked(corpus: Corpus, check: str, detail: str) -> Finalised:
+    """No draft could be checked, so the answer is built from the lookups alone."""
+    return Finalised(
+        text=corpus.fallback_text,
+        grounding="fallback",
+        citations=[],
+        flags=[{"check": check, "detail": detail}],
+        repaired=True,
+    )
+
+
 @dataclass
 class _Forced:
     text: str
     finish_reason: str | None
+    cut: bool = False
 
 
 async def _forced_answer(
@@ -415,6 +562,7 @@ async def _forced_answer(
     cfg: ChatCfg,
     counters: TurnCounters,
     round_no: int,
+    stop: _HardStop,
 ) -> AsyncIterator[ChatEvent | _Forced]:
     """One answer pass with the tools taken away."""
     streamed = _Round(
@@ -424,12 +572,13 @@ async def _forced_answer(
         cfg=cfg,
         round_no=round_no,
         attempt=1,
+        stop=stop,
     )
     async for delta in streamed:
         yield delta
     turn = streamed.turn
     if streamed.error is not None or turn is None:
-        yield _Forced(text="", finish_reason=None)
+        yield _Forced(text="", finish_reason=None, cut=streamed.cut)
         return
     counters.rounds += 1
     counters.usage.add(turn.usage)
@@ -449,16 +598,36 @@ def _question_text(messages: list[Message]) -> str:
     for message in reversed(messages):
         if message.role != "user" or message.content == FORCE_FINAL_INSTRUCTION:
             continue
-        if message.content.startswith("<context"):
+        if message.content.startswith(("<context", REVIEW_MARK)):
             continue
         return message.content
     return ""
+
+
+def earlier_evidence(messages: list[Message]) -> list[ToolResult]:
+    """Lookups from earlier questions that are still in the conversation, newest first.
+
+    "Why did you pick him?" is answered from what was read last time, so those figures and players
+    are as good a source as a fresh lookup. Results cleared to save space are no longer JSON and drop out.
+    """
+    found: list[ToolResult] = []
+    for message in reversed(messages):
+        if message.role != "tool":
+            continue
+        try:
+            body = json.loads(message.content)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(body, dict) and body.get("ok") and isinstance(body.get("data"), dict):
+            found.append(ToolResult(ok=True, data=body["data"], notes=list(body.get("notes") or [])))
+    return found
 
 
 def _corpus(
     context: ContextView,
     ran: list[tuple[ToolCall, ToolResult]],
     *,
+    earlier: list[ToolResult],
     canary: str,
     prompt_text: str,
     user_text: str,
@@ -474,7 +643,7 @@ def _corpus(
         context_ids=context.player_ids,
         names=dict(context.names),
         gws=gws,
-        results=results,
+        results=[*results, *earlier],
         canary=canary,
         prompt_text=prompt_text,
         fallback_text=fallback_from_results(results, headline=context.plan_headline),

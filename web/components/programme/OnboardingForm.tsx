@@ -13,7 +13,7 @@ function SaveButton() {
   const { pending } = useFormStatus();
   return (
     <button type="submit" className="btn btn-primary mt-4" disabled={pending}>
-      {pending ? "Filing your team..." : "This is my team"}
+      {pending ? "Saving your team..." : "This is my team"}
     </button>
   );
 }
@@ -34,15 +34,15 @@ export function OnboardingForm() {
         <TeamIdInput action={lookupAction} error={error} />
       </div>
       {preview ? (
-        <div className="mt-8 border border-ink p-6 max-w-xl">
-          <p className="kicker">Confirmation slip</p>
+        <div className="panel mt-8 max-w-xl">
+          <p className="kicker">Is this your team?</p>
           <h2 className="mt-2">{preview.name}</h2>
           <p className="caption">{preview.manager}</p>
-          {preview.overall_rank ? <p className="stat mt-2">{preview.overall_rank.toLocaleString()}</p> : null}
+          {preview.overall_rank ? <p className="caption">Overall rank {preview.overall_rank.toLocaleString("en-GB")}</p> : null}
           <form action={saveAction}>
             <input type="hidden" name="entryId" value={preview.entry_id} />
             <SaveButton />
-            <button type="button" className="btn btn-text ml-4" onClick={() => setDismissed(true)}>
+            <button type="button" className="btn-text ml-3" onClick={() => setDismissed(true)}>
               Not you? Try again
             </button>
           </form>

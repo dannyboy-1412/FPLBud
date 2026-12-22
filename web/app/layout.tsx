@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { Fraunces, Instrument_Sans, Newsreader } from "next/font/google";
+import { Fraunces, Instrument_Sans } from "next/font/google";
 import { EditionPreference } from "@/components/EditionPreference";
 import { EDITION_BOOT_SCRIPT } from "@/lib/edition";
 import "./globals.css";
@@ -8,13 +8,6 @@ const fraunces = Fraunces({
   variable: "--font-fraunces",
   subsets: ["latin"],
   axes: ["opsz", "SOFT"],
-});
-
-const newsreader = Newsreader({
-  variable: "--font-newsreader",
-  subsets: ["latin"],
-  axes: ["opsz"],
-  style: ["normal", "italic"],
 });
 
 const instrument = Instrument_Sans({
@@ -33,7 +26,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
     <html
       lang="en"
       suppressHydrationWarning
-      className={`${fraunces.variable} ${newsreader.variable} ${instrument.variable} h-full`}
+      className={`${fraunces.variable} ${instrument.variable} h-full`}
     >
       <head>
         <script dangerouslySetInnerHTML={{ __html: EDITION_BOOT_SCRIPT }} />

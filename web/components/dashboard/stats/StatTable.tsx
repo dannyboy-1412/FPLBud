@@ -13,10 +13,11 @@ export function PlayerCell({
   return (
     <>
       {player.web_name}
-      {owned ? <span className="caption ml-1">you own</span> : null}{" "}
+{" "}
       <span className="caption">
-        {player.team_short} · {POS[player.position_id]}
+        {player.team_short} {POS[player.position_id]}
       </span>
+      {owned ? <span className="badge is-owned ml-2">Owned</span> : null}
     </>
   );
 }
@@ -44,27 +45,29 @@ export function StatTable({
     return <p className="caption">Nothing to show yet.</p>;
   }
   return (
-    <table className="w-full text-sm nums">
-      <thead>
-        <tr className="kicker border-b border-ink text-left">
-          {headers.map((header) => (
-            <th key={header} className="py-2 pr-3 font-semibold">
-              {header}
-            </th>
-          ))}
-        </tr>
-      </thead>
-      <tbody>
-        {rows.map((row, i) => (
-          <tr key={row.id} className={`h-11 ${i % 2 ? "bg-paper-deep" : ""}`}>
-            {row.cells.map((cell, j) => (
-              <td key={j} className="pr-3">
-                {cell}
-              </td>
+    <div className="table-scroll">
+      <table className="insight-table w-full text-sm nums">
+        <thead>
+          <tr>
+            {headers.map((header, index) => (
+              <th key={header} className={index === 0 ? "text-left" : "text-right"}>
+                {header}
+              </th>
             ))}
           </tr>
-        ))}
-      </tbody>
-    </table>
+        </thead>
+        <tbody>
+          {rows.map((row) => (
+            <tr key={row.id}>
+              {row.cells.map((cell, index) => (
+                <td key={index} className={index === 0 ? "" : "text-right"}>
+                  {cell}
+                </td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
   );
 }

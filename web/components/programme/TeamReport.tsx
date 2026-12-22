@@ -22,7 +22,7 @@ export function ReportHeader({
     <>
       <p className="kicker">Team report</p>
       <h1 className="mt-1">{name}</h1>
-      <p className="caption">{manager}</p>
+      <p className="caption mt-2">{manager}</p>
       {overallRank ? <p className="caption">Overall rank {overallRank.toLocaleString("en-GB")}</p> : null}
     </>
   );
@@ -51,7 +51,7 @@ export function SquadScore({
   const explained = added.length > 0 || shortOfTen.length > 0;
   return (
     <div className="mt-8 pb-8 border-b border-rule">
-      <div className="flex flex-wrap gap-x-16 gap-y-6">
+      <div className="grid max-w-3xl gap-x-12 gap-y-6 sm:grid-cols-2">
         {projected != null ? (
           <section aria-label="Projected points">
             <p className="kicker">Projected points</p>
@@ -155,25 +155,25 @@ export function TeamView({
 function TeamStats({ team, leaders }: { team: PublicTeam; leaders?: Record<number, PlayerRow[]> }) {
   return (
     <>
-      <div className="grid md:grid-cols-2 gap-x-12 gap-y-10 mt-10">
-        <section>
-          <p className="kicker mb-3">Sort out</p>
+      <div className="grid md:grid-cols-2 gap-4 mt-10">
+        <section className="insight-card">
+          <h2 className="insight-title mb-2">Sort out</h2>
           <p className="caption mb-3">A flag, too few starts, or a hard next three.</p>
           <AttentionList players={team.sort_out} empty="Nobody in the squad needs a look this week." />
         </section>
-        <section>
-          <p className="kicker mb-3">Leave alone</p>
+        <section className="insight-card">
+          <h2 className="insight-title mb-2">Leave alone</h2>
           <p className="caption mb-3">No flag, starting most weeks, and an easy next three.</p>
           <AttentionList players={team.leave_alone} empty="Nobody in the squad is secure through an easy run." />
         </section>
       </div>
-      <div className="grid md:grid-cols-2 xl:grid-cols-4 gap-x-12 gap-y-10 mt-10">
+      <div className="grid md:grid-cols-2 xl:grid-cols-4 gap-4 mt-4">
         {POSITIONS.map((position) => (
-          <section key={position.id}>
-            <p className="kicker mb-3">{position.label}</p>
+          <section key={position.id} className="insight-card">
+            <h2 className="insight-title mb-2">{position.label}</h2>
             <p className="caption mb-3">Top five by expected points.</p>
             <StatTable
-              headers={["Player", "Proj"]}
+              headers={["Player", "Projected"]}
               rows={(leaders?.[position.id] ?? []).map((player) => ({
                 id: player.id,
                 cells: [

@@ -24,12 +24,12 @@ export async function GameweekLine() {
   if (!event) return <span className="kicker">The FPL tactics column</span>;
   const labels = deadlineLabels(event.deadline_time);
   return (
-    <div className="edition kicker masthead-deadline">
+    <div className="masthead-deadline">
       <span className="masthead-deadline-long">
-        Gameweek {event.id} · <time dateTime={event.deadline_time}>{labels.long}</time>
+        Gameweek {event.id} deadline, <time dateTime={event.deadline_time}>{labels.long}</time>
       </span>
       <span className="masthead-deadline-short">
-        GW{event.id} · <time dateTime={event.deadline_time}>{labels.short}</time>
+        GW{event.id} deadline, <time dateTime={event.deadline_time}>{labels.short}</time>
       </span>
       <DeadlineClock iso={event.deadline_time} />
     </div>

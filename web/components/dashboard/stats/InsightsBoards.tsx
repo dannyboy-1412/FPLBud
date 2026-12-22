@@ -55,7 +55,7 @@ function TakerList({ takers, ownedIds }: { takers: SetPiecePlayer[]; ownedIds: n
         <span key={taker.id}>
           {index > 0 ? ", " : null}
           {taker.web_name}
-          {ownedIds.includes(taker.id) ? <span className="caption ml-1">you own</span> : null}
+          {ownedIds.includes(taker.id) ? <span className="badge is-owned ml-1">Owned</span> : null}
         </span>
       ))}
     </>

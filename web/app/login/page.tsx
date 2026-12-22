@@ -4,12 +4,12 @@ import Link from "next/link";
 export default function LoginPage() {
   return (
     <div className="page">
-      <div className="max-w-[420px] mx-auto mt-16 text-center">
+      <div className="panel max-w-[420px] mx-auto mt-[18vh] text-center">
         <Link href="/" className="wordmark">
           FPL<em>Bud</em>
           <span className="dot">.</span>
         </Link>
-        <h2 className="mt-8">Sign in to ask about your team</h2>
+        <h1 className="mt-8 text-[1.75rem]">Sign in to ask about your team</h1>
         <div className="mt-6">
           <GoogleButton />
         </div>

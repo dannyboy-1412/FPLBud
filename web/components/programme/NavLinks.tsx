@@ -19,5 +19,10 @@ function NavItem({ href, label, current }: { href: string; label: string; curren
 
 export function NavLinks() {
   const pathname = usePathname();
-  return <NavItem href="/dashboard" label="Team" current={pathname.startsWith("/dashboard")} />;
+  return (
+    <>
+      <NavItem href="/chat" label="Chat" current={pathname.startsWith("/chat")} />
+      <NavItem href="/dashboard" label="Team" current={pathname.startsWith("/dashboard")} />
+    </>
+  );
 }

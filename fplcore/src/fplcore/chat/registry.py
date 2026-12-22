@@ -15,6 +15,7 @@ from fplcore.chat.cache import activate_cache, reset_cache
 from fplcore.chat.guard import sanitise_tree
 from fplcore.chat.types import (
     OPTIMISER_TOOL,
+    UNSOURCED_CODE,
     ToolCall,
     ToolContext,
     ToolResult,
@@ -26,6 +27,8 @@ logger = logging.getLogger("fplbud.chat")
 
 ConnFactory = Callable[[], Any]
 SpanRecorder = Callable[[Any, dict[str, Any]], None]
+# Tools without a connection still use a worker thread. This keeps some free for the database tools.
+OFFLINE_SLOTS = 3
 
 
 @dataclass
@@ -37,6 +40,18 @@ class BoundTool:
     timeout_s: float = 8.0
     risk: str = "low"
     result_token_cap: int | None = None
+    # First-party output (skills, rule cards, arithmetic) is written by FPLBud, not by players,
+    # clubs or the web, so it skips the untrusted-text sanitiser that would clip its prose.
+    trusted: bool = False
+    # Keys whose prose the model should read whole even though the source is untrusted.
+    long_text_keys: frozenset[str] = frozenset()
+    # Costly tools (a web search, a solver) can be capped per turn. None means no cap.
+    max_per_turn: int | None = None
+    # False for tools that never read the database. They get no connection and take no database
+    # slot, so a slow web call cannot starve everyone else's lookups.
+    needs_conn: bool = True
+    # Shown to the user while the tool runs, e.g. "Checking fixtures".
+    label: str = ""
 
 
 def strict_schema(model: type[BaseModel]) -> dict[str, Any]:
@@ -132,6 +147,7 @@ class ToolRegistry:
         self._open_conn = open_conn
         self._db_slots = asyncio.Semaphore(max(db_slots, 1))
         self._optimiser = asyncio.Semaphore(max(optimiser_slots, 1))
+        self._offline_slots = asyncio.Semaphore(OFFLINE_SLOTS)
         self._flight: dict[tuple[int, str], asyncio.Future[ToolResult]] = {}
         self._flight_lock = asyncio.Lock()
         self._max_optimiser_calls = max_optimiser_calls
@@ -146,7 +162,10 @@ class ToolRegistry:
         return name in self._tools
 
     def labels(self) -> dict[str, str]:
-        return {name: self._tools[name].description.split(".")[0] for name in self._order}
+        return {
+            name: self._tools[name].label or self._tools[name].description.split(".")[0]
+            for name in self._order
+        }
 
     async def execute(
         self,
@@ -202,13 +221,21 @@ class ToolRegistry:
             self._span(turn_id, round_no, call, args, result, ctx=ctx, model=model, cached=True)
             return result
         try:
+            used = counters.per_tool.get(call.name, 0)
             if call.name == OPTIMISER_TOOL and counters.optimiser_calls >= self._max_optimiser_calls:
                 result = failure(
                     "RATE_LIMITED",
                     "The optimiser has already run enough times this question.",
                     hint="Use get_plan_suggestions.",
                 )
+            elif tool.max_per_turn is not None and used >= tool.max_per_turn:
+                result = failure(
+                    "RATE_LIMITED",
+                    f"{call.name} has already run {used} times this question.",
+                    hint="Answer with the results you already have.",
+                )
             else:
+                counters.per_tool[call.name] = used + 1
                 started = time.perf_counter()
                 result = await self._invoke(tool, ctx, args, call.name)
                 result.duration_ms = int((time.perf_counter() - started) * 1000)
@@ -220,7 +247,9 @@ class ToolRegistry:
             logger.exception("chat tool failed name=%s", call.name)
             result = failure("INTERNAL", "The tool failed. Answer without it.")
         async with self._flight_lock:
-            seen[key] = result
+            # An unsourced sum may be fine once its figures have been looked up, so let it be retried.
+            if result.error is None or result.error.code != UNSOURCED_CODE:
+                seen[key] = result
             self._flight.pop(flight_key, None)
         assert leader_box is not None
         if not leader_box.done():
@@ -230,6 +259,8 @@ class ToolRegistry:
 
     async def _invoke(self, tool: BoundTool, ctx: ToolContext, args: BaseModel, name: str) -> ToolResult:
         def work() -> ToolResult:
+            if not tool.needs_conn:
+                return tool.handler(ctx, args, None)
             with self._open_conn() as conn:
                 return tool.handler(ctx, args, conn)
 
@@ -239,7 +270,7 @@ class ToolRegistry:
                 async with self._optimiser, self._db_slots:
                     raw = await asyncio.wait_for(asyncio.to_thread(work), timeout=tool.timeout_s)
             else:
-                async with self._db_slots:
+                async with self._db_slots if tool.needs_conn else self._offline_slots:
                     raw = await asyncio.wait_for(asyncio.to_thread(work), timeout=tool.timeout_s)
         except TimeoutError:
             hint = "Use get_plan_suggestions." if name == OPTIMISER_TOOL else "Try a narrower question."
@@ -250,7 +281,9 @@ class ToolRegistry:
         finally:
             if token is not None:
                 reset_cache(token)
-        cleaned, suspected = sanitise_tree(raw.data)
+        if tool.trusted:
+            return raw
+        cleaned, suspected = sanitise_tree(raw.data, long_keys=tool.long_text_keys)
         if isinstance(cleaned, dict):
             raw.data = cleaned
         raw.injection_suspected = raw.injection_suspected or suspected

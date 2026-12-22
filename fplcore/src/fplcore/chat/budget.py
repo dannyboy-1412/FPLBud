@@ -27,8 +27,12 @@ def messages_tokens(messages: list[Message]) -> int:
     return total
 
 
-def clear_old_tool_results(messages: list[Message], *, keep_turns: int = 2) -> list[Message]:
-    """Replace tool payloads from turns older than the last `keep_turns` with stubs."""
+def clear_old_tool_results(messages: list[Message], *, keep_turns: int = 3) -> list[Message]:
+    """Replace tool payloads from turns older than the last `keep_turns` with stubs.
+
+    The call itself stays, so the model still sees what it looked up and can call it again.
+    This is the light-touch context editing frontier agents use before dropping whole turns.
+    """
     indexes = [message.turn_index for message in messages if message.turn_index is not None]
     if not indexes:
         return list(messages)
@@ -48,7 +52,7 @@ def clear_old_tool_results(messages: list[Message], *, keep_turns: int = 2) -> l
         cleared.append(
             Message(
                 role="tool",
-                content=f"[tool {name} returned; result cleared]",
+                content=f"[earlier {name} result cleared to save space; call it again if you need the figures]",
                 tool_call_id=message.tool_call_id,
                 name=message.name,
                 turn_index=message.turn_index,
@@ -72,8 +76,15 @@ def _turn_groups(messages: list[Message]) -> list[list[Message]]:
 
 
 def trim_history(messages: list[Message], *, budget: int, keep_last_turns: int = 3) -> list[Message]:
-    """Drop oldest turns until the history fits. Keeps the first user turn and the last few."""
-    cleared = clear_old_tool_results(messages)
+    """Fit the history into the budget, cheapest loss first.
+
+    1. Clear tool payloads older than the last three turns.
+    2. If still over, clear every payload except the latest turn's.
+    3. If still over, drop the oldest turns, keeping the first user turn and the last few.
+    """
+    cleared = clear_old_tool_results(messages, keep_turns=3)
+    if messages_tokens(cleared) > budget:
+        cleared = clear_old_tool_results(messages, keep_turns=1)
     groups = _turn_groups(cleared)
     if messages_tokens(cleared) <= budget or len(groups) <= keep_last_turns + 1:
         return cleared

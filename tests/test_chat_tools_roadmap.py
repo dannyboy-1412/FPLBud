@@ -17,10 +17,10 @@ from fplcore.chat.knowledge import TOPICS
 from fplcore.chat.loop import LoopFinished, run_turn
 from fplcore.chat.moves import Candidate, MoveInput, quote_transfers, rank_replacements
 from fplcore.chat.names import NameRecord, fold, insert_mentioned, match_query, mentioned_in
-from fplcore.chat.prefetch import prefetch_tool
 from fplcore.chat.prompt import SYSTEM_PROMPT, ContextView
 from fplcore.chat.registry import BoundTool, ToolRegistry, null_connection, strict_schema
-from fplcore.chat.testing import ScriptedLlm, text_turn
+from fplcore.chat.skills import load_skill
+from fplcore.chat.testing import ScriptedLlm, text_turn, tool_turn
 from fplcore.chat.types import ChatCfg, Message, ToolCall, ToolContext, ToolResult, TurnCounters
 from fplcore.db.chat_repo import MEMORY_KEYS
 from fplcore.rules import IncomingPlayer, SquadSlot
@@ -113,19 +113,6 @@ def test_names_fold_nicknames_and_ambiguous_surnames() -> None:
     assert 'AMBIGUOUS "Martinelli"' in found.line
     updated = insert_mentioned("<context>\nSQUAD\n</context>", found.line)
     assert updated.endswith(found.line + "\n</context>")
-
-
-def test_prefetch_runs_only_a_single_read() -> None:
-    assert prefetch_tool("Who should I captain?") == "get_captain_options"
-    assert prefetch_tool("Sort my bench") == "get_best_lineup"
-    assert prefetch_tool("Should I wildcard?") == "get_plan_suggestions"
-    assert prefetch_tool("Rate my team") == "review_my_squad"
-    assert prefetch_tool("Should I play a chip?") == "get_plan_suggestions"
-    assert prefetch_tool("Captain and bench?") is None
-    assert prefetch_tool("Is Saka for Palmer worth a hit?") is None
-    assert prefetch_tool("When is the deadline?") is None
-    assert prefetch_tool("How does the Bench Boost work?") is None
-    assert prefetch_tool("How does Triple Captain work?") is None
 
 
 def test_quote_transfers_prices_the_hit_and_keeps_an_illegal_move_off_the_bank() -> None:
@@ -272,7 +259,7 @@ def test_ticker_marks_blanks_and_sorts_by_ease() -> None:
     assert [club["team"] for club in ticker["clubs"]] == ["ARS", "MCI", "CHE"]
 
 
-async def test_captain_question_prefetches_before_the_model() -> None:
+async def test_the_model_chooses_its_reads_and_skill_in_one_round() -> None:
     seen: list[BaseModel] = []
 
     def handler(ctx: ToolContext, args: BaseModel, conn: object) -> ToolResult:
@@ -281,11 +268,20 @@ async def test_captain_question_prefetches_before_the_model() -> None:
         return ToolResult(ok=True, data={"options": [{"id": 1, "name": "Saka", "proj": 6.0}]})
 
     tool = BoundTool("get_captain_options", "Captain.", _NoArgs, handler)
+    llm = ScriptedLlm(
+        [
+            tool_turn(
+                ("c1", "get_captain_options", {}),
+                ("c2", "load_skill", {"name": "captaincy"}),
+            ),
+            text_turn("Captain Saka projects 6.0 points."),
+        ]
+    )
     events: list[object] = []
     async for event in run_turn(
         [Message(role="user", content="Who should I captain?")],
-        llm=ScriptedLlm([text_turn("Captain Saka projects 6.0 points.")]),
-        tools=ToolRegistry([tool], open_conn=null_connection),
+        llm=llm,
+        tools=ToolRegistry([tool, load_skill], open_conn=null_connection),
         cfg=ChatCfg(max_rounds=4, max_tool_calls=6, turn_timeout_s=30),
         ctx=_ctx(),
         context=ContextView(decision_gw=9),
@@ -294,6 +290,10 @@ async def test_captain_question_prefetches_before_the_model() -> None:
     final = events[-1]
     assert isinstance(final, LoopFinished)
     assert len(seen) == 1
-    assert final.tool_call_count == 1
-    assert final.rounds == 1
+    assert final.tool_call_count == 2
+    assert final.rounds == 2
     assert final.grounding == "ok"
+    first_call = llm.seen[0]
+    assert all(message.role != "tool" for message in first_call), "nothing runs before the model chooses"
+    skill_reply = next(m for m in llm.seen[1] if m.role == "tool" and m.tool_call_id == "c2")
+    assert "Captaincy" in skill_reply.content

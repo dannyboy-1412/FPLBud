@@ -229,6 +229,7 @@ async def _live(selected: list[dict[str, Any]]) -> None:
         api_key=key,
         base_url=settings.resolved_chat_base_url or "https://openrouter.ai/api/v1",
         model=CHAT_MODEL,
+        reasoning_effort=settings.chat_reasoning_effort,
     )
     pinned = render_context(view)
     prompt = system_prompt("coverage")

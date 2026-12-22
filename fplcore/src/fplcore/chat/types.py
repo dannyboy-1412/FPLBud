@@ -9,6 +9,7 @@ FinishReason = Literal["stop", "tool_calls", "length", "content_filter", "error"
 GroundingState = Literal["ok", "repaired", "fallback"]
 
 OPTIMISER_TOOL = "run_transfer_optimiser"
+UNSOURCED_CODE = "UNSOURCED_FIGURE"
 
 
 @dataclass
@@ -17,11 +18,13 @@ class Usage:
     output_tokens: int = 0
     cached_tokens: int = 0
     cost_usd: float | None = None
+    reasoning_tokens: int = 0
 
     def add(self, other: Usage) -> None:
         self.input_tokens += other.input_tokens
         self.output_tokens += other.output_tokens
         self.cached_tokens += other.cached_tokens
+        self.reasoning_tokens += other.reasoning_tokens
         if other.cost_usd is not None:
             self.cost_usd = (self.cost_usd or 0.0) + other.cost_usd
 
@@ -48,10 +51,14 @@ class Message:
     tool_call_id: str | None = None
     name: str | None = None
     turn_index: int | None = None
+    # Provider reasoning blocks from this assistant message. They go back unchanged on the next
+    # call of the same turn so the model keeps its chain of thought across tool rounds.
+    # They are never persisted or shown to the user.
+    reasoning_details: list[dict[str, Any]] = field(default_factory=list)
 
     def to_api(self) -> dict[str, Any]:
         if self.role == "assistant" and self.tool_calls:
-            return {
+            body: dict[str, Any] = {
                 "role": "assistant",
                 "content": self.content or None,
                 "tool_calls": [
@@ -66,13 +73,17 @@ class Message:
                     for call in self.tool_calls
                 ],
             }
+            if self.reasoning_details:
+                body["reasoning_details"] = self.reasoning_details
+            return body
         if self.role == "tool":
-            body: dict[str, Any] = {
+            return {
                 "role": "tool",
                 "content": self.content,
                 "tool_call_id": self.tool_call_id or "",
             }
-            return body
+        if self.role == "assistant" and self.reasoning_details:
+            return {"role": "assistant", "content": self.content, "reasoning_details": self.reasoning_details}
         return {"role": self.role, "content": self.content}
 
 
@@ -137,6 +148,7 @@ class ModelTurn:
     finish_reason: FinishReason
     usage: Usage
     model: str
+    reasoning_details: list[dict[str, Any]] = field(default_factory=list)
 
     def as_assistant_message(self, *, turn_index: int | None = None) -> Message:
         return Message(
@@ -144,6 +156,7 @@ class ModelTurn:
             content=self.text,
             tool_calls=list(self.tool_calls),
             turn_index=turn_index,
+            reasoning_details=list(self.reasoning_details),
         )
 
 
@@ -163,23 +176,33 @@ class ToolContext:
     thread_id: str = ""
     optimiser_hourly_cap: int = 20
     cache: Any = None
+    # Figures this turn has really seen, from CONTEXT and tool results. calculate refuses others.
+    figures: set[float] = field(default_factory=set)
+    # What tools spent on their own model calls. It counts towards the daily spend cap.
+    spend: Usage = field(default_factory=Usage)
 
 
 @dataclass
 class ChatCfg:
-    max_rounds: int = 6
-    max_tool_calls: int = 12
-    max_optimiser_calls: int = 2
-    turn_timeout_s: float = 60.0
-    max_output_tokens: int = 1200
-    turn_input_token_cap: int = 40_000
+    """Turn budgets. They stop a runaway loop; they are not meant to cut a normal answer short.
+
+    max_output_tokens covers reasoning as well as the visible answer on reasoning models.
+    """
+
+    max_rounds: int = 10
+    max_tool_calls: int = 24
+    max_optimiser_calls: int = 3
+    turn_timeout_s: float = 120.0
+    max_output_tokens: int = 6000
+    turn_input_token_cap: int = 160_000
     max_input_chars: int = 1500
-    history_token_budget: int = 6000
-    tool_result_token_cap: int = 1500
-    tool_result_hard_cap: int = 3000
+    history_token_budget: int = 16_000
+    tool_result_token_cap: int = 3000
+    tool_result_hard_cap: int = 6000
     temperature: float = 0.2
     model: str = ""
     fallback_model: str = ""
+    reasoning_effort: str = ""
 
 
 @dataclass
@@ -189,6 +212,7 @@ class TurnCounters:
     optimiser_calls: int = 0
     invalid_streak: int = 0
     usage: Usage = field(default_factory=Usage)
+    per_tool: dict[str, int] = field(default_factory=dict)
 
 
 @dataclass

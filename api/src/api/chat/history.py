@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from api.chat.context import fingerprint, view_from_fingerprint
-from fplcore.chat.budget import clear_old_tool_results, trim_history
+from fplcore.chat.budget import trim_history
 from fplcore.chat.prompt import ContextView, render_context, render_context_update, system_prompt
 from fplcore.chat.types import Message, ToolCall
 
@@ -81,7 +81,7 @@ def prompt_messages(
     if stored_context is None or squad_moved:
         to_pin = {"text": pinned_text, "fingerprint": fingerprint(view)}
     history = [message_from_row(row) for row in history_rows]
-    history = trim_history(clear_old_tool_results(history), budget=history_budget)
+    history = trim_history(history, budget=history_budget)
     update = render_context_update(previous, view)
     if update and any(message.role == "system" and message.content == update for message in history):
         update = None

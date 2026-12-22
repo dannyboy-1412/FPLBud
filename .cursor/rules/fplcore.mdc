@@ -36,7 +36,9 @@ Source root: `fplcore/src/fplcore/`.
 | `models.py` | Pydantic types for those payloads. `FplModel` ignores unknown fields. String numerics (`form`, `expected_*`, `selected_by_percent`, …) are coerced in validators. `now_cost` stays an int in tenths of £m. |
 | `team_import.py` | `derive_free_transfers`, `estimate_selling_price`, `chips_available_this_half`, `player_flags`, `build_snapshot`, `apply_overrides`, `TeamSnapshot`. |
 | `metrics/compute.py` | Offline component scores. `compute_player_metrics` writes one `MetricRow` per player for `next_gw` through `next_gw+5`, `horizon=1`. |
-| `metrics/combine.py` | Per-request maths: `renormalise_weights`, `combined_score`, `availability`, `playing_share`, `projected_points`. |
+| `metrics/combine.py` | Per-request maths: `availability`, `playing_share`, `projected_points`. |
+| `metrics/expected_points.py` | Expected FPL points per fixture from the scoring rules. `compute_expected_points` feeds `MetricRow.expected_points`. |
+| `metrics/matches.py` | One row per club and finished match, with xG for and against. |
 | `optimise.py` | PuLP/CBC. `PlayerOpt` in, `optimise_horizon` out (`best`, `roll`, `fewer`, `all`). |
 | `agent/queue.py` | `enqueue_run`, `claim_run` (`FOR UPDATE SKIP LOCKED`), `fail_stale_runs`, `finish_run`. A worker whose run was claimed again gets `RunTakenOver` and writes nothing. |
 | `agent/runner.py` | `run_claimed`: horizons 1, 3 and 5, chip advice, explanations, rewrite `agent_suggestions`. |
@@ -64,10 +66,10 @@ Source root: `fplcore/src/fplcore/`.
 
 **Projection (per request).** `combine.py`:
 
-- `S = Σ w_i · score_i / Σ w_i` after `renormalise_weights` (unknown keys ignored; non-positive total falls back to `DEFAULT_WEIGHTS`).
+- `expected_points` is stored per player and gameweek, summed over fixtures and assuming the player is available. Scores and saved weights do not change it.
 - `avail` decays a doubtful player by `0.5^(k-1)` as the gameweek index moves out. Status `u` is 0. Null chance and status `a` is 1.
-- `playing_share` drops a player with `season_minutes <= 0` to 0. An easy fixture is not evidence they will start.
-- `proj = fixture_count · avail · playing · (a + b·S)`. A blank gameweek is 0. A double is ×2.
+- A player with no minutes this season is stored as 0. An easy fixture is not evidence they will start.
+- `proj = avail · expected_points`. A blank gameweek is 0. A double adds both fixtures.
 
 **Team import.** Public endpoints only. `my-team` is never called (it needs an FPL login). Free transfers are derived from `history.current` and chips: start at 1 going into GW2; wildcard/free hit keeps the count; otherwise `FT = clamp(FT - free_used + 1, 1, 1+max_extra)`. Selling price uses the latest `element_in_cost`, or `now_cost - cost_change_start` if held from GW1, then the half-up rule when price has risen. `build_snapshot` hashes the squad so a repeat import can reuse the row (`save_snapshot` in `db/repos.py`). User overrides for FT, bank and the 15 picks are applied in `apply_overrides` and stored on the snapshot.
 

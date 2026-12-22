@@ -538,7 +538,6 @@ def _ranked_dict(player: PlayerProjection, *, rank: int) -> dict[str, Any]:
         ],
         "proj": round(player.proj, 2),
         "rank": rank,
-        "effective_weights": dict(player.effective_weights),
     }
 
 

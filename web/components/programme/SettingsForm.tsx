@@ -3,21 +3,18 @@
 import Link from "next/link";
 import { useEffect, useLayoutEffect, useRef, useState, useTransition, type MouseEvent, type ReactNode } from "react";
 import { Check, Minus, Plus, SignOut } from "@phosphor-icons/react";
-import { SelectionCriteria } from "@/components/programme/SelectionCriteria";
 import {
   hasUnsavedSettings,
   hitLimitNote,
   HORIZON_OPTIONS,
   MAX_HITS,
-  metricTotal,
   MIN_HITS,
-  weightsEqual,
   type PlanningSettings,
 } from "@/components/programme/settings-model";
 import { deleteAccount, saveSettings, signOut } from "@/lib/server/actions";
 import { createClient } from "@/lib/supabase/client";
 import { applyEdition, persistEdition, readStoredEdition, type Edition } from "@/lib/edition";
-import type { Meta, Profile, Weights } from "@/lib/api";
+import type { Profile } from "@/lib/api";
 
 const EDITIONS: ReadonlyArray<{
   id: Edition;
@@ -30,19 +27,15 @@ const EDITIONS: ReadonlyArray<{
 
 export function SettingsForm({
   profile,
-  meta,
   assistantSection,
 }: {
   profile: Profile;
-  meta: Meta;
   assistantSection?: ReactNode;
 }) {
   const [saved, setSaved] = useState<PlanningSettings>({
-    weights: profile.weights,
     default_horizon: profile.default_horizon,
     max_hits: profile.max_hits,
   });
-  const [weights, setWeights] = useState<Weights>(profile.weights);
   const [horizon, setHorizon] = useState(profile.default_horizon);
   const [maxHits, setMaxHits] = useState(profile.max_hits);
   const [edition, setEdition] = useState<Edition>("morning");
@@ -57,11 +50,10 @@ export function SettingsForm({
   const dialogRef = useRef<HTMLDialogElement>(null);
 
   const isDirty = hasUnsavedSettings(
-    { weights, default_horizon: horizon, max_hits: maxHits },
+    { default_horizon: horizon, max_hits: maxHits },
     saved,
   );
-  const isDefaultWeights = weightsEqual(weights, meta.default_weights);
-  const canSave = isDirty && metricTotal(weights) > 0 && !saving;
+  const canSave = isDirty && !saving;
 
   useLayoutEffect(() => {
     const stored = readStoredEdition();
@@ -73,12 +65,6 @@ export function SettingsForm({
   useEffect(() => {
     if (deleteOpen) dialogRef.current?.showModal();
   }, [deleteOpen]);
-
-  function updateWeights(next: Weights) {
-    setWeights(next);
-    setMessage(null);
-    setSaveError(null);
-  }
 
   function updateHorizon(next: number) {
     setHorizon(next);
@@ -93,7 +79,6 @@ export function SettingsForm({
   }
 
   function discardChanges() {
-    setWeights(saved.weights);
     setHorizon(saved.default_horizon);
     setMaxHits(saved.max_hits);
     setMessage(null);
@@ -105,7 +90,6 @@ export function SettingsForm({
     setSaveError(null);
     setMessage(null);
     const next: PlanningSettings = {
-      weights: { ...weights },
       default_horizon: horizon,
       max_hits: maxHits,
     };
@@ -135,35 +119,6 @@ export function SettingsForm({
 
   return (
     <div className="settings-stack">
-      <section className="settings-chapter" aria-labelledby="scoring-heading">
-        <div className="settings-aside">
-          <h2 id="scoring-heading" className="settings-heading">
-            Scoring blend
-          </h2>
-          <p className="settings-copy">
-            Choose how much weight each signal carries in your projected points and transfer rankings.
-          </p>
-          {!isDefaultWeights ? (
-            <button
-              type="button"
-              className="settings-link-action"
-              onClick={() => updateWeights({ ...meta.default_weights })}
-            >
-              Reset to default blend
-            </button>
-          ) : null}
-        </div>
-
-        <div className="settings-panel">
-          <SelectionCriteria
-            weights={weights}
-            labels={meta.metric_labels}
-            descriptions={meta.metric_descriptions}
-            onChange={updateWeights}
-          />
-        </div>
-      </section>
-
       <section className="settings-chapter" aria-labelledby="defaults-heading">
         <div className="settings-aside">
           <h2 id="defaults-heading" className="settings-heading">
@@ -252,7 +207,7 @@ export function SettingsForm({
                 </p>
               ) : (
                 <p className="settings-status-idle">
-                  All scoring and planning settings are saved.
+                  All planning settings are saved.
                 </p>
               )}
             </div>

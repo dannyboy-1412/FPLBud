@@ -1,7 +1,7 @@
 """Evidence cards: what an experienced manager looks at before moving a player.
 
 A card holds real quantities (minutes, xGI, clean sheets, opponents), never the FPLBud projection.
-The projection blends percentiles within a position, so it hides how much better a premium player is.
+The projection is one average number, so it hides why a player is good and how high they can score.
 Signals are plain labels worked out here, so the model reads a finding instead of deriving one.
 """
 

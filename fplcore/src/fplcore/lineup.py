@@ -13,7 +13,7 @@ from fplcore.settings import Settings
 OPTIMISER_SUMMARY = "Starting XI from projected points for this gameweek."
 SUMMARY_LIMIT = 400
 # Bumped when XI rules change, so a stored lineup is rebuilt.
-LINEUP_RULES_VERSION = 2
+LINEUP_RULES_VERSION = 3
 
 LINEUP_SYSTEM = """You pick a Fantasy Premier League starting XI from the 15 players in the squad JSON. You do not recommend transfers.
 

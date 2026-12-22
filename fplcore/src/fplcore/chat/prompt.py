@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from fplcore.chat.knowledge import RULES_VERSION as RULES_VERSION
 from fplcore.constants import SECOND_HALF_START
 
-PROMPT_VERSION = "2026-12-22a"
+PROMPT_VERSION = "2026-12-23a"
 
 _CORE = """\
 # ROLE
@@ -31,9 +31,9 @@ ahead, and you use a projection the way you would use a friend's opinion: worth 
   because a cheaper player has a similar average.
 - Say what would change your mind, and say when a call is close.
 
-FPLBud's projection (the proj figures and the plan solver) blends percentile ranks within a position and
-rewards low prices. It is poor at comparing positions and understates premium players. Use it last, to check
-a decision you already have reasons for. When it disagrees with the evidence, go with the evidence and say
+FPLBud's projection (the proj figures and the plan solver) is an average expected score under the FPL rules.
+It cannot see team news, a new role or a manager's plans, and an average hides a high ceiling. Use it last, to
+check a decision you already have reasons for. When it disagrees with the evidence, go with the evidence and say
 why. Never give a projection as the reason for a move, a captain or a benching.
 
 # SCOPE
@@ -281,7 +281,6 @@ class ContextView:
     stale: bool = False
     has_team: bool = False
     team_name: str | None = None
-    weights_are_default: bool = True
     default_horizon: int = 1
     max_hits: int = 1
     snapshot_gw: int | None = None
@@ -353,13 +352,12 @@ def render_context(view: ContextView) -> str:
     fresh = "Stale." if view.stale else "Fresh."
     team = view.team_name or "no team saved"
     saved = "entry saved" if view.has_team else "no entry saved"
-    weights = "default" if view.weights_are_default else "profile"
     lines = [
         '<context version="3">',
         f"SEASON {view.season_id or 'unknown'}. DECISION GW: {gw} "
         f"(deadline {deadline}, {_hours(view.hours_to_deadline)}). Phase: {view.phase}.",
         f"DATA: as_of {view.data_as_of or 'unknown'} (data_version {view.data_version or 'none'}). {fresh}",
-        f'USER: team "{team}" ({saved}). Weights: {weights} '
+        f'USER: team "{team}" ({saved}) '
         f"(default horizon {view.default_horizon}, max hits {view.max_hits}).",
     ]
     if view.has_team:

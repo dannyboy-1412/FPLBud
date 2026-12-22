@@ -121,7 +121,7 @@ def put_me(
         [Json(weights), horizon, max_hits, user["id"]],
     )
     rerun_id = None
-    if body.weights is not None and profile["fpl_entry_id"]:
+    if body.model_fields_set and profile["fpl_entry_id"]:
         snap = conn.execute(
             """
             select id from team_snapshots

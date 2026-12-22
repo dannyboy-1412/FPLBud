@@ -1,11 +1,11 @@
 # FPLBud
 
-Fantasy Premier League planning domain: turning public FPL player and fixture data into weighted projections, squad options, and transfer plans.
+Fantasy Premier League planning domain: turning public FPL player and fixture data into projections, squad options, and transfer plans.
 
 ## Language
 
 **Player Projection**:
-A player's weighted, availability-adjusted expected points per upcoming gameweek, calculated from stored metric scores and live playing status.
+A player's expected FPL points per upcoming gameweek under the scoring rules, adjusted for live playing status.
 _Avoid_: Ranked player, metric row, projected points dict
 
 **Squad Option**:

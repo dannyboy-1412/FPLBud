@@ -2,7 +2,6 @@ import pytest
 from fastapi import HTTPException
 
 from api.weights_query import parse_weights_query
-from fplcore.constants import DEFAULT_WEIGHTS
 from fplcore.models import ChipUsed, EntryHistoryRow
 from fplcore.projections import GameweekProjection, PlayerProjection
 from fplcore.stats.insights import defensive_leaders
@@ -260,7 +259,6 @@ def _projected(
         removed=False,
         proj=proj,
         by_gw=(gw1,),
-        effective_weights=DEFAULT_WEIGHTS,
     )
 
 

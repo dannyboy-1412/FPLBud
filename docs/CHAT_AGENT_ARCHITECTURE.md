@@ -172,7 +172,7 @@ The first real chats still answered with projected points. "Suggest transfers" r
 
 | Cause | Fix |
 |---|---|
-| The projection is not a points estimate. It blends percentile ranks within a position and counts cheapness, so Haaland (7.1 a game) projected 5.2 and Rudoni (4.6 a game) 5.9 | The prompt says so. Projections left the pinned squad list and are a last check. **The formula itself is unchanged** |
+| The projection is not a points estimate. It blends percentile ranks within a position and counts cheapness, so Haaland (7.1 a game) projected 5.2 and Rudoni (4.6 a game) 5.9 | The prompt says so. Projections left the pinned squad list and are a last check. The formula was replaced on 23 Dec 2026 with expected FPL points (`metrics/expected_points.py`); the agent still uses it last |
 | Every advice tool ranked by projection, and the playbooks said to follow it ("the captain is the highest expected points") | `scout_my_squad` and `scout_targets` return minutes, chances, set pieces, club defence, real opponent strength and signals, with no projection. Playbooks rewritten around diagnosis |
 | `get_player` returned `xg: null` for everyone, because it rejected `Decimal` | Fixed |
 | Transfer gains were added player by player, so a third-choice defender's upgrade counted in full | `evaluate_transfers` takes up to five moves, checks budget as one package and returns `xi_gain`, the change to the starting eleven. Those five moves came to 7.7 |

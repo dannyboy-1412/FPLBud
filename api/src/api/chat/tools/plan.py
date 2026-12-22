@@ -47,9 +47,9 @@ FRESH_HORIZONS = (1, 3)
 # Below this a move changes the starting eleven too little to be a reason on its own.
 MIN_MOVE_GAIN_PER_GW = 0.5
 SOLVER_NOTE = (
-    "This is a solver run on FPLBud's projection, which ranks players within their position and rewards low "
-    "prices. It understates premium players and cannot see news, roles or opponents' real numbers. Treat it "
-    "as one opinion to test against the scouting evidence, never as the answer."
+    "This is a solver run on FPLBud's projection, an average expected score. It cannot see news, a new role or a "
+    "manager's plans, and small gaps are inside its error. Treat it as one opinion to test against the scouting "
+    "evidence, never as the answer."
 )
 
 

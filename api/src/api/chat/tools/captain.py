@@ -44,7 +44,7 @@ def _run(ctx: ToolContext, args: BaseModel, conn: Any) -> ToolResult:
         notes=[
             CARD_NOTE,
             "candidates are the squad's strongest attackers on points per game and chances. Decide from them. "
-            "projection_order ranks within position, so it understates premium forwards.",
+            "projection_order is an average score. The armband is about ceiling, which it does not show.",
             "Triple captain advice is a heuristic from the saved plan.",
         ],
     )

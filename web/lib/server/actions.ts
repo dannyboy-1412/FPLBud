@@ -10,7 +10,6 @@ import {
   type PublicTeam,
   type SuggestedTransfers,
   type SuggestedXi,
-  type Weights,
 } from "@/lib/api";
 import { getPublicTeam } from "@/lib/server/data";
 import { getAccessToken } from "@/lib/server/session";
@@ -118,7 +117,6 @@ export async function rerunAgent(): Promise<RerunResult> {
 export type SaveSettingsState = { error?: string; saved?: boolean };
 
 export async function saveSettings(input: {
-  weights: Weights;
   default_horizon: number;
   max_hits: number;
 }): Promise<SaveSettingsState> {
@@ -129,7 +127,6 @@ export async function saveSettings(input: {
       method: "PUT",
       token,
       body: JSON.stringify({
-        weights: input.weights,
         default_horizon: input.default_horizon,
         max_hits: input.max_hits,
       }),

@@ -47,7 +47,6 @@ def build_context(conn: Connection, user_id: str, *, now: datetime | None = None
     profile = chat_repo.profile_for_chat(conn, user_id) or {}
     weights = _weights(profile.get("weights"))
     view.weights = weights
-    view.weights_are_default = weights == DEFAULT_WEIGHTS
     view.max_hits = int(profile.get("max_hits") or 1)
     horizon = int(profile.get("default_horizon") or 1)
     view.default_horizon = horizon if horizon in {1, 3, 5} else 1

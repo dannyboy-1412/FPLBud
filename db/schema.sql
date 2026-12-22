@@ -276,6 +276,8 @@ create table player_metrics (
   trend_raw     numeric(8,3),  trend_score     numeric(5,4),   -- net transfers / ownership momentum
   fixture_count smallint not null,             -- 0 = blank, 2 = double, across the horizon
   availability  numeric(4,3) not null,         -- chance_of_playing/100 (1.0 when null and status 'a')
+  expected_points  numeric(6,3),               -- summed over the GW's fixtures, assuming the player is available
+  expected_minutes numeric(5,1),               -- same basis; null = not computed yet
   computed_at   timestamptz not null default now(),
   primary key (season_id, player_id, computed_for_gw, horizon),
   foreign key (season_id, player_id) references players(season_id, id)

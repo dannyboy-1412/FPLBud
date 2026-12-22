@@ -9,19 +9,20 @@ from typing import Any
 
 from psycopg import Connection
 
-from fplcore.chat.cache import TurnCache, current_cache, weights_key
-from fplcore.constants import ALL_METRICS, METRIC_FORWARD_GWS
+from fplcore.chat.cache import TurnCache, current_cache
+from fplcore.constants import METRIC_FORWARD_GWS
 from fplcore.db.repos import current_season_id
 from fplcore.db.stats_repo import next_gw_id
 from fplcore.metrics.combine import (
     availability,
     playing_share,
     projected_points,
-    renormalise_weights,
 )
 from fplcore.team_import import TeamSnapshot
 
 _EMPTY_SCORES: Mapping[str, float] = MappingProxyType({})
+# Evidence shown beside a projection. None of these feed the points.
+_SCORES = ("form", "fixture", "home", "xgi", "minutes")
 
 
 @dataclass(frozen=True)
@@ -53,7 +54,6 @@ class PlayerProjection:
     removed: bool
     proj: float
     by_gw: tuple[GameweekProjection, ...]
-    effective_weights: Mapping[str, float]
 
 
 @dataclass(frozen=True)
@@ -75,6 +75,8 @@ class SquadOption:
 @dataclass(frozen=True)
 class _RawMetric:
     fixture_count: int
+    expected_points: float
+    expected_minutes: float
     scores: Mapping[str, float]
 
 
@@ -90,7 +92,6 @@ class _RawPlayer:
     now_cost: int
     selected_by_percent: float
     form: float
-    season_minutes: int | None
     status: str
     news: str
     chance_of_playing_next_round: int | None
@@ -122,7 +123,8 @@ def project_players(
 
     Returns an empty list when no ``player_metrics`` rows exist for the
     requested gameweek window. Once metrics exist, players missing rows remain
-    in the result at 0.0 projected points via LEFT JOIN.
+    in the result at 0.0 projected points via LEFT JOIN. ``weights`` is accepted
+    for callers that still pass a saved blend, and does not change the points.
     """
     if horizon < 1 or horizon > METRIC_FORWARD_GWS:
         raise ValueError(f"horizon must be between 1 and {METRIC_FORWARD_GWS}")
@@ -131,14 +133,13 @@ def project_players(
 
     cache = current_cache()
     resolved_season, resolved_gw = _resolve_window(conn, season_id, next_gw, cache)
-    norm_weights = renormalise_weights(dict(weights) if weights is not None else None)
 
     if cache is not None:
-        base = _cached_projections(conn, cache, resolved_season, resolved_gw, norm_weights, horizon)
+        base = _cached_projections(conn, cache, resolved_season, resolved_gw, horizon)
     else:
         rows = _fetch_rows(conn, resolved_season, resolved_gw, horizon)
         raw = _build_raw_field(rows, next_gw=resolved_gw, window=horizon)
-        base = _fold_field(raw, norm_weights=norm_weights, horizon=horizon)
+        base = _fold_field(raw, horizon=horizon)
 
     if not base:
         return []
@@ -254,7 +255,6 @@ def _cached_projections(
     cache: TurnCache,
     season_id: str,
     next_gw: int,
-    norm_weights: dict[str, float],
     horizon: int,
 ) -> tuple[PlayerProjection, ...]:
     raw_key = (season_id, next_gw, cache.data_version)
@@ -267,11 +267,10 @@ def _cached_projections(
     if not _window_has_metrics(raw.available_gws, next_gw, horizon):
         return ()
 
-    fold_key = (season_id, next_gw, cache.data_version, weights_key(norm_weights))
-    full = cache.projections.get(fold_key)
+    full = cache.projections.get(raw_key)
     if full is None:
-        full = _fold_field(raw, norm_weights=norm_weights, horizon=raw.window)
-        cache.projections[fold_key] = full
+        full = _fold_field(raw, horizon=raw.window)
+        cache.projections[raw_key] = full
 
     if horizon == raw.window:
         return full
@@ -290,17 +289,18 @@ def _fetch_rows(
             select p.id, p.web_name, p.first_name, p.second_name,
                    p.team_id, t.short_name as team_short,
                    p.position_id, p.now_cost, p.selected_by_percent, p.form,
-                   p.minutes, p.status, p.news, p.chance_of_playing_next_round,
+                   p.status, p.news, p.chance_of_playing_next_round,
                    p.can_transact, p.removed,
                    m.computed_for_gw, m.form_score, m.fixture_score, m.home_score,
-                   m.xgi_score, m.value_score, m.minutes_score, m.trend_score,
-                   m.fixture_count
+                   m.xgi_score, m.minutes_score,
+                   m.fixture_count, m.expected_points, m.expected_minutes
               from players p
               join teams t on t.season_id = p.season_id and t.id = p.team_id
               left join player_metrics m
                 on m.season_id = p.season_id
                and m.player_id = p.id
                and m.horizon = 1
+               and m.expected_points is not null
                and m.computed_for_gw between %s and %s
              where p.season_id = %s
             """,
@@ -331,16 +331,17 @@ def _build_raw_field(
         gw = int(computed_gw)
         available_gws.add(gw)
         scores = MappingProxyType(
-            {key: float(row.get(f"{key}_score") or 0.0) for key in ALL_METRICS}
+            {key: float(row.get(f"{key}_score") or 0.0) for key in _SCORES}
         )
         entry[1][gw] = _RawMetric(
             fixture_count=int(row.get("fixture_count") or 0),
+            expected_points=float(row.get("expected_points") or 0.0),
+            expected_minutes=float(row.get("expected_minutes") or 0.0),
             scores=scores,
         )
 
     raw_players: list[_RawPlayer] = []
     for player_id, (row, metrics) in players_by_id.items():
-        raw_minutes = row.get("minutes")
         raw_cop = row.get("chance_of_playing_next_round")
         raw_players.append(
             _RawPlayer(
@@ -354,7 +355,6 @@ def _build_raw_field(
                 now_cost=int(row["now_cost"]),
                 selected_by_percent=float(row.get("selected_by_percent") or 0.0),
                 form=float(row.get("form") or 0.0),
-                season_minutes=int(raw_minutes) if raw_minutes is not None else None,
                 status=str(row.get("status") or "a").strip() or "a",
                 news=str(row.get("news") or ""),
                 chance_of_playing_next_round=int(raw_cop) if raw_cop is not None else None,
@@ -379,13 +379,11 @@ def _window_has_metrics(available_gws: frozenset[int], next_gw: int, horizon: in
 def _fold_field(
     raw: _RawField,
     *,
-    norm_weights: dict[str, float],
     horizon: int,
 ) -> tuple[PlayerProjection, ...]:
     if not _window_has_metrics(raw.available_gws, raw.next_gw, horizon):
         return ()
 
-    effective = MappingProxyType(dict(norm_weights))
     projected: list[PlayerProjection] = []
 
     for player in raw.players:
@@ -411,21 +409,13 @@ def _fold_field(
                 )
                 continue
 
-            share = playing_share(metric.scores["minutes"], player.season_minutes)
-            score = sum(norm_weights[key] * metric.scores[key] for key in ALL_METRICS)
-            points = projected_points(
-                score=score,
-                fixture_count=metric.fixture_count,
-                avail=avail,
-                minutes=share,
-            )
             by_gw.append(
                 GameweekProjection(
                     gw=gw,
-                    proj=points,
+                    proj=projected_points(expected_points=metric.expected_points, avail=avail),
                     fixture_count=metric.fixture_count,
                     availability=avail,
-                    playing_share=share,
+                    playing_share=playing_share(metric.expected_minutes, metric.fixture_count),
                     scores=metric.scores,
                 )
             )
@@ -450,7 +440,6 @@ def _fold_field(
                 removed=player.removed,
                 proj=sum(item.proj for item in gw_tuple),
                 by_gw=gw_tuple,
-                effective_weights=effective,
             )
         )
 

@@ -8,7 +8,6 @@ import pytest
 from api.services import compute_squad_score, ranked_players
 from fplcore.chat.cache import TurnCache, activate_cache, reset_cache
 from fplcore.constants import DEFAULT_WEIGHTS
-from fplcore.metrics.combine import availability, combined_score, playing_share, projected_points
 from fplcore.projections import project_players, to_squad_options
 from fplcore.stats.report import score_starting_xi
 from fplcore.team_import import TeamSnapshot
@@ -82,10 +81,10 @@ class _FakeConn:
                             "fixture_score": None,
                             "home_score": None,
                             "xgi_score": None,
-                            "value_score": None,
                             "minutes_score": None,
-                            "trend_score": None,
                             "fixture_count": None,
+                            "expected_points": None,
+                            "expected_minutes": None,
                         }
                     )
             return _Cursor(matched)
@@ -101,7 +100,6 @@ def _row(
     team_id: int = 1,
     team_short: str = "ARS",
     now_cost: int = 80,
-    minutes: int = 720,
     status: str = "a",
     cop: int | None = 100,
     can_transact: bool = True,
@@ -111,6 +109,8 @@ def _row(
     fixture: float = 0.7,
     xgi: float = 0.8,
     minutes_score: float = 0.9,
+    expected: float = 5.0,
+    expected_minutes: float = 81.0,
 ) -> dict[str, Any]:
     return {
         "id": player_id,
@@ -123,7 +123,6 @@ def _row(
         "now_cost": now_cost,
         "selected_by_percent": 15.0,
         "form": 5.5,
-        "minutes": minutes,
         "status": status,
         "news": "",
         "chance_of_playing_next_round": cop,
@@ -134,10 +133,10 @@ def _row(
         "fixture_score": fixture,
         "home_score": 1.0,
         "xgi_score": xgi,
-        "value_score": 0.5,
         "minutes_score": minutes_score,
-        "trend_score": 0.4,
         "fixture_count": fixture_count,
+        "expected_points": expected,
+        "expected_minutes": expected_minutes,
     }
 
 
@@ -183,22 +182,8 @@ def test_live_availability_used_for_every_gameweek_and_decays() -> None:
     saka = by_id[1]
     assert [gw.availability for gw in saka.by_gw] == [0.5, 0.75, 0.875]
 
-    expected_scores = {
-        "form": 0.6,
-        "fixture": 0.7,
-        "home": 1.0,
-        "xgi": 0.8,
-        "value": 0.5,
-        "minutes": 0.9,
-        "trend": 0.4,
-    }
-    expected_gw1 = projected_points(
-        score=combined_score(expected_scores, DEFAULT_WEIGHTS),
-        fixture_count=1,
-        avail=availability(chance_of_playing_next_round=50, status="d", k=1),
-        minutes=playing_share(0.9, 720),
-    )
-    assert saka.by_gw[0].proj == pytest.approx(expected_gw1)
+    assert [gw.proj for gw in saka.by_gw] == [2.5, 3.75, 4.375]
+    assert saka.by_gw[0].playing_share == pytest.approx(0.9)
     assert by_id[2].proj == 0.0
     assert all(gw.availability == 0.0 for gw in by_id[2].by_gw)
 
@@ -231,14 +216,14 @@ def test_empty_metrics_window_returns_empty_list() -> None:
     assert to_squad_options(projected, _snapshot([{"element": 1, "position": 1}])) == []
 
 
-def test_turn_cache_queries_once_across_horizons_filters_and_weights() -> None:
+def test_turn_cache_queries_once_and_a_saved_blend_does_not_move_points() -> None:
     rows = [
-        _row(1, "Forward", gw=9, position_id=4, form=0.9, xgi=0.2),
-        _row(1, "Forward", gw=10, position_id=4, form=0.9, xgi=0.2),
-        _row(1, "Forward", gw=11, position_id=4, form=0.9, xgi=0.2),
-        _row(2, "Mid", gw=9, position_id=3, form=0.2, xgi=0.95),
-        _row(2, "Mid", gw=10, position_id=3, form=0.2, xgi=0.95),
-        _row(2, "Mid", gw=11, position_id=3, form=0.2, xgi=0.95),
+        _row(1, "Forward", gw=9, position_id=4, expected=6.0),
+        _row(1, "Forward", gw=10, position_id=4, expected=6.0),
+        _row(1, "Forward", gw=11, position_id=4, expected=6.0),
+        _row(2, "Mid", gw=9, position_id=3, expected=4.0),
+        _row(2, "Mid", gw=10, position_id=3, expected=4.0),
+        _row(2, "Mid", gw=11, position_id=3, expected=4.0),
     ]
     conn = _FakeConn(rows, next_gw=9)
     token = activate_cache(TurnCache(data_version=7))
@@ -253,6 +238,7 @@ def test_turn_cache_queries_once_across_horizons_filters_and_weights() -> None:
 
     assert conn.projection_queries == 1
     assert len(gw1_default[0].by_gw) == 1
+    assert [player.by_gw[0].proj for player in gw3_form] == [6.0, 4.0]
     assert len(gw3_form[0].by_gw) == 3
     assert gw3_form[0].id == 1
     assert [row["id"] for row in mids_only] == [2]
@@ -315,7 +301,7 @@ def test_to_squad_options_overlays_prices_locks_excludes_and_missing_squad_playe
 
 
 def test_parity_across_ranked_players_squad_options_and_squad_score() -> None:
-    rows = [_row(i, f"P{i}", gw=9, xgi=(i % 10) / 10, form=0.5) for i in range(1, 25)]
+    rows = [_row(i, f"P{i}", gw=9, expected=2 + (i % 10) / 3) for i in range(1, 25)]
     conn = _FakeConn(rows, next_gw=9)
     custom = {"form": 0.1, "xgi": 0.9, "fixture": 0.0, "home": 0.0, "value": 0.0, "minutes": 0.0}
     snap = _snapshot([{"element": i, "position": i} for i in range(1, 16)])

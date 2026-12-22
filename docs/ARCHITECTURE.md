@@ -303,7 +303,7 @@ The stream route uses `chat_user`, which closes its database connection before t
 | `GET /chat/health` | Whether chat is on for this user |
 | `POST /chat/threads`, `GET /chat/threads`, `DELETE /chat/threads` | Create, list, delete every thread |
 | `GET /chat/threads/{id}`, `DELETE /chat/threads/{id}` | One thread. Another user's id is 404 |
-| `POST /chat/threads/{id}/messages` | SSE turn. `409` if one is already running. Idempotent on `client_msg_id` |
+| `POST /chat/threads/{id}/messages` | SSE turn. `409` if one is already running. Idempotent on `client_msg_id`: a finished turn is replayed, the first retry of a failed one is free, and later retries spend a daily question. Every run checks the global spend cap |
 | `POST /chat/messages/{id}/feedback` | Useful / not useful |
 | `GET /chat/usage` | Plan and turns left today. Null `turns_left` and `daily_cap` mean no limit |
 | `GET /chat/memory`, `POST /chat/memory/confirm`, `DELETE /chat/memory` | Saved preferences |

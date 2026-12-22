@@ -726,7 +726,7 @@ These go into the eval rubrics, not into the prompt verbatim.
   3. *Long-term memory*: `chat_memory` (few, typed, user-visible, user-deletable key/values) [S2: notes persisted outside the window].
 - **What is not memory:** the user's squad, weights, plan: those are read fresh from the existing tables (single source of truth), never copied into memory.
 - **One running turn per thread** (unique partial index on `chat_turns(thread_id) where status='running'`), so double-submits and tab duplicates can't interleave. Stale `running` rows older than 2 minutes are marked `abandoned` by the next request.
-- **Idempotency:** `client_msg_id` unique per thread; a retry with the same id returns the stored result instead of re-running (no double charge).
+- **Idempotency:** `client_msg_id` unique per thread; a retry with the same id returns the stored result instead of re-running (no double charge). If the turn failed or was abandoned, the first retry re-runs for free and later ones spend a daily question.
 
 ### 10.2 Migration `db/migrations/008_chat.sql` (and merged into `db/schema.sql`)
 

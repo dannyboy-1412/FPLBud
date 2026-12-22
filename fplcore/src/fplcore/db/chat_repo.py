@@ -177,8 +177,9 @@ def claim_turn(
 ) -> dict[str, Any]:
     """Start a turn, replay a finished one, or refuse.
 
-    A failed turn with the same client_msg_id is retried without spending another
-    daily turn. The one-running index is the lock; a clash comes back as busy.
+    The first retry of a failed turn with the same client_msg_id does not spend another
+    daily turn. Later retries do. Every new run needs room under the global spend cap.
+    The one-running index is the lock; a clash comes back as busy.
     """
     locked = _one(
         conn,
@@ -207,7 +208,7 @@ def claim_turn(
         existing = _one(
             conn,
             """
-            select id, turn_id from chat_messages
+            select id, turn_id, created_at from chat_messages
              where thread_id = %s and client_msg_id = %s and role = 'user'
             """,
             [thread_id, client_msg_id],
@@ -240,7 +241,7 @@ def claim_turn(
             daily_cap=daily_cap,
             global_cap_usd=global_cap_usd,
             user_message_id=int(existing["id"]),
-            charge=False,
+            charge=not _free_retry(existing, prior),
             title_seed=None,
             name_thread=False,
         )
@@ -893,7 +894,7 @@ def _open_turn(
 ) -> dict[str, Any]:
     conn.execute("savepoint claim_turn")
     try:
-        if charge and global_cap_usd is not None and global_spend_locked(conn) >= global_cap_usd:
+        if global_cap_usd is not None and global_spend_locked(conn) >= global_cap_usd:
             _release_claim(conn, rollback=True)
             return {"status": "capped", "scope": "global", "turns_left": 0}
         if charge:
@@ -958,6 +959,18 @@ def _open_turn(
         "charged": charge,
         "needs_title": named,
     }
+
+
+def _free_retry(message: dict[str, Any], prior: dict[str, Any] | None) -> bool:
+    """Whether this retry rides on the daily turn the message already paid for.
+
+    A message and its first turn are inserted in one transaction, so their now() defaults are
+    equal. A retry moves the message to a newer turn, so a mismatch means the free one is gone.
+    A blocked message never paid.
+    """
+    if prior is None or prior["status"] == "blocked":
+        return False
+    return bool(prior["started_at"] == message["created_at"])
 
 
 def opening_user_text(conn: Connection, thread_id: str, user_id: str) -> str | None:

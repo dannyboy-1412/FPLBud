@@ -681,6 +681,15 @@ create table chat_usage (
   optimiser_calls integer not null default 0,
   primary key (user_id, day)
 );
+-- Accounts on the paid plan. Not a profiles column: users can update their own profile row.
+-- RLS has no policy, so browsers cannot read or write it. Managed by scripts/paid_account.py.
+create table paid_accounts (
+  user_id       uuid primary key references auth.users(id) on delete cascade,
+  paid_until    timestamptz,                   -- null means no end date
+  created_at    timestamptz not null default now()
+);
+alter table paid_accounts enable row level security;
+
 create table chat_usage_global (
   day           date primary key,
   turns         integer not null default 0,

@@ -305,10 +305,10 @@ The stream route uses `chat_user`, which closes its database connection before t
 | `GET /chat/threads/{id}`, `DELETE /chat/threads/{id}` | One thread. Another user's id is 404 |
 | `POST /chat/threads/{id}/messages` | SSE turn. `409` if one is already running. Idempotent on `client_msg_id`: a finished turn is replayed, the first retry of a failed one is free, and later retries spend a daily question. Every run checks the global spend cap |
 | `POST /chat/messages/{id}/feedback` | Useful / not useful |
-| `GET /chat/usage` | Turns left today |
+| `GET /chat/usage` | Plan and turns left today. Null `turns_left` and `daily_cap` mean no limit |
 | `GET /chat/memory`, `POST /chat/memory/confirm`, `DELETE /chat/memory` | Saved preferences |
 
-Tables, added in `db/migrations/010_chat.sql`: `chat_threads`, `chat_messages`, `chat_turns`, `chat_tool_calls`, `chat_memory`, `chat_memory_proposals`, `chat_usage`, `chat_usage_global`. Daily caps are keyed by the JWT `sub`. `prune_retention` drops threads after 90 days, clears tool results after 14, and drops usage after 35. Replay is `python -m api.chat.replay <turn_id>`, refused in production when `CHAT_ADMIN_USER_IDS` is empty.
+Tables, added in `db/migrations/010_chat.sql`: `chat_threads`, `chat_messages`, `chat_turns`, `chat_tool_calls`, `chat_memory`, `chat_memory_proposals`, `chat_usage`, `chat_usage_global`. `paid_accounts` (`015_paid_accounts.sql`) lists accounts on the paid plan, set with `scripts/paid_account.py`; everyone else is free. Limits per plan are in `fplcore/limits.py`. Daily caps are keyed by the JWT `sub`. `prune_retention` drops threads after 90 days, clears tool results after 14, and drops usage after 35. Replay is `python -m api.chat.replay <turn_id>`, refused in production when `CHAT_ADMIN_USER_IDS` is empty.
 
 ## 8. Frontend pages (Next.js App Router, Tailwind, shadcn/ui, `@supabase/ssr`)
 
@@ -368,7 +368,8 @@ Next.js middleware redirects `/onboarding`, `/dashboard` and `/settings` to `/lo
 | `CHAT_ALLOWED_USER_IDS` | api | Comma-separated user ids. Empty means every signed-in user |
 | `CHAT_ADMIN_USER_IDS` | api | Required in production before `python -m api.chat.replay` will print a turn |
 | `CHAT_LLM_API_KEY`, `CHAT_LLM_BASE_URL`, `CHAT_LLM_FALLBACK_MODEL` | api | Key and endpoint for the model named by `CHAT_MODEL`. Separate from `LLM_DAILY_CALL_CAP` |
-| `CHAT_USER_TURNS_PER_DAY`, `CHAT_USER_TURNS_PER_DAY_NOTEAM` | api | Daily question caps (20 with a saved team, 10 without) |
+| `CHAT_FREE_TURNS_PER_DAY`, `CHAT_PAID_TURNS_PER_DAY` | api | Daily question limits for free (10) and paid (100) accounts |
+| `SUPER_USER_EMAILS` | api | Comma-separated sign-in emails with no per-account usage limits and no chat spend cap |
 | `CHAT_GLOBAL_DAILY_USD`, `CHAT_USER_OPTIMISER_PER_HOUR` | api | Spend cap and optimiser cap |
 | `CHAT_REASONING_EFFORT` | api | none, minimal, low, medium (default) or high. Reasoning tokens count against `CHAT_MAX_OUTPUT_TOKENS` |
 | `CHAT_WEB_SEARCH_ENABLED` | api | Offers `search_news` to the chat model (default true). Each search is one extra model call, at most 3 per question |

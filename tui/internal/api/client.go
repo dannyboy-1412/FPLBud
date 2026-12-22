@@ -70,10 +70,11 @@ type Me struct {
 	Profile Profile `json:"profile"`
 }
 
+// Usage has a nil TurnsLeft and DailyCap when the account has no daily limit.
 type Usage struct {
 	TurnsUsed int    `json:"turns_used"`
-	TurnsLeft int    `json:"turns_left"`
-	DailyCap  int    `json:"daily_cap"`
+	TurnsLeft *int   `json:"turns_left"`
+	DailyCap  *int   `json:"daily_cap"`
 	ResetsAt  string `json:"resets_at"`
 }
 

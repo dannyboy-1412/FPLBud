@@ -102,8 +102,7 @@ func Apply(state Turn, event any) Turn {
 		state.Steps = finishSteps(state.Steps)
 		return state
 	case protocol.Usage:
-		left := ev.TurnsLeftToday
-		state.TurnsLeft = &left
+		state.TurnsLeft = ev.TurnsLeftToday
 		return state
 	case protocol.ErrorEvent:
 		state.Error = ev.Message

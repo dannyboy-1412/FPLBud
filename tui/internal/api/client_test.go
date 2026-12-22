@@ -39,7 +39,7 @@ func TestGetRetriesUnauthorizedOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if usage.TurnsLeft != 3 || refreshed.Load() != 1 || calls.Load() != 2 {
+	if usage.TurnsLeft == nil || *usage.TurnsLeft != 3 || refreshed.Load() != 1 || calls.Load() != 2 {
 		t.Fatalf("usage %#v calls %d refresh %d", usage, calls.Load(), refreshed.Load())
 	}
 }

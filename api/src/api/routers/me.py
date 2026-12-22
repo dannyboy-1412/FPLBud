@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 
 from api.auth import current_user
 from api.deps import db_conn, get_settings_dep
-from api.limiter import limiter
+from api.limiter import is_super_request, limiter
 from api.services import (
     build_suggested_transfers,
     build_suggested_xi,
@@ -76,7 +76,7 @@ def get_me(user: dict = Depends(current_user), conn: Connection = Depends(db_con
 
 
 @router.post("/me/suggested-xi")
-@limiter.limit("6/hour")
+@limiter.limit("6/hour", exempt_when=is_super_request)
 async def suggested_xi(
     request: Request,
     user: dict = Depends(current_user),
@@ -87,7 +87,7 @@ async def suggested_xi(
 
 
 @router.post("/me/suggested-transfers")
-@limiter.limit("6/hour")
+@limiter.limit("6/hour", exempt_when=is_super_request)
 async def suggested_transfers(
     request: Request,
     user: dict = Depends(current_user),
@@ -98,7 +98,7 @@ async def suggested_transfers(
 
 
 @router.put("/me")
-@limiter.limit("30/minute")
+@limiter.limit("30/minute", exempt_when=is_super_request)
 def put_me(
     request: Request,
     body: MeUpdate,
@@ -149,7 +149,7 @@ def put_me(
 
 
 @router.put("/me/team")
-@limiter.limit("30/minute")
+@limiter.limit("30/minute", exempt_when=is_super_request)
 async def put_team(
     request: Request,
     body: TeamBody,
@@ -198,7 +198,7 @@ async def put_team(
 
 
 @router.post("/me/team/import", status_code=202)
-@limiter.limit("30/minute")
+@limiter.limit("30/minute", exempt_when=is_super_request)
 async def import_team(
     request: Request,
     body: ImportBody,

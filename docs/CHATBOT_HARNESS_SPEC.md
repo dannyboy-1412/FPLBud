@@ -277,7 +277,7 @@ Existing and reused: `LLM_PROVIDER` (default `openrouter`), `LLM_API_KEY` (alias
 | `CHAT_HISTORY_TOKEN_BUDGET` | `6000` | §8 |
 | `CHAT_TOOL_RESULT_TOKEN_CAP` | `1500` (hard 3000) | §8 |
 | `CHAT_MAX_CONCURRENT_TURNS` | `4` | per API instance |
-| `CHAT_USER_TURNS_PER_DAY` | `20` | free tier; paid tier later |
+| `CHAT_FREE_TURNS_PER_DAY`, `CHAT_PAID_TURNS_PER_DAY` | `10`, `100` | daily questions per plan |
 | `CHAT_USER_TURNS_PER_MINUTE` | `4` | |
 | `CHAT_USER_OPTIMISER_PER_HOUR` | `20` | |
 | `CHAT_GLOBAL_DAILY_COST_USD` | `2.00` | soft global cap (§11.4) |
@@ -940,7 +940,7 @@ The repo already has slowapi limits (hard-coded per route; the `guest_rate_limit
 |---|---|---|---|
 | Chat available | **No** in v1 (`CHAT_GUEST_ENABLED=false`): show the chat as a locked teaser | Yes, general (no personalised tools: they return `NO_TEAM_SAVED`) | Yes, full |
 | Why | cost abuse, no identity for caps, anonymous traffic is the injection/abuse surface | | |
-| Turns/day | n/a | 10 (`CHAT_USER_TURNS_PER_DAY_NOTEAM`) | 20 (`CHAT_USER_TURNS_PER_DAY`) |
+| Turns/day | n/a | 10 free, 100 paid | 10 free, 100 paid |
 | Turns/min | n/a | 4 | 4 |
 | Optimiser calls/hour | n/a | 0 | 20 |
 | Max concurrent turns | n/a | 1 | 1 |
@@ -957,7 +957,7 @@ If you later enable guests (Q2): IP-keyed (slowapi) 3 turns/day, no tools beyond
 6. Kill switch `CHAT_ENABLED` and an auto-trip: if >30% of the last 20 turns errored, disable for 5 min (circuit breaker, §13).
 7. Alerts (Sentry message or email) at 50/80/100% of the global cap.
 
-Paid tiers (future): raise `CHAT_USER_TURNS_PER_DAY`, enable longer horizon optimiser and larger history. Plumb the tier through a single `ChatLimits` object so changing it is data, not code.
+Paid tiers (future): enable longer horizon optimiser and larger history. The tier goes through `AccountLimits` in `fplcore/limits.py` so changing it is data, not code.
 
 ---
 

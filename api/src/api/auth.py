@@ -6,7 +6,7 @@ from uuid import UUID
 
 import httpx
 import jwt
-from fastapi import Depends, Header, HTTPException
+from fastapi import Depends, Header, HTTPException, Request
 from jwt import PyJWKClient
 from psycopg import Connection
 
@@ -70,7 +70,14 @@ def _bearer(authorization: str | None) -> str | None:
     return value
 
 
+def mark_super_user(request: Request, claims: dict[str, Any], settings: Settings) -> bool:
+    """Use the signed top-level email claim. `user_metadata` is editable by the user."""
+    request.state.super_user = settings.is_super_user(claims.get("email"))
+    return request.state.super_user
+
+
 def current_user(
+    request: Request,
     authorization: str | None = Header(default=None),
     settings: Settings = Depends(get_settings_dep),
     conn: Connection = Depends(db_conn),
@@ -99,10 +106,11 @@ def current_user(
                 [user_id],
             )
     conn.commit()
-    return {"id": user_id, "claims": payload}
+    return {"id": user_id, "claims": payload, "super_user": mark_super_user(request, payload, settings)}
 
 
 def optional_user(
+    request: Request,
     authorization: str | None = Header(default=None),
     settings: Settings = Depends(get_settings_dep),
     conn: Connection = Depends(db_conn),
@@ -111,6 +119,6 @@ def optional_user(
     if not token:
         return None
     try:
-        return current_user(authorization, settings, conn)
+        return current_user(request, authorization, settings, conn)
     except HTTPException:
         return None

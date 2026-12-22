@@ -43,6 +43,7 @@ async function ChatLoader({ searchParams }: { searchParams: PageProps<"/chat">["
     <ChatWorkspace
       key={active?.thread.id ?? (threadResult?.status === "missing" ? "missing" : "draft")}
       threads={threadsResult.threads}
+      gameweek={threadsResult.gameweek}
       thread={active?.thread ?? null}
       messages={active?.messages ?? []}
       usage={usage}

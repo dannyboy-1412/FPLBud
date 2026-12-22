@@ -36,6 +36,8 @@ export type StoredThread = {
   title: string | null;
   message_count: number;
   updated_at: string | null;
+  /** Gameweek being planned when the chat was last used. Only the thread list sends it. */
+  gameweek: number | null;
 };
 
 export type StoredMessage = {
@@ -235,6 +237,7 @@ export function threadFrom(value: unknown): StoredThread | null {
     title: typeof row.title === "string" ? row.title : null,
     message_count: typeof row.message_count === "number" ? row.message_count : 0,
     updated_at: typeof row.updated_at === "string" ? row.updated_at : null,
+    gameweek: typeof row.gameweek === "number" ? row.gameweek : null,
   };
 }
 

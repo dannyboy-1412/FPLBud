@@ -1,14 +1,22 @@
 import { describe, expect, it } from "vitest";
-import { clockTime, threadBucket, threadTitle } from "./stamps";
+import { clockTime, groupByGameweek, threadTitle } from "./stamps";
 
 describe("chat stamps", () => {
-  const sunday = new Date("2026-11-01T12:00:00Z");
+  it("groups chats under this gameweek, the two before it, then the rest", () => {
+    const threads = [17, 17, 16, 15, 14, 3, null].map((gameweek, id) => ({ id, gameweek }));
+    const summary = groupByGameweek(threads, 17).map((group) => [group.label, group.threads.map((item) => item.id)]);
+    expect(summary).toEqual([
+      ["Gameweek 17", [0, 1]],
+      ["Gameweek 16", [2]],
+      ["Gameweek 15", [3]],
+      ["Earlier gameweeks", [4, 5, 6]],
+    ]);
+  });
 
-  it("groups a thread by the London calendar", () => {
-    expect(threadBucket("2026-11-01T08:00:00Z", sunday)).toBe("today");
-    expect(threadBucket("2026-10-31T12:00:00Z", sunday)).toBe("week");
-    expect(threadBucket("2026-10-20T12:00:00Z", sunday)).toBe("earlier");
-    expect(threadBucket("2026-06-01T23:30:00Z", new Date("2026-06-02T10:00:00Z"))).toBe("today");
+  it("leaves out gameweeks with no chats", () => {
+    expect(groupByGameweek([{ gameweek: 1 }], 1).map((group) => group.label)).toEqual(["Gameweek 1"]);
+    expect(groupByGameweek([{ gameweek: null }], null).map((group) => group.label)).toEqual(["Earlier gameweeks"]);
+    expect(groupByGameweek([], 17)).toEqual([]);
   });
 
   it("prints the clock in London", () => {

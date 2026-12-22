@@ -2,6 +2,7 @@ import asyncio
 import json
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from fastapi import FastAPI
@@ -331,3 +332,22 @@ async def test_prepare_does_not_wait_for_a_title(monkeypatch: pytest.MonkeyPatch
     await asyncio.wait_for(started.wait(), timeout=1)
     release.set()
     await asyncio.gather(*runtime._title_tasks)
+
+
+def test_thread_list_places_each_chat_in_a_gameweek(monkeypatch: pytest.MonkeyPatch) -> None:
+    runtime, _opens, _script = _wire(monkeypatch, _start)
+    now = datetime.now(UTC)
+    gameweeks = [
+        {"id": 9, "deadline_time": now - timedelta(days=3)},
+        {"id": 10, "deadline_time": now + timedelta(days=4)},
+    ]
+    rows = [
+        {"id": THREAD, "title": "New", "message_count": 2, "updated_at": now},
+        {"id": THREAD, "title": "Old", "message_count": 2, "updated_at": now - timedelta(days=5)},
+    ]
+    monkeypatch.setattr(chat.chat_repo, "list_threads", lambda *_a, **_k: rows)
+    monkeypatch.setattr(chat.stats_repo, "current_gameweeks", lambda *_a, **_k: gameweeks)
+    with TestClient(_app(runtime)) as client:
+        body = client.get("/chat/threads", headers=_auth("thread-list-aaaa")).json()
+    assert body["gameweek"] == 10
+    assert [thread["gameweek"] for thread in body["threads"]] == [10, 9]

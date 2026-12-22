@@ -91,12 +91,12 @@ describe("chat sse", () => {
 
   it("replaces a provisional thread title and leaves the others", () => {
     const threads = [
-      { id: "a", title: "should i captain haaland", message_count: 1, updated_at: null },
-      { id: "b", title: "Bench order", message_count: 4, updated_at: null },
+      { id: "a", title: "should i captain haaland", message_count: 1, updated_at: null, gameweek: 10 },
+      { id: "b", title: "Bench order", message_count: 4, updated_at: null, gameweek: 10 },
     ];
     expect(applyThreadTitle(threads, "a", " Haaland vs Salah Captaincy ")).toEqual([
-      { id: "a", title: "Haaland vs Salah Captaincy", message_count: 1, updated_at: null },
-      { id: "b", title: "Bench order", message_count: 4, updated_at: null },
+      { id: "a", title: "Haaland vs Salah Captaincy", message_count: 1, updated_at: null, gameweek: 10 },
+      { id: "b", title: "Bench order", message_count: 4, updated_at: null, gameweek: 10 },
     ]);
     expect(applyThreadTitle(threads, "a", "   ")).toBe(threads);
     expect(applyThreadTitle(threads, "a", "should i captain haaland")).toBe(threads);

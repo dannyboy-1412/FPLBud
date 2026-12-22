@@ -7,7 +7,7 @@ from typing import get_args
 from pydantic import BaseModel, ConfigDict
 
 from api.chat.tools import tool_set
-from api.chat.tools.fixtures import build_ticker
+from api.chat.tools.fixtures import _team_view, build_ticker
 from api.chat.tools.insights import InsightArgs, get_insights
 from api.chat.tools.market import MarketArgs, get_market_movers
 from api.chat.tools.plan import shape_saved_plan
@@ -297,3 +297,19 @@ async def test_the_model_chooses_its_reads_and_skill_in_one_round() -> None:
     assert all(message.role != "tool" for message in first_call), "nothing runs before the model chooses"
     skill_reply = next(m for m in llm.seen[1] if m.role == "tool" and m.tool_call_id == "c2")
     assert "Captaincy" in skill_reply.content
+
+
+def test_team_fixtures_say_which_club_is_at_home() -> None:
+    row = {
+        "id": 169,
+        "event": 17,
+        "team_h": 15,
+        "team_a": 13,
+        "home_short": "NEW",
+        "away_short": "MCI",
+        "team_h_difficulty": 4,
+        "team_a_difficulty": 3,
+    }
+    fixture = _team_view([row], [17], None)["fixtures"][0]
+    assert fixture["match"] == "NEW at home to MCI"
+    assert (fixture["home"], fixture["away"]) == ("NEW", "MCI")

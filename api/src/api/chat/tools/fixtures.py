@@ -43,7 +43,10 @@ def _run(ctx: ToolContext, args: BaseModel, conn: Any) -> ToolResult:
         _team_view(rows, gws, parsed.team_id),
         as_of=lookup_as_of(conn),
         data_version=ctx.data_version,
-        notes=["Unscheduled fixtures have no gameweek yet."],
+        notes=[
+            "The home club hosts and the away club travels. Check which side a player's club is on.",
+            "Unscheduled fixtures have no gameweek yet.",
+        ],
     )
 
 
@@ -104,6 +107,7 @@ def _team_view(rows: list[dict[str, Any]], gws: list[int], team_id: int | None) 
             {
                 "id": int(row["id"]),
                 "gw": int(event) if event is not None else None,
+                "match": f"{row['home_short']} at home to {row['away_short']}",
                 "home": row["home_short"],
                 "away": row["away_short"],
                 "home_fdr": int(row["team_h_difficulty"]),

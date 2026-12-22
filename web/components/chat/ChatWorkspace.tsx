@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { useRouter } from "next/navigation";
+import { useSearchParams } from "next/navigation";
 import { Composer } from "@/components/chat/Composer";
 import { Conversation } from "@/components/chat/Conversation";
 import { PromptChips } from "@/components/chat/EmptyBriefing";
@@ -15,6 +15,7 @@ import {
   pushSse,
   reduceTurn,
   bubbleFromStored,
+  isOpenChat,
   serverTitleIsReady,
   TITLE_POLL_MS,
   type ChatBubble,
@@ -48,7 +49,7 @@ export function ChatWorkspace({
   missing: boolean;
   teamPromise: Promise<BriefingSquad | null>;
 }) {
-  const router = useRouter();
+  const requestedId = useSearchParams().get("t");
   const [notebook, setNotebook] = useState(threads);
   const [threadId, setThreadId] = useState<string | null>(thread?.id ?? null);
   const [bubbles, setBubbles] = useState<ChatBubble[]>(() => messages.map(bubbleFromStored));
@@ -138,6 +139,14 @@ export function ChatWorkspace({
     watchTitle(id, shown);
   }, []);
 
+  // Starting a chat, or a new one, changes the address without a page load, so the
+  // router can later restore this screen for an address that names another chat.
+  useEffect(() => {
+    if ((!missing || fresh) && !isOpenChat(new URL(window.location.href).searchParams.get("t"), threadId)) {
+      window.location.reload();
+    }
+  }, [requestedId]);
+
   function stop() {
     if (!busyRef.current) return;
     genRef.current += 1;
@@ -164,12 +173,8 @@ export function ChatWorkspace({
     const cleared = emptyTurn();
     liveRef.current = cleared;
     setLive(cleared);
-    const url = new URL(window.location.href);
-    if (url.searchParams.has("t")) {
-      url.searchParams.delete("t");
-      window.history.replaceState(window.history.state, "", `${url.pathname}${url.search}`);
-    }
-    router.push("/chat");
+    // Not a router push: that remounts the page when it lands and drops anything typed meanwhile.
+    if (window.location.search) window.history.pushState(null, "", "/chat");
     composerRef.current?.focus();
   }
 
@@ -434,7 +439,8 @@ function rememberThread(id: string) {
   const url = new URL(window.location.href);
   if (url.searchParams.get("t") === id) return;
   url.searchParams.set("t", id);
-  window.history.replaceState(window.history.state, "", `${url.pathname}${url.search}`);
+  // Next only learns about the new address when the state passed in is not its own.
+  window.history.replaceState(null, "", `${url.pathname}${url.search}`);
 }
 
 function isAbort(err: unknown): boolean {

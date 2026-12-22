@@ -228,6 +228,13 @@ export function applyThreadTitle(threads: StoredThread[], id: string, title: str
   return threads.map((thread) => (thread.id === id ? { ...thread, title: next } : thread));
 }
 
+/** Whether the chat named in the address is the one open. An address that is not a chat id counts as a match. */
+export function isOpenChat(requested: string | null, openId: string | null): boolean {
+  if (!requested?.trim()) return openId == null;
+  const id = requested.replace(/[^0-9a-f]/gi, "").toLowerCase();
+  return id.length !== 32 || id === openId?.replaceAll("-", "").toLowerCase();
+}
+
 export function threadFrom(value: unknown): StoredThread | null {
   if (!value || typeof value !== "object") return null;
   const row = value as Record<string, unknown>;

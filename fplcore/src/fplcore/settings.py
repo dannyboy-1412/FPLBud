@@ -82,14 +82,19 @@ class Settings(BaseSettings):
     chat_price_input_per_mtok: float | None = None
     chat_price_output_per_mtok: float | None = None
     chat_price_cached_per_mtok: float | None = None
-    chat_max_tool_rounds: int = 6
-    chat_max_tool_calls: int = 12
-    chat_turn_timeout_seconds: float = 60
-    chat_max_output_tokens: int = 1200
-    chat_turn_input_token_cap: int = 40_000
+    chat_max_tool_rounds: int = 10
+    chat_max_tool_calls: int = 24
+    chat_turn_timeout_seconds: float = 120
+    chat_max_output_tokens: int = 6000
+    chat_turn_input_token_cap: int = 160_000
     chat_max_input_chars: int = 1500
-    chat_history_token_budget: int = 6000
-    chat_tool_result_token_cap: int = 1500
+    chat_history_token_budget: int = 16_000
+    chat_tool_result_token_cap: int = 3000
+    # Reasoning effort for the chat model: none, minimal, low, medium or high. Blank sends none
+    # and leaves the provider default. The model's reasoning is carried across tool rounds.
+    chat_reasoning_effort: str = "medium"
+    # search_news: a web search sub-call for team news newer than the FPL flags.
+    chat_web_search_enabled: bool = True
     chat_max_concurrent_turns: int = 4
     chat_user_turns_per_day: int = 20
     chat_user_turns_per_day_noteam: int = 10

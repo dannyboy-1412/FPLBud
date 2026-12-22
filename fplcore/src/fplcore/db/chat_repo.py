@@ -17,7 +17,9 @@ MEMORY_KEYS = frozenset(
         "notes_short",
     }
 )
-STALE_RUNNING_SECONDS = 120
+# Longer than CHAT_TURN_TIMEOUT_SECONDS plus the closing answer and repair passes, so a slow turn
+# is not marked abandoned while it is still running.
+STALE_RUNNING_SECONDS = 300
 
 
 def _json(value: Any) -> Json | None:

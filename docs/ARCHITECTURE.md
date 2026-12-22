@@ -294,6 +294,8 @@ The loop lives in `fplcore/chat` and does not import FastAPI. `api/chat` builds 
 
 Tools are read-only except `save_preference`, which only proposes a row until `POST /chat/memory/confirm`. Projections, legality and hit maths come from the existing optimiser, `fplcore/rules.py` and the metrics. The model explains. Answers are checked against the tool results before `message.final`.
 
+One turn is a single agent with every tool on every round (`fplcore/chat/loop.py`). Nothing runs before the model chooses. It calls independent reads in parallel, keeps going until it answers without a tool call, and only loses the tools when a budget runs out. `CHAT_REASONING_EFFORT` asks the model to reason first; its reasoning blocks go back on the assistant message of each later round in the same turn, and are never stored or shown. The system prompt carries a one-line index of FPL playbooks in `fplcore/chat/skills/*.md`; `load_skill` returns the full method when a question needs it. `calculate` does arithmetic so a derived figure passes the grounding check, and `search_news` runs one web-search sub-call for team news newer than the FPL flags. See `docs/CHAT_AGENT_ARCHITECTURE.md`.
+
 The stream route uses `chat_user`, which closes its database connection before the first byte. It does not use `deps.db_conn`, because that dependency holds a pooled connection until the response finishes.
 
 | Method & path | Purpose |
@@ -368,5 +370,7 @@ Next.js middleware redirects `/onboarding`, `/dashboard` and `/settings` to `/lo
 | `CHAT_LLM_API_KEY`, `CHAT_LLM_BASE_URL`, `CHAT_LLM_FALLBACK_MODEL` | api | Key and endpoint for the model named by `CHAT_MODEL`. Separate from `LLM_DAILY_CALL_CAP` |
 | `CHAT_USER_TURNS_PER_DAY`, `CHAT_USER_TURNS_PER_DAY_NOTEAM` | api | Daily question caps (20 with a saved team, 10 without) |
 | `CHAT_GLOBAL_DAILY_USD`, `CHAT_USER_OPTIMISER_PER_HOUR` | api | Spend cap and optimiser cap |
+| `CHAT_REASONING_EFFORT` | api | none, minimal, low, medium (default) or high. Reasoning tokens count against `CHAT_MAX_OUTPUT_TOKENS` |
+| `CHAT_WEB_SEARCH_ENABLED` | api | Offers `search_news` to the chat model (default true). Each search is one extra model call, at most 3 per question |
 
 The GitHub Actions ingest workflow needs `DATABASE_URL`, `FPL_*`, `AGENT_*` and `SENTRY_DSN` as repository secrets.

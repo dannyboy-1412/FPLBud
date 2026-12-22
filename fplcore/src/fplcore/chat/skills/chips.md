@@ -1,0 +1,31 @@
+---
+name: chips
+description: Wildcard, Free Hit, Bench Boost and Triple Captain timing, and blank or double gameweek planning.
+---
+# Chips
+
+## Method
+Each half of the season has its own Wildcard, Free Hit, Bench Boost and Triple Captain. A chip that
+is not used in its half is lost, so late in a half the question becomes "which week", not "whether".
+
+- Wildcard: use it when four or more transfers are needed to fix the squad, before a run of fixture
+  swings, or to set up a Bench Boost the week after. Not for one or two moves.
+- Free Hit: use it in a blank gameweek where many starters have no match, or for a large double
+  gameweek when the squad has few doubles. The squad reverts afterwards, so build it for one week only.
+- Bench Boost: use it when all 15 have a fixture, ideally a double gameweek with a strong bench.
+  A weak bench makes it worth little.
+- Triple Captain: use it for a nailed premium with a double gameweek or the season's best fixture.
+- Do not stack two chips in one week. Plan the order: a Wildcard before a Bench Boost works; a Free
+  Hit in a blank keeps the main squad for the double that follows.
+- Chip timing in FPLBud is a heuristic. Say so when the call is close.
+
+## Tools
+- get_plan_suggestions returns chip advice for this squad.
+- get_fixtures(view, gameweeks) with view ticker shows blanks and doubles ahead.
+- chips available and used come from CONTEXT.
+- explain_topic(topic) with topic chips for the rules.
+- review_my_squad shows blank and double exposure for the current squad.
+
+## Answer
+Name the chip and the week, or "Hold it" and the week you would use it instead. Give the one
+reason (blank count, double count, bench strength) and what would change the call.

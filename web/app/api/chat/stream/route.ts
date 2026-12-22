@@ -1,6 +1,7 @@
 import { createClient } from "@/lib/supabase/server";
 
-export const maxDuration = 60;
+// A turn may use CHAT_TURN_TIMEOUT_SECONDS (120) and then still write and check its answer.
+export const maxDuration = 300;
 
 const API_URL = (process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000").replace(/\/$/, "");
 

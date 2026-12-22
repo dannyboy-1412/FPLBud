@@ -42,7 +42,7 @@ _TOOL_CLAUSE = re.compile(
     re.IGNORECASE,
 )
 _SNAKE_TOOL = re.compile(
-    r"\b(?:get|evaluate|find|review|resolve|search|compare|explain|save|run)_[a-z0-9]+(?:_[a-z0-9]+)*\b"
+    r"\b(?:get|evaluate|find|review|resolve|search|compare|explain|save|run|analyse|rank|load)_[a-z0-9]+(?:_[a-z0-9]+)*\b"
 )
 _MEMBERSHIP_NAME = re.compile(
     r"\b(?:have|got|own)\s+(.+?)\s+in\s+my\s+(?:team|squad)\b",
@@ -119,9 +119,10 @@ _NAME_STOP = frozenset(
     }
 )
 
-MAX_ANSWER_CHARS = 2600
+MAX_ANSWER_CHARS = 5200
 NAME_LIMIT = 40
 NEWS_LIMIT = 200
+LONG_TEXT_LIMIT = 2400
 
 
 @dataclass
@@ -159,8 +160,17 @@ def sanitise_text(value: str, *, limit: int = NEWS_LIMIT) -> tuple[str, bool]:
     return cleaned, suspected
 
 
-def sanitise_tree(value: Any, *, name_limit: int = NAME_LIMIT) -> tuple[Any, bool]:
-    """Sanitise every string in a tool payload. Short keys that look like names use a tighter cap."""
+def sanitise_tree(
+    value: Any,
+    *,
+    name_limit: int = NAME_LIMIT,
+    long_keys: frozenset[str] = frozenset(),
+) -> tuple[Any, bool]:
+    """Sanitise every string in a tool payload. Short keys that look like names use a tighter cap.
+
+    Keys in long_keys hold prose a tool means the model to read whole, such as a news summary.
+    They are still stripped of links and markup, but keep up to LONG_TEXT_LIMIT characters.
+    """
     suspected = False
     if isinstance(value, str):
         limit = name_limit if len(value) <= name_limit + 20 else NEWS_LIMIT
@@ -169,20 +179,25 @@ def sanitise_tree(value: Any, *, name_limit: int = NAME_LIMIT) -> tuple[Any, boo
     if isinstance(value, list):
         items = []
         for item in value:
-            cleaned, hit = sanitise_tree(item, name_limit=name_limit)
+            cleaned, hit = sanitise_tree(item, name_limit=name_limit, long_keys=long_keys)
             suspected = suspected or hit
             items.append(cleaned)
         return items, suspected
     if isinstance(value, dict):
         cleaned_dict: dict[str, Any] = {}
         for key, item in value.items():
-            limit = NEWS_LIMIT if key in {"news", "detail", "text", "message", "hint"} else name_limit
+            if key in long_keys:
+                limit = LONG_TEXT_LIMIT
+            elif key in {"news", "detail", "text", "message", "hint", "read", "note"}:
+                limit = NEWS_LIMIT
+            else:
+                limit = name_limit
             if isinstance(item, str):
-                text, hit = sanitise_text(item, limit=limit if key != "news" else NEWS_LIMIT)
+                text, hit = sanitise_text(item, limit=limit)
                 suspected = suspected or hit
                 cleaned_dict[str(key)] = text
             else:
-                nested, hit = sanitise_tree(item, name_limit=name_limit)
+                nested, hit = sanitise_tree(item, name_limit=name_limit, long_keys=long_keys)
                 suspected = suspected or hit
                 cleaned_dict[str(key)] = nested
         return cleaned_dict, suspected
@@ -431,13 +446,20 @@ def collect_numbers(payload: Any) -> tuple[set[str], set[float], set[float]]:
                 prices.add(node)
         elif isinstance(node, dict):
             for child_key, child in node.items():
-                walk(child, str(child_key))
+                # Gameweeks read off the web are quotable as gameweeks, never as points.
+                if child_key != "reported_gameweeks":
+                    walk(child, str(child_key))
         elif isinstance(node, list):
             for child in node:
                 walk(child, key)
 
     walk(payload)
     return raw, prices, floats
+
+
+def figures_in_text(text: str) -> set[float]:
+    """Every number written in FPLBud's own CONTEXT block."""
+    return {float(raw) for raw in re.findall(r"\d+(?:\.\d+)?", text)}
 
 
 _GW_KEYS = {"gw", "from_gw", "to_gw"}
@@ -663,7 +685,7 @@ class GroundingFinaliser:
         except Exception:
             return _fallback(corpus, report.as_dicts())
         repaired = grounding_check(turn.text, corpus, names_by_id=directory)
-        if repaired.hard_fail or _needs_repair(repaired):
+        if not repaired.text or repaired.hard_fail or _needs_repair(repaired):
             final = _fallback(corpus, report.as_dicts() + repaired.as_dicts())
             final.extra_input_tokens = turn.usage.input_tokens
             final.extra_output_tokens = turn.usage.output_tokens

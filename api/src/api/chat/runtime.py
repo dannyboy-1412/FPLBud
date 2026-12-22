@@ -324,6 +324,7 @@ class ChatRuntime:
         started = time.perf_counter()
         first_token: int | None = None
         meter = Usage()
+        tool_spend = Usage()
         finished = False
         outcome: LoopFinished | None = None
         failed: LoopFailed | None = None
@@ -336,6 +337,7 @@ class ChatRuntime:
                 model=self.cfg.model,
             )
             ctx = _tool_context(prepared, self.settings)
+            ctx.spend = tool_spend
             proposals: list[MemoryProposalEvent] = []
 
             async def on_round(assistant: Message, tool_messages: list[Message]) -> None:
@@ -366,7 +368,7 @@ class ChatRuntime:
                 yield item
             if failed is not None:
                 self.breaker.record(False)
-                await asyncio.to_thread(self._fail, prepared, failed, meter)
+                await asyncio.to_thread(self._fail, prepared, failed, meter, tool_spend)
                 yield ErrorEvent(
                     code=failed.code,
                     message=failed.message,
@@ -378,13 +380,13 @@ class ChatRuntime:
             if outcome is None:
                 failed = LoopFailed("UNAVAILABLE", "Chat is unavailable right now.", True, meter)
                 self.breaker.record(False)
-                await asyncio.to_thread(self._fail, prepared, failed, meter)
+                await asyncio.to_thread(self._fail, prepared, failed, meter, tool_spend)
                 yield ErrorEvent(code="UNAVAILABLE", message=failed.message, retryable=True, turns_left_today=prepared.turns_left)
                 yield DoneEvent(turn_id=prepared.turn_id, status="error")
                 return
             self.breaker.record(True)
             message_id = await asyncio.to_thread(
-                self._complete, prepared, outcome, meter, started, first_token
+                self._complete, prepared, outcome, meter, tool_spend, started, first_token
             )
             finished = True
             await asyncio.to_thread(_note_spend, self, prepared.user_id)
@@ -403,7 +405,7 @@ class ChatRuntime:
             yield DoneEvent(turn_id=prepared.turn_id, status="fallback" if outcome.grounding == "fallback" else "ok")
         except (asyncio.CancelledError, GeneratorExit):
             if not finished:
-                await asyncio.to_thread(self._abandon, prepared, meter)
+                await asyncio.to_thread(self._abandon, prepared, meter, tool_spend)
             raise
         finally:
             logger.info(
@@ -429,11 +431,11 @@ class ChatRuntime:
         prepared: Prepared,
         outcome: LoopFinished,
         meter: Usage,
+        tool_spend: Usage,
         started: float,
         first_token: int | None,
     ) -> int:
-        usage = outcome.usage
-        cost = _cost(usage, self.settings)
+        usage, cost = _turn_spend(meter, tool_spend, self.settings)
         status = "fallback" if outcome.grounding == "fallback" else "ok"
         with self.open_conn() as conn:
             return chat_repo.complete_turn(
@@ -458,29 +460,30 @@ class ChatRuntime:
                 error_code=outcome.error_code,
             )
 
-    def _fail(self, prepared: Prepared, failed: LoopFailed, meter: Usage) -> None:
-        del meter
+    def _fail(self, prepared: Prepared, failed: LoopFailed, meter: Usage, tool_spend: Usage) -> None:
+        usage, cost = _turn_spend(meter, tool_spend, self.settings)
         with self.open_conn() as conn:
             chat_repo.fail_turn(
                 conn,
                 prepared.turn_id,
                 user_id=prepared.user_id,
                 error_code=failed.code,
-                input_tokens=failed.usage.input_tokens,
-                output_tokens=failed.usage.output_tokens,
-                cost_usd=_cost(failed.usage, self.settings),
+                input_tokens=usage.input_tokens,
+                output_tokens=usage.output_tokens,
+                cost_usd=cost,
             )
 
-    def _abandon(self, prepared: Prepared, meter: Usage) -> None:
+    def _abandon(self, prepared: Prepared, meter: Usage, tool_spend: Usage) -> None:
+        usage, cost = _turn_spend(meter, tool_spend, self.settings)
         with self.open_conn() as conn:
             chat_repo.abandon_turn(
                 conn,
                 prepared.turn_id,
                 user_id=prepared.user_id,
-                input_tokens=meter.input_tokens,
-                output_tokens=meter.output_tokens,
-                cached_tokens=meter.cached_tokens,
-                cost_usd=_cost(meter, self.settings),
+                input_tokens=usage.input_tokens,
+                output_tokens=usage.output_tokens,
+                cached_tokens=usage.cached_tokens,
+                cost_usd=cost,
             )
 
 
@@ -508,6 +511,7 @@ def cfg_from(settings: Settings) -> ChatCfg:
         tool_result_hard_cap=max(settings.chat_tool_result_token_cap * 2, 3000),
         model=settings.resolved_chat_model,
         fallback_model=settings.chat_llm_fallback_model,
+        reasoning_effort=settings.chat_reasoning_effort,
     )
 
 
@@ -521,6 +525,7 @@ def build_chat_runtime(settings: Settings, pool: ConnectionPool) -> ChatRuntime:
         fallback_model=settings.chat_llm_fallback_model,
         timeout=settings.chat_turn_timeout_seconds,
         site_url=settings.next_public_site_url,
+        reasoning_effort=settings.chat_reasoning_effort,
     )
     return ChatRuntime(
         settings=settings,
@@ -623,6 +628,15 @@ def _tokens(usage: Usage) -> dict[str, int]:
         "output": usage.output_tokens,
         "cached": usage.cached_tokens,
     }
+
+
+def _turn_spend(meter: Usage, tool_spend: Usage, settings: Settings) -> tuple[Usage, float | None]:
+    """Everything the turn bought: each model call, the repair pass, and calls tools made."""
+    total = Usage()
+    total.add(meter)
+    total.add(tool_spend)
+    costs = [cost for cost in (_cost(meter, settings), _cost(tool_spend, settings)) if cost is not None]
+    return total, sum(costs) if costs else None
 
 
 def _cost(usage: Usage, settings: Settings) -> float | None:

@@ -16,6 +16,7 @@ from api.chat.tools.leaders import rank_players
 from api.chat.tools.lineup import get_best_lineup
 from api.chat.tools.market import get_market_movers
 from api.chat.tools.my_team import get_my_team
+from api.chat.tools.news import search_news
 from api.chat.tools.plan import evaluate_transfers, get_plan_suggestions, run_transfer_optimiser
 from api.chat.tools.player import get_player
 from api.chat.tools.preference import save_preference
@@ -27,7 +28,9 @@ from api.chat.tools.rules import explain_topic
 from api.chat.tools.search import search_players
 from api.chat.tools.team_results import get_team_results
 from api.chat.tools.team_stats import analyse_matchup, get_team_stats
+from fplcore.chat.calc import calculate
 from fplcore.chat.registry import BoundTool, ToolRegistry
+from fplcore.chat.skills import load_skill
 from fplcore.db import chat_repo
 from fplcore.settings import Settings
 
@@ -61,6 +64,9 @@ def tool_set() -> list[BoundTool]:
         analyse_matchup,
         get_team_stats,
         rank_players,
+        load_skill,
+        calculate,
+        search_news,
     ]
 
 
@@ -70,12 +76,17 @@ def build_registry(
     *,
     db_slots: int,
 ) -> ToolRegistry:
+    tools = [
+        tool
+        for tool in tool_set()
+        if settings.chat_web_search_enabled or tool.name != search_news.name
+    ]
     return ToolRegistry(
-        tool_set(),
+        tools,
         open_conn=open_conn,
         db_slots=db_slots,
         optimiser_slots=1,
-        max_optimiser_calls=2,
+        max_optimiser_calls=3,
         result_soft_cap=settings.chat_tool_result_token_cap,
         result_hard_cap=max(settings.chat_tool_result_token_cap * 2, 3000),
         record_span=_span(settings),

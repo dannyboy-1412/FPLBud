@@ -55,13 +55,56 @@ def _usage(raw: dict[str, Any] | None) -> Usage:
         return Usage()
     details = raw.get("prompt_tokens_details") or {}
     cached = details.get("cached_tokens", raw.get("cached_tokens", 0)) or 0
+    completion = raw.get("completion_tokens_details") or {}
+    reasoning = completion.get("reasoning_tokens", 0) if isinstance(completion, dict) else 0
     cost = raw.get("cost")
     return Usage(
         input_tokens=int(raw.get("prompt_tokens") or raw.get("input_tokens") or 0),
         output_tokens=int(raw.get("completion_tokens") or raw.get("output_tokens") or 0),
         cached_tokens=int(cached),
         cost_usd=float(cost) if cost is not None else None,
+        reasoning_tokens=int(reasoning or 0),
     )
+
+
+_REASONING_TEXT_KEYS = ("text", "summary", "data")
+
+
+def merge_reasoning(slots: dict[int, dict[str, Any]], items: Any) -> None:
+    """Fold streamed reasoning_details chunks into whole blocks, keyed by their index.
+
+    The provider streams each block in pieces. Text-like fields are concatenated and every other
+    field keeps its latest non-null value, so the blocks can be sent back exactly as produced.
+    """
+    if not isinstance(items, list):
+        return
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        index = item.get("index")
+        if not isinstance(index, int):
+            index = _guess_slot(slots, item)
+        slot = slots.setdefault(index, {})
+        for key, value in item.items():
+            if key in _REASONING_TEXT_KEYS and isinstance(value, str):
+                slot[key] = str(slot.get(key) or "") + value
+            elif value is not None or key not in slot:
+                slot[key] = value
+
+
+def _guess_slot(slots: dict[int, dict[str, Any]], item: dict[str, Any]) -> int:
+    if slots:
+        last = max(slots)
+        previous = slots[last]
+        same_id = item.get("id") is None or item.get("id") == previous.get("id")
+        if previous.get("type") == item.get("type") and same_id:
+            return last
+        return last + 1
+    return 0
+
+
+def _reasoning_blocks(slots: dict[int, dict[str, Any]]) -> list[dict[str, Any]]:
+    return [slots[index] for index in sorted(slots)]
 
 
 def _finish(raw: str | None, *, has_tools: bool) -> FinishReason:
@@ -111,6 +154,10 @@ class OpenAICompatClient:
 
     Retries a failed call only before the first text or tool-call delta. A second
     failure uses the fallback model once. Authorization headers are never logged.
+
+    With a reasoning effort set, the request asks the provider to think before it answers and
+    returns the reasoning blocks on the ModelTurn. The loop sends them back on the assistant
+    message of the next round, so the model keeps its plan across tool calls.
     """
 
     def __init__(
@@ -124,11 +171,13 @@ class OpenAICompatClient:
         site_url: str = "http://localhost:3000",
         transport: httpx.AsyncBaseTransport | None = None,
         sleeper: Sleeper | None = None,
+        reasoning_effort: str = "",
     ) -> None:
         self.api_key = api_key
         self.model = model
         self.fallback_model = fallback_model
         self.site_url = site_url
+        self.reasoning_effort = reasoning_effort.strip().lower()
         self._sleeper = sleeper
         self._client = httpx.AsyncClient(
             base_url=base_url.rstrip("/") + "/",
@@ -203,13 +252,18 @@ class OpenAICompatClient:
         payload: dict[str, Any] = {
             "model": model,
             "messages": [message.to_api() if hasattr(message, "to_api") else message for message in messages],
-            "temperature": temperature,
             "max_tokens": max_tokens,
             "stream": True,
             "stream_options": {"include_usage": True},
         }
+        if self.reasoning_effort and self.reasoning_effort != "none":
+            # Reasoning models fix their own sampling, so temperature is left out.
+            payload["reasoning"] = {"effort": self.reasoning_effort}
+        else:
+            payload["temperature"] = temperature
         if tools:
             payload["tools"] = tools
+            payload["parallel_tool_calls"] = True
         emitted = False
         try:
             async with self._client.stream(
@@ -228,6 +282,7 @@ class OpenAICompatClient:
                     )
                 text_parts: list[str] = []
                 slots: dict[int, dict[str, str]] = {}
+                thinking: dict[int, dict[str, Any]] = {}
                 finish: str | None = None
                 usage = Usage()
                 async for line in response.aiter_lines():
@@ -251,6 +306,7 @@ class OpenAICompatClient:
                     if choice.get("finish_reason"):
                         finish = str(choice["finish_reason"])
                     delta = choice.get("delta") or {}
+                    merge_reasoning(thinking, delta.get("reasoning_details"))
                     content = delta.get("content")
                     if isinstance(content, str) and content:
                         emitted = True
@@ -276,7 +332,7 @@ class OpenAICompatClient:
             raise LlmError("connection failed", retryable=not emitted, emitted=emitted) from exc
         calls = _parse_calls(slots)
         text = "".join(text_parts)
-        if not text and not calls:
+        if not text and not calls and finish != "length":
             raise LlmError("empty completion", retryable=not emitted, emitted=emitted)
         return ModelTurn(
             text=text,
@@ -284,6 +340,7 @@ class OpenAICompatClient:
             finish_reason=_finish(finish, has_tools=bool(calls)),
             usage=usage,
             model=model,
+            reasoning_details=_reasoning_blocks(thinking),
         )
 
 

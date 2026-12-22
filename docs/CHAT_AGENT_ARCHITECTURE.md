@@ -1,0 +1,191 @@
+# Chat agent architecture (21 Dec 2026)
+
+How the FPLBud assistant runs a turn, what changed from the first harness, and why. The first harness
+is described in `CHATBOT_HARNESS_SPEC.md`. That spec still describes the database, SSE protocol, caps
+and grounding check accurately. This note replaces its sections on the loop, the prompt and the budgets.
+
+## 1. What the frontier assistants do
+
+These are the patterns ChatGPT, Claude and their agent SDKs share, from the vendors' published guidance.
+
+| Pattern | Where it comes from | What it means here |
+|---|---|---|
+| The model chooses every tool call; the loop ends when the model replies without one | Anthropic, *Building effective agents*; OpenAI Agents SDK runner | No code decides which tool runs first. Budgets exist only to stop a runaway turn |
+| Reasoning before acting, kept across tool calls | OpenAI reasoning models (reasoning items persisted between calls); Claude interleaved thinking; OpenRouter `reasoning_details` | The model plans, reads results, and plans again with its earlier reasoning still in context |
+| Parallel tool calls in one step | OpenAI `parallel_tool_calls`; Claude parallel tool use | Independent reads cost one wait, not three |
+| Skills: a short index always present, the full method loaded on demand | Anthropic Agent Skills (progressive disclosure) | Expert method lives in markdown files, not in an ever-longer system prompt |
+| A code tool for arithmetic | ChatGPT code interpreter; Claude code execution and programmatic tool calling | The model does not do sums in its head |
+| Web search as a tool | ChatGPT and Claude search | Answers can use news newer than the stored data |
+| Context engineering: clear old tool results before dropping turns | Anthropic, *Effective context engineering*; Claude context editing | Old payloads become stubs that say "call it again", so follow-ups keep their thread |
+| Tools written for agents: clear names, rich descriptions, actionable errors | Anthropic, *Writing effective tools for agents* | Every error carries a hint the model can act on |
+| Tool preambles and progress updates | OpenAI GPT-5 prompting guide | Status events show "Checking fixtures" while tools run |
+
+## 2. What the first harness got wrong
+
+Measured against those patterns, the first harness behaved more like a workflow than an agent.
+
+1. **No reasoning.** The client never asked for reasoning and threw away any that came back. Each
+   tool round started cold, so multi-step questions lost the plan between rounds.
+2. **A regex chose the first tool.** `prefetch.py` ran a tool before the model saw the question
+   whenever a keyword matched ("captain", "bench", "wildcard"). The model never got to plan the
+   whole answer, and mixed questions got a wrong first read.
+3. **Budgets sized for a cheap chat model, not an agent.** Six rounds with a forced answer on the
+   fifth, 1,200 output tokens (too few once reasoning shares them), a 40k input cap across the turn,
+   a 6k history budget, and tool results cut at 1,500 tokens by halving every list.
+4. **The sanitiser clipped first-party text.** Every string in a tool result was cut to 40 or 200
+   characters. The rule cards from `explain_topic` lost their second half.
+5. **One long prompt held both routing and method.** Adding expertise meant a longer system prompt
+   on every turn, whether the question needed it or not.
+6. **No arithmetic tool, so no derived figures.** The grounding check rejects any number not in a
+   tool result, and the prompt forbade arithmetic. "How much better is X over three weeks" could
+   not be answered with a number.
+7. **No news.** The FPL `news` field lags press conferences by days. "Is he fit for Saturday?" had
+   no good answer.
+8. **History lost tool results after two turns** regardless of space, and then dropped whole turns.
+
+## 3. The new turn
+
+```
+user question
+   │
+   ▼
+system prompt (role, ground rules, FPL rules, how to work, SKILLS index, tool map, answer format)
+pinned CONTEXT (squad, bank, FT, chips, deadline, MENTIONED ids)
+trimmed history
+   │
+   ▼
+┌───────────────────────── round n ──────────────────────────┐
+│ model call: all tools offered, reasoning on                │
+│   ├─ text only ──────────────► draft answer, loop ends     │
+│   └─ tool calls (parallel) ──► registry validates, caps,   │
+│        memoises, times out, sanitises, records spans       │
+│        results appended; assistant message keeps its       │
+│        reasoning_details for round n+1                     │
+└────────────────────────────────────────────────────────────┘
+   │ budget hit (calls, time, input tokens, invalid streak, rounds)
+   ▼
+one answer pass with tools removed
+   │
+   ▼
+grounding check → one repair pass → deterministic fallback
+   │
+   ▼
+message.final
+```
+
+### 3.1 Reasoning (`fplcore/chat/model.py`, `types.py`)
+
+- `CHAT_REASONING_EFFORT` (default `medium`) sends `reasoning: {effort}` to OpenRouter and leaves
+  out `temperature`, which reasoning models fix themselves.
+- Streamed `reasoning_details` chunks are folded into whole blocks by index (`merge_reasoning`) and
+  returned on `ModelTurn.reasoning_details`.
+- `Message.reasoning_details` goes back, unchanged, on the assistant message of the next round. It
+  lives only in memory for the turn: it is not written to `chat_messages` and never reaches a client.
+- A reply that spent its whole budget reasoning (`finish_reason: length`, no text) is no longer an
+  error. The loop runs one answer pass without tools.
+- Usage records `reasoning_tokens`.
+
+Live check on `openai/gpt-6-luna` (21 Dec): a captain question took three rounds. Round 1 called
+`get_captain_options` and `load_skill` together. Round 2 called `calculate` for the gap. Round 3
+answered with round 2's encrypted and summary blocks sent back. Grounding passed.
+
+### 3.2 The loop (`fplcore/chat/loop.py`)
+
+- No prefetch. The model sees every tool from the first round.
+- The loop ends when the model answers without a tool call. The tools are taken away only when the
+  call budget, the time budget, the input-token budget or two rounds of invalid calls run out.
+- When the round budget runs out, or the model returns no visible text, one final pass with the
+  tools removed turns what was gathered into an answer.
+
+### 3.3 Skills (`fplcore/chat/skills/`)
+
+Eight playbooks, each a markdown file with a `name` and a one-line `description`:
+`transfers`, `captaincy`, `chips`, `player_scouting`, `fixtures`, `squad_review`, `rank_strategy`,
+`team_news`. The system prompt carries only the index. `load_skill(name)` returns the body: the order
+an expert weighs evidence in, the tools to call, and the answer shape. Skills hold method and
+judgement, never live figures.
+
+To add expertise, add a file and its name to `SkillName`. A test checks that every
+`tool(args)` a skill names is a registered tool with those fields.
+
+### 3.4 New tools
+
+| Tool | Where | What it does |
+|---|---|---|
+| `load_skill(name)` | `fplcore/chat/skills/__init__.py` | Returns one playbook. Trusted, so never clipped |
+| `calculate(expression, label)` | `fplcore/chat/calc.py` | Safe arithmetic on an AST whitelist: numbers, `+ - * / ** %`, brackets, `abs round min max sum avg sqrt`. No names, attributes or large powers. Every figure in the sum must already be in CONTEXT or a tool result from this turn (a small count such as 3 weeks may multiply or divide one), so an invented number is refused. The result then passes the grounding check |
+| `search_news(query)` | `api/chat/tools/news.py` | One OpenRouter completion with the server-side web-search tool, asked for a dated JSON digest (summary, facts with source and date, sources by site). The main model never sees raw pages. Links are stripped. At most 3 per question. It holds no database connection while it waits, and its cost counts towards the daily spend cap. A search cost about $0.02 and took 7 to 8 seconds on 22 Dec, far more than the rest of a turn. Off with `CHAT_WEB_SEARCH_ENABLED=false` |
+
+`BoundTool` gained `trusted`, `long_text_keys`, `max_per_turn`, `needs_conn` and `label`. `explain_topic` is now
+trusted, so rule cards arrive whole.
+
+### 3.5 Prompt (`fplcore/chat/prompt.py`)
+
+The prompt keeps the ground rules, the FPL rules block, the tool map and the answer rules. What changed:
+
+- **How to work** now describes an agent: plan every read the answer needs, call the independent
+  ones together, load the matching skill in the same round, follow up when a result changes the
+  picture, stop when more data would not change the advice, never repeat a call.
+- **Ground rule 2** now says: any figure no tool returned must come from `calculate`. It replaces
+  "do not do arithmetic".
+- **Answer length** scales with the question: a lookup is one to three sentences, a decision stays
+  under about 180 words, an analysis or plan gets up to about 400 with labelled lines.
+- The prompt is a stable prefix (no per-turn text), so provider prompt caching applies.
+
+### 3.6 Budgets (`fplcore/settings.py`, `.env.example`)
+
+| Setting | Before | Now | Why |
+|---|---|---|---|
+| `CHAT_MAX_TOOL_ROUNDS` | 6 | 10 | Room for plan → read → follow-up → answer on hard questions |
+| `CHAT_MAX_TOOL_CALLS` | 12 | 24 | Parallel rounds of 3 to 5 reads |
+| `CHAT_TURN_TIMEOUT_SECONDS` | 60 | 120 | Reasoning plus several rounds |
+| `CHAT_MAX_OUTPUT_TOKENS` | 1200 | 6000 | Reasoning shares this budget |
+| `CHAT_TURN_INPUT_TOKEN_CAP` | 40k | 160k | Cumulative across rounds |
+| `CHAT_HISTORY_TOKEN_BUDGET` | 6k | 16k | Follow-up questions keep their context |
+| `CHAT_TOOL_RESULT_TOKEN_CAP` | 1500 | 3000 | `analyse_player` and leaderboards were being halved |
+| Answer cap (`MAX_ANSWER_CHARS`) | 2600 | 5200 | Room for a 400-word analysis |
+
+History is now trimmed cheapest loss first: payloads older than three turns become stubs. If that
+is still over budget, every payload but the latest turn's does. Only then are the oldest turns dropped.
+
+**Deploy note.** Render reads these from its own environment. If it still sets the old values
+(for example `CHAT_MAX_OUTPUT_TOKENS=900`), reasoning will eat the answer budget. Update or remove them.
+A turn now costs more: reasoning tokens, more rounds and the occasional search call.
+`CHAT_GLOBAL_DAILY_COST_USD` still caps the day.
+
+## 4. What stayed
+
+The grounding check and its repair and fallback (an empty repair reply still falls back), injection sanitising of untrusted text, the
+canary, per-call spans in `chat_tool_calls`, memoised identical calls, the circuit breaker, daily caps
+and the SSE protocol are all unchanged. The optimiser may now run three times per question, up from two.
+The web and TUI clients render the stream as before: deltas still reset per round, and the final message
+replaces them.
+
+Two windows had to grow with the 120 second turn. The web stream route's `maxDuration` went from 60 to
+300 seconds, and `STALE_RUNNING_SECONDS` went from 120 to 300 so a slow turn is not marked abandoned
+while it is still running. A turn lost to a server crash now blocks its thread for five minutes, not two.
+
+## 5. Next steps worth taking
+
+1. **Run the live eval on the frozen world** (`python -m evals.chat.runner --mode live`) with
+   reasoning `low`, `medium` and `high`, and pick the effort on pass rate, latency and cost.
+2. **Add eval cases for the new behaviour**: a "should I buy" question that should load
+   `player_scouting` and call `analyse_player` with `compare_players`; a "how much better over three
+   weeks" question that needs `calculate`; a "is he fit" question that should call `search_news`.
+3. **Show progress in the UI.** Reasoning summaries are available (`reasoning.summary` blocks).
+   A `status` phase that shows a one-line summary, as ChatGPT and Claude do, would need a protocol
+   change in `events.py` and both clients.
+4. **Responses API.** OpenRouter's Responses endpoint keeps reasoning across turns as well as within
+   one. Worth trying once the chat-completions path is settled.
+
+## Sources
+
+- Anthropic, Building effective agents: https://www.anthropic.com/engineering/building-effective-agents
+- Anthropic, Effective context engineering for AI agents: https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents
+- Anthropic, Equipping agents for the real world with Agent Skills: https://www.anthropic.com/engineering/equipping-agents-for-the-real-world-with-agent-skills
+- Anthropic, Writing effective tools for agents: https://www.anthropic.com/engineering/writing-tools-for-agents
+- Anthropic, Advanced tool use: https://www.anthropic.com/engineering/advanced-tool-use
+- Claude docs, Context editing: https://platform.claude.com/docs/en/build-with-claude/context-editing
+- OpenAI, GPT-5 prompting guide: https://developers.openai.com/cookbook/examples/gpt-5/gpt-5_prompting_guide
+- OpenAI Agents SDK, Running agents: https://openai.github.io/openai-agents-python/running_agents/
+- OpenRouter, Reasoning tokens: https://openrouter.ai/docs/guides/best-practices/reasoning-tokens

@@ -38,4 +38,5 @@ explain_topic = BoundTool(
     ),
     args_model=TopicArgs,
     handler=_run,
+    trusted=True,
 )

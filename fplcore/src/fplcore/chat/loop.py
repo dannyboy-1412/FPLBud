@@ -11,12 +11,13 @@ from fplcore.chat.events import ChatEvent, MessageDelta, StatusEvent, ToolEnd, T
 from fplcore.chat.guard import (
     Finalised,
     IdentityFinaliser,
+    collect_numbers,
     drop_data_stamp,
     fallback_from_results,
+    figures_in_text,
     parse_markup,
     speak_as_advice,
 )
-from fplcore.chat.prefetch import prefetch_tool
 from fplcore.chat.prompt import FORCE_FINAL_INSTRUCTION, ContextView
 from fplcore.chat.registry import ToolRegistry
 from fplcore.chat.types import (
@@ -104,6 +105,15 @@ def tool_label(name: str, arguments: dict[str, Any] | None) -> str:
         "get_best_lineup": "Checking the lineup",
         "review_my_squad": "Reviewing your squad",
         "get_team_results": "Checking results",
+        "get_player_record": "Reading the player's record",
+        "analyse_player": "Analysing the player",
+        "get_head_to_head": "Checking the head-to-head",
+        "analyse_matchup": "Previewing the fixture",
+        "get_team_stats": "Checking club stats",
+        "rank_players": "Ranking players",
+        "load_skill": "Reading the playbook",
+        "calculate": "Running the numbers",
+        "search_news": "Searching the latest news",
     }
     label = labels.get(name, "Looking that up")
     if name == "get_player" and arguments:
@@ -214,35 +224,31 @@ async def run_turn(
     canary: str = "",
     prompt_text: str = "",
 ) -> AsyncIterator[ChatEvent | LoopFinished | LoopFailed]:
-    """One user turn: model calls and tool calls until an answer or a hard limit."""
+    """One user turn, the way frontier assistants run it.
+
+    The model sees every tool on every round and decides what to read, in parallel where it can.
+    The loop ends when the model answers without calling a tool. Budgets only exist to stop a
+    runaway turn: when one is hit the tools are taken away and the model answers with what it has.
+    Reasoning blocks ride along on each assistant message so the model's plan survives tool rounds.
+    """
     checker = finaliser or IdentityFinaliser()
     counters = TurnCounters()
     seen: dict[str, ToolResult] = {}
     ran: list[tuple[ToolCall, ToolResult]] = []
     deadline = monotonic() + cfg.turn_timeout_s
+    ctx.figures.clear()
+    ctx.figures.update(figures_in_text(context_text(context)))
     yield StatusEvent(phase="thinking")
-    async for event in _prefetch(
-        messages,
-        tools=tools,
-        ctx=ctx,
-        counters=counters,
-        seen=seen,
-        ran=ran,
-        on_round=on_round,
-        turn_id=turn_id,
-        cfg=cfg,
-    ):
-        yield event
     draft = ""
     failed: LoopFailed | None = None
     finish_reason: str | None = None
+    answered = False
     while counters.rounds < cfg.max_rounds:
         force = (
             counters.tool_calls >= cfg.max_tool_calls
             or counters.invalid_streak >= 2
-            or monotonic() > deadline - 5
+            or monotonic() > deadline - 10
             or counters.usage.input_tokens > cfg.turn_input_token_cap
-            or counters.rounds == cfg.max_rounds - 1
         )
         call_messages = messages
         if force:
@@ -267,6 +273,7 @@ async def run_turn(
             code = "CAPPED" if isinstance(exc, LlmError) and exc.status == 429 else "UNAVAILABLE"
             if ran and force:
                 draft = ""
+                answered = True
                 break
             failed = LoopFailed(
                 code=code,
@@ -295,6 +302,8 @@ async def run_turn(
             finish_reason = turn.finish_reason
             if turn.finish_reason == "length":
                 draft = _shorten(draft)
+            # A reasoning model can spend the whole output budget thinking. That is not an answer.
+            answered = bool(draft.strip()) or force
             break
         messages.append(turn.as_assistant_message(turn_index=None))
         yield StatusEvent(phase="tool")
@@ -318,6 +327,8 @@ async def run_turn(
         invalid = True
         for call, result in zip(turn.tool_calls, results, strict=True):
             ran.append((call, result))
+            if result.ok:
+                ctx.figures.update(collect_numbers(result.data)[2])
             yield ToolEnd(call_id=call.id, ok=result.ok, ms=result.duration_ms, summary=_summary(result))
             message = Message(
                 role="tool",
@@ -336,6 +347,21 @@ async def run_turn(
         if on_round is not None:
             await on_round(turn.as_assistant_message(), tool_messages)
         yield StatusEvent(phase="thinking")
+    if failed is None and not answered:
+        # The round budget ran out, or the model returned no visible text. One last pass with the
+        # tools taken away turns what was gathered into an answer.
+        async for event in _forced_answer(
+            llm,
+            messages,
+            cfg=cfg,
+            counters=counters,
+            round_no=counters.rounds + 1,
+        ):
+            if isinstance(event, _Forced):
+                draft = event.text
+                finish_reason = event.finish_reason or finish_reason
+            else:
+                yield event
     if failed is not None:
         yield failed
         return
@@ -376,12 +402,47 @@ async def run_turn(
     )
 
 
+@dataclass
+class _Forced:
+    text: str
+    finish_reason: str | None
+
+
+async def _forced_answer(
+    llm: LlmLike,
+    messages: list[Message],
+    *,
+    cfg: ChatCfg,
+    counters: TurnCounters,
+    round_no: int,
+) -> AsyncIterator[ChatEvent | _Forced]:
+    """One answer pass with the tools taken away."""
+    streamed = _Round(
+        llm,
+        [*messages, Message(role="user", content=FORCE_FINAL_INSTRUCTION)],
+        tools=None,
+        cfg=cfg,
+        round_no=round_no,
+        attempt=1,
+    )
+    async for delta in streamed:
+        yield delta
+    turn = streamed.turn
+    if streamed.error is not None or turn is None:
+        yield _Forced(text="", finish_reason=None)
+        return
+    counters.rounds += 1
+    counters.usage.add(turn.usage)
+    text = _shorten(turn.text) if turn.finish_reason == "length" else turn.text
+    yield _Forced(text=text, finish_reason=turn.finish_reason)
+
+
 def _shorten(text: str) -> str:
-    clipped = text[:1800]
+    clipped = text[:4000]
     stop = clipped.rfind(". ")
-    if stop > 400:
+    if stop > 800:
         return clipped[: stop + 1] + " (shortened)"
-    return clipped.rstrip() + " (shortened)" if len(text) > 1800 else text
+    return clipped.rstrip() + " (shortened)" if len(text) > 4000 else text
 
 
 def _question_text(messages: list[Message]) -> str:
@@ -392,49 +453,6 @@ def _question_text(messages: list[Message]) -> str:
             continue
         return message.content
     return ""
-
-
-async def _prefetch(
-    messages: list[Message],
-    *,
-    tools: ToolRegistry,
-    ctx: ToolContext,
-    counters: TurnCounters,
-    seen: dict[str, ToolResult],
-    ran: list[tuple[ToolCall, ToolResult]],
-    on_round: OnRound | None,
-    turn_id: int | None,
-    cfg: ChatCfg,
-) -> AsyncIterator[ChatEvent]:
-    name = prefetch_tool(_question_text(messages))
-    if name is None or not tools.has(name) or counters.tool_calls >= cfg.max_tool_calls:
-        return
-    call = ToolCall(id="prefetch-1", name=name, arguments={}, raw_arguments="{}")
-    yield StatusEvent(phase="tool")
-    yield ToolStart(call_id=call.id, name=call.name, label=tool_label(call.name, call.arguments))
-    result = await tools.execute(
-        call,
-        ctx,
-        seen,
-        counters,
-        turn_id=turn_id,
-        round_no=1,
-        model=cfg.model or None,
-    )
-    ran.append((call, result))
-    yield ToolEnd(call_id=call.id, ok=result.ok, ms=result.duration_ms, summary=_summary(result))
-    assistant = Message(role="assistant", content="", tool_calls=[call])
-    tool_message = Message(
-        role="tool",
-        content=result.to_model_text(),
-        tool_call_id=call.id,
-        name=call.name,
-    )
-    messages.append(assistant)
-    messages.append(tool_message)
-    if on_round is not None:
-        await on_round(assistant, [tool_message])
-    yield StatusEvent(phase="thinking")
 
 
 def _corpus(

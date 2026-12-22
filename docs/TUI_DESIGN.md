@@ -115,7 +115,7 @@ The TUI calls FastAPI directly (`FPLBUD_API_URL`, default the Render URL), not t
 **Timeouts and retries:**
 - JSON requests: 10 s timeout. GETs retry twice on network errors and 502/503/504 with backoff (Render free instances can be cold).
 - The stream has no total timeout, but it has a 45 s idle timeout. The server sends a `: ping` comment every 15 s.
-- Sending a message is only ever retried with the same `client_msg_id`. The server dedupes it, so a retry never double-charges.
+- Sending a message is only ever retried with the same `client_msg_id`. The server dedupes it. The first retry of a failed turn is free, and later ones spend a daily question.
 - 429 shows the server's message and reset time. 503 `BUSY` waits for `Retry-After`. A 404 on a thread drops it from the list.
 
 **SSE reader:** reads bytes with `bufio.Reader` (not `Scanner` with its 64 KB default) and caps a line at 1 MB. It handles `event:`, `data:` (multi-line) and `id:` fields, ignores `:` comment lines, dispatches on a blank line, accepts LF and CRLF, and ignores unknown event types so newer servers don't break older clients. Bytes accumulate until a line ends, so a UTF-8 character split across network chunks is safe.

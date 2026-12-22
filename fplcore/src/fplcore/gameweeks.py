@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
+
+# Longer than any pre-season planning, shorter than the gap back to last season's final gameweek.
+PRE_SEASON = timedelta(days=60)
 
 
 def pick_upcoming_gameweek(
@@ -38,6 +41,25 @@ def pick_started_gameweek(
     if started:
         return max(started, key=lambda gameweek: (_deadline(gameweek), int(gameweek["id"])))
     return next((gameweek for gameweek in gameweeks if gameweek.get("is_current")), None)
+
+
+def gameweek_id_at(gameweeks: Sequence[Mapping[str, Any]], moment: datetime) -> int | None:
+    """Gameweek a manager was planning for at ``moment``.
+
+    That is the first one whose deadline was still ahead, or the last one once
+    the season is over. ``None`` when ``moment`` belongs to an earlier season.
+    """
+    dated = sorted(
+        (deadline, int(gameweek["id"]))
+        for gameweek in gameweeks
+        if (deadline := _deadline(gameweek)) is not None
+    )
+    if not dated:
+        return None
+    at = _as_utc(moment)
+    if at < dated[0][0] - PRE_SEASON:
+        return None
+    return next((gw_id for deadline, gw_id in dated if deadline > at), dated[-1][1])
 
 
 def _is_after(gameweek: Mapping[str, Any], moment: datetime) -> bool:

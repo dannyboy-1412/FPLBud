@@ -45,22 +45,27 @@ export function threadTitle(raw: string | null | undefined, fallback = "Untitled
   return fixed.replace(/\p{L}/u, (letter) => letter.toLocaleUpperCase("en-GB"));
 }
 
-export type ThreadBucket = "today" | "week" | "earlier";
+const PREVIOUS_GAMEWEEKS = 2;
 
-export function threadBucket(iso: string | null, now = new Date()): ThreadBucket {
-  if (!iso) return "earlier";
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return "earlier";
-  const day = londonDay(date);
-  const today = londonDay(now);
-  if (!day || !today) return "earlier";
-  if (day === today) return "today";
-  const [year, month, dateNum] = today.split("-").map(Number);
-  const weekday = londonWeekday(now);
-  if (year == null || month == null || dateNum == null || weekday < 0) return "earlier";
-  const weekStart = shiftDay(year, month, dateNum, -((weekday + 6) % 7));
-  if (day >= weekStart) return "week";
-  return "earlier";
+export type ThreadGroup<T> = { id: string; label: string; threads: T[] };
+
+/** The gameweek being planned, the two before it, then everything older together. */
+export function groupByGameweek<T extends { gameweek: number | null }>(
+  threads: T[],
+  current: number | null,
+): ThreadGroup<T>[] {
+  const groups: ThreadGroup<T>[] = [];
+  const older: T[] = [];
+  for (let back = 0; current != null && back <= PREVIOUS_GAMEWEEKS; back += 1) {
+    const id = current - back;
+    groups.push({ id: `gw-${id}`, label: `Gameweek ${id}`, threads: [] });
+  }
+  for (const thread of threads) {
+    const group = groups.find((item) => item.id === `gw-${thread.gameweek}`);
+    (group?.threads ?? older).push(thread);
+  }
+  groups.push({ id: "earlier", label: "Earlier gameweeks", threads: older });
+  return groups.filter((group) => group.threads.length > 0);
 }
 
 function londonDay(date: Date): string {
@@ -76,17 +81,4 @@ function londonDay(date: Date): string {
   const day = value("day");
   if (!year || !month || !day) return "";
   return `${year}-${month}-${day}`;
-}
-
-function londonWeekday(date: Date): number {
-  const name = new Intl.DateTimeFormat("en-GB", { timeZone: LONDON, weekday: "short" }).format(date);
-  return ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].indexOf(name.slice(0, 3));
-}
-
-function shiftDay(year: number, month: number, day: number, delta: number): string {
-  const shifted = new Date(Date.UTC(year, month - 1, day + delta));
-  const y = shifted.getUTCFullYear();
-  const m = String(shifted.getUTCMonth() + 1).padStart(2, "0");
-  const d = String(shifted.getUTCDate()).padStart(2, "0");
-  return `${y}-${m}-${d}`;
 }

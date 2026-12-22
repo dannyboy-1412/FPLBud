@@ -31,6 +31,7 @@ type BriefingEvent = { id: number; name: string; deadline_time: string };
 
 export function ChatWorkspace({
   threads,
+  gameweek,
   thread,
   messages,
   usage,
@@ -39,6 +40,7 @@ export function ChatWorkspace({
   teamPromise,
 }: {
   threads: StoredThread[];
+  gameweek: number | null;
   thread: StoredThread | null;
   messages: StoredMessage[];
   usage: ChatUsage | null;
@@ -272,6 +274,7 @@ export function ChatWorkspace({
         title: prior?.title ?? seed,
         message_count: (prior?.message_count ?? 0) + 1,
         updated_at: new Date().toISOString(),
+        gameweek,
       };
       return [next, ...current.filter((item) => item.id !== id)];
     });
@@ -350,6 +353,7 @@ export function ChatWorkspace({
         >
           <ThreadRail
             threads={notebook}
+            gameweek={gameweek}
             activeId={threadId}
             open={drawer}
             drawer={narrow}

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any, Literal
 from uuid import UUID
 
@@ -14,7 +14,8 @@ from api.chat.auth_dep import chat_user
 from api.chat.runtime import ChatRuntime, Refuse
 from api.chat.sse import frames
 from api.limiter import is_super_request, limiter
-from fplcore.db import chat_repo
+from fplcore.db import chat_repo, stats_repo
+from fplcore.gameweeks import gameweek_id_at
 
 router = APIRouter()
 
@@ -104,7 +105,13 @@ def list_threads(request: Request, user: dict[str, Any] = Depends(chat_user)) ->
     _enabled(runtime, user_id)
     with runtime.open_conn() as conn:
         rows = chat_repo.list_threads(conn, user_id)
-    return {"threads": [_thread(row) for row in rows]}
+        gameweeks = stats_repo.current_gameweeks(conn)
+    return {
+        "gameweek": gameweek_id_at(gameweeks, datetime.now(UTC)),
+        "threads": [
+            {**_thread(row), "gameweek": gameweek_id_at(gameweeks, row["updated_at"])} for row in rows
+        ],
+    }
 
 
 @router.get("/chat/threads/{thread_id}")

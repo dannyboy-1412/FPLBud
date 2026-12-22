@@ -26,6 +26,20 @@ def season_gameweeks(conn: Connection, season_id: str) -> list[dict[str, Any]]:
     return [dict(row) for row in rows]
 
 
+def current_gameweeks(conn: Connection) -> list[dict[str, Any]]:
+    """This season's gameweeks, or none before the first ingest."""
+    rows = conn.execute(
+        """
+        select g.id, g.deadline_time
+          from gameweeks as g
+          join seasons as s on s.id = g.season_id
+         where s.is_current = true
+         order by g.id
+        """
+    )
+    return [dict(row) for row in rows]
+
+
 def upcoming_gameweek(conn: Connection, season_id: str, now: datetime | None = None) -> dict[str, Any] | None:
     chosen = pick_upcoming_gameweek(season_gameweeks(conn, season_id), now or datetime.now(UTC))
     return dict(chosen) if chosen is not None else None

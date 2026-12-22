@@ -3,18 +3,13 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { NotePencil, SidebarSimple, Trash, X } from "@phosphor-icons/react";
-import { threadBucket, threadTitle, type ThreadBucket } from "@/components/chat/stamps";
+import { groupByGameweek, threadTitle } from "@/components/chat/stamps";
 import type { StoredThread } from "@/lib/chat";
 import { deleteChatThread } from "@/lib/server/actions";
 
-const GROUPS: { id: ThreadBucket; label: string }[] = [
-  { id: "today", label: "Today" },
-  { id: "week", label: "This week" },
-  { id: "earlier", label: "Earlier" },
-];
-
 export function ThreadRail({
   threads,
+  gameweek,
   activeId,
   open,
   drawer,
@@ -26,6 +21,7 @@ export function ThreadRail({
   onDeleted,
 }: {
   threads: StoredThread[];
+  gameweek: number | null;
   activeId: string | null;
   open: boolean;
   drawer: boolean;
@@ -38,10 +34,7 @@ export function ThreadRail({
 }) {
   const newRef = useRef<HTMLButtonElement>(null);
   const [shortcut, setShortcut] = useState("Ctrl+Shift+O");
-  const grouped = GROUPS.map((group) => ({
-    ...group,
-    threads: threads.filter((thread) => threadBucket(thread.updated_at) === group.id),
-  })).filter((group) => group.threads.length > 0);
+  const grouped = groupByGameweek(threads, gameweek);
 
   useEffect(() => {
     if (open) newRef.current?.focus();

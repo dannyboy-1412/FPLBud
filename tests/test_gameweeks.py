@@ -1,6 +1,6 @@
 from datetime import UTC, datetime
 
-from fplcore.gameweeks import pick_started_gameweek, pick_upcoming_gameweek
+from fplcore.gameweeks import gameweek_id_at, pick_started_gameweek, pick_upcoming_gameweek
 
 NOW = datetime(2026, 10, 21, 11, 0, tzinfo=UTC)
 
@@ -42,3 +42,15 @@ def test_season_over_uses_the_last_gameweek() -> None:
     assert pick_started_gameweek(gameweeks, later)["id"] == 38
 
 
+
+
+def test_gameweek_at_a_past_moment() -> None:
+    gameweeks = [
+        _gw(1, datetime(2026, 8, 21, 17, 30, tzinfo=UTC)),
+        _gw(2, datetime(2026, 8, 28, 17, 30, tzinfo=UTC)),
+    ]
+    assert gameweek_id_at(gameweeks, datetime(2026, 5, 24, 12, 0, tzinfo=UTC)) is None
+    assert gameweek_id_at(gameweeks, datetime(2026, 8, 1, 12, 0, tzinfo=UTC)) == 1
+    assert gameweek_id_at(gameweeks, datetime(2026, 8, 21, 17, 30, tzinfo=UTC)) == 2
+    assert gameweek_id_at(gameweeks, datetime(2026, 9, 5, 12, 0, tzinfo=UTC)) == 2
+    assert gameweek_id_at([], NOW) is None

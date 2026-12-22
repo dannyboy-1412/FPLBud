@@ -139,7 +139,7 @@ export const getInsights = cache(async (position?: number): Promise<InsightsStat
 });
 
 export type ChatListResult =
-  | { status: "ok"; threads: StoredThread[] }
+  | { status: "ok"; threads: StoredThread[]; gameweek: number | null }
   | { status: "disabled" }
   | { status: "error"; message: string };
 
@@ -153,14 +153,14 @@ export async function getChatThreads(): Promise<ChatListResult> {
   const token = await getAccessToken();
   if (!token) return { status: "error", message: "Sign in required." };
   try {
-    const body = await api<{ threads: unknown }>("/chat/threads", { token });
+    const body = await api<{ threads: unknown; gameweek?: unknown }>("/chat/threads", { token });
     const threads = Array.isArray(body.threads) ? body.threads.flatMap((row) => {
       const thread = threadFrom(row);
       return thread ? [thread] : [];
     }) : [];
-    return { status: "ok", threads };
+    return { status: "ok", threads, gameweek: typeof body.gameweek === "number" ? body.gameweek : null };
   } catch (err) {
-    if (err instanceof ApiError && err.status === 404) return { status: "ok", threads: [] };
+    if (err instanceof ApiError && err.status === 404) return { status: "ok", threads: [], gameweek: null };
     return chatFailure(err, "The notebook could not be loaded.");
   }
 }

@@ -355,6 +355,7 @@ async def test_unknown_tool_and_invalid_arguments_record_spans() -> None:
     assert not unparsed.ok and unparsed.error and unparsed.error.code == "INVALID_ARGUMENT"
     assert not invalid.ok and invalid.error and invalid.error.code == "INVALID_ARGUMENT"
     assert seen_calls == []
+    await registry.drain()
     assert len(spans) == 3
 
     assert spans[0]["name"] == "hallucinated_tool"
@@ -414,6 +415,7 @@ async def test_memoised_duplicates_record_cached_spans() -> None:
         events.append(event)
 
     assert seen_calls == [12]
+    await registry.drain()
     assert len(spans) == 3
     assert [span["cached"] for span in spans] == [False, True, True]
     assert all(span["ok"] is True for span in spans)
@@ -499,5 +501,6 @@ async def test_concurrent_users_do_not_share_inflight_results() -> None:
 
     assert res_a.data == {"owner": "user-a"}
     assert res_b.data == {"owner": "user-b"}
+    await registry.drain()
     assert len(spans) == 2
     assert all(span["cached"] is False for span in spans)

@@ -6,7 +6,7 @@ import SectionError from "@/components/programme/SectionError";
 import { api, ApiError } from "@/lib/api";
 import { planSummary } from "@/lib/chat";
 import { renderApi } from "@/lib/server/render-api";
-import { getChatUsage, getMe, loadMeta } from "@/lib/server/data";
+import { getChatUsage, getMe } from "@/lib/server/data";
 import { getAccessToken } from "@/lib/server/session";
 
 export default function SettingsPage() {
@@ -21,7 +21,7 @@ export default function SettingsPage() {
       <header className="settings-header">
         <h1>Settings</h1>
         <p className="settings-lede">
-          Tune how FPLBud scores players, plans transfers, and looks in this browser.
+          Tune how FPLBud plans transfers and looks in this browser.
         </p>
       </header>
       <Suspense fallback={<SettingsSkeleton />}>
@@ -54,7 +54,7 @@ async function ChatHistoryLoader() {
 
 async function SettingsLoader({ assistantSection }: { assistantSection: ReactNode }) {
   return renderApi(async () => {
-    const [me, meta] = await Promise.all([getMe(), loadMeta()]);
-    return <SettingsForm profile={me.profile} meta={meta} assistantSection={assistantSection} />;
+    const me = await getMe();
+    return <SettingsForm profile={me.profile} assistantSection={assistantSection} />;
   });
 }

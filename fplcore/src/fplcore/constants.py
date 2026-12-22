@@ -1,3 +1,4 @@
+# Saved on profiles and agent runs. Projections stopped reading these when they became expected points.
 DEFAULT_WEIGHTS: dict[str, float] = {
     "form": 0.30,
     "fixture": 0.25,
@@ -19,16 +20,15 @@ POSITION_IDS = {"GKP": 1, "DEF": 2, "MID": 3, "FWD": 4}
 # FPL caps saved free transfers at 5. A week that starts on 5 and rolls gains nothing:
 # next week is still 5, so the unused transfer is simply lost.
 MAX_FREE_TRANSFERS = 5
+# Each half of the season has its own set of chips. This is the first gameweek of the second half.
+SECOND_HALF_START = 20
 POSITION_SHORT = {1: "GKP", 2: "DEF", 3: "MID", 4: "FWD"}
 
 SQUAD_SELECT = {1: 2, 2: 5, 3: 5, 4: 3}
 SQUAD_MIN_PLAY = {1: 1, 2: 3, 3: 2, 4: 1}
 SQUAD_MAX_PLAY = {1: 1, 2: 5, 3: 5, 4: 3}
 
-GOAL_POINTS = {1: 6, 2: 6, 3: 5, 4: 4}
-
-PROJ_A_FALLBACK = 1.0
-PROJ_B_FALLBACK = 6.0
+GOAL_POINTS = {1: 10, 2: 6, 3: 5, 4: 4}
 
 # Each starter is placed on 0–10 between these percentiles of players who have a fixture.
 # 0 is an ordinary starter (25th). 10 is a premium starter (98th). The squad score is the mean of the 11.

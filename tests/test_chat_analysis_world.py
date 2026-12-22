@@ -207,3 +207,48 @@ def test_roll_headline_names_the_count_and_the_cap() -> None:
     assert roll_headline(1) == "Roll the free transfer"
     assert roll_headline(3) == "Roll 3 free transfers"
     assert "loses one" in roll_headline(5)
+
+
+@pytest.mark.db
+def test_scouting_tools_read_the_squad_and_the_market(monkeypatch: pytest.MonkeyPatch) -> None:
+    from api.chat.tools.captain import get_captain_options
+    from api.chat.tools.common import NoArgs
+    from api.chat.tools.plan import EvaluateTransfersArgs, evaluate_transfers
+    from api.chat.tools.scout import TargetArgs, scout_my_squad, scout_targets
+
+    # The world is frozen in October and has projections for that gameweek only.
+    monkeypatch.setattr("fplcore.projections.next_gw_id", lambda *_a, **_k: 9)
+    url = load_world()
+    import psycopg
+    from psycopg.rows import dict_row
+
+    # The synthetic world has only three forwards and the squad owns them all, so shop for a midfielder.
+    with psycopg.connect(url, row_factory=dict_row) as conn:
+        conn.execute("set search_path to fpl, public")
+        ctx = _ctx()
+        squad = scout_my_squad.handler(ctx, NoArgs(), conn)
+        assert squad.ok, squad.error
+        seller = next(card for card in squad.data["players"] if card["pos"] == "MID")
+        targets = scout_targets.handler(ctx, TargetArgs(position="MID"), conn)
+        named = scout_targets.handler(ctx, TargetArgs(position="MID", player_ids=[seller["id"]]), conn)
+        captain = get_captain_options.handler(ctx, NoArgs(), conn)
+        assert targets.ok, targets.error
+        quote = evaluate_transfers.handler(
+            ctx,
+            EvaluateTransfersArgs(
+                moves=[{"out_player_id": seller["id"], "in_player_id": targets.data["players"][0]["id"]}], horizon=3
+            ),
+            conn,
+        )
+
+    assert len(squad.data["players"]) == 15
+    assert sum(card["slot"] == "XI" for card in squad.data["players"]) == 11
+    assert all(len(card["fixtures"]) == 4 and "proj" not in card for card in squad.data["players"])
+    assert squad.data["planning"]["new_chip_set_from_gw"] == 20
+    owned = {card["id"] for card in squad.data["players"]}
+    assert targets.data["players"] and not owned & {card["id"] for card in targets.data["players"]}
+    assert [card["id"] for card in named.data["players"]] == [seller["id"]]
+    assert captain.ok and any(card["in_squad"] for card in captain.data["candidates"])
+    assert quote.ok, quote.error
+    if quote.data["package_legal"]:
+        assert "xi_gain" in quote.data and "total_delta" not in quote.data

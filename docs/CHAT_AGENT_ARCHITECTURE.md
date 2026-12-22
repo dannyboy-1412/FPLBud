@@ -114,7 +114,7 @@ To add expertise, add a file and its name to `SkillName`. A test checks that eve
 |---|---|---|
 | `load_skill(name)` | `fplcore/chat/skills/__init__.py` | Returns one playbook. Trusted, so never clipped |
 | `calculate(expression, label)` | `fplcore/chat/calc.py` | Safe arithmetic on an AST whitelist: numbers, `+ - * / ** %`, brackets, `abs round min max sum avg sqrt`. No names, attributes or large powers. Every figure in the sum must already be in CONTEXT or a tool result from this turn (a small count such as 3 weeks may multiply or divide one), so an invented number is refused. The result then passes the grounding check |
-| `search_news(query)` | `api/chat/tools/news.py` | One OpenRouter completion with the server-side web-search tool, asked for a dated JSON digest (summary, facts with source and date, sources by site). The main model never sees raw pages. Links are stripped. At most 3 per question. It holds no database connection while it waits, and its cost counts towards the daily spend cap. A search cost about $0.02 and took 7 to 8 seconds on 22 Dec, far more than the rest of a turn. Off with `CHAT_WEB_SEARCH_ENABLED=false` |
+| `search_news(query, player_id, team)` | `api/chat/tools/news.py` | One OpenRouter completion with the server-side web-search tool, asked for a dated JSON digest (summary, facts with source and date, sources by site). The main model never sees raw pages. Links are stripped. At most 3 per question. It holds no database connection while it waits, and its cost counts towards the daily spend cap. A search cost about $0.02 and took 7 to 8 seconds on 22 Dec, far more than the rest of a turn. Off with `CHAT_WEB_SEARCH_ENABLED=false` |
 
 `BoundTool` gained `trusted`, `long_text_keys`, `max_per_turn`, `needs_conn` and `label`. `explain_topic` is now
 trusted, so rule cards arrive whole.
@@ -138,9 +138,9 @@ The prompt keeps the ground rules, the FPL rules block, the tool map and the ans
 |---|---|---|---|
 | `CHAT_MAX_TOOL_ROUNDS` | 6 | 10 | Room for plan → read → follow-up → answer on hard questions |
 | `CHAT_MAX_TOOL_CALLS` | 12 | 24 | Parallel rounds of 3 to 5 reads |
-| `CHAT_TURN_TIMEOUT_SECONDS` | 60 | 120 | Reasoning plus several rounds |
+| `CHAT_TURN_TIMEOUT_SECONDS` | 60 | 180 | Reasoning plus several rounds |
 | `CHAT_MAX_OUTPUT_TOKENS` | 1200 | 6000 | Reasoning shares this budget |
-| `CHAT_TURN_INPUT_TOKEN_CAP` | 40k | 160k | Cumulative across rounds |
+| `CHAT_TURN_INPUT_TOKEN_CAP` | 40k | 400k | Cumulative across rounds; most of it is cached |
 | `CHAT_HISTORY_TOKEN_BUDGET` | 6k | 16k | Follow-up questions keep their context |
 | `CHAT_TOOL_RESULT_TOKEN_CAP` | 1500 | 3000 | `analyse_player` and leaderboards were being halved |
 | Answer cap (`MAX_ANSWER_CHARS`) | 2600 | 5200 | Room for a 400-word analysis |
@@ -157,16 +157,40 @@ A turn now costs more: reasoning tokens, more rounds and the occasional search c
 
 The grounding check and its repair and fallback (an empty repair reply still falls back), injection sanitising of untrusted text, the
 canary, per-call spans in `chat_tool_calls`, memoised identical calls, the circuit breaker, daily caps
-and the SSE protocol are all unchanged. The optimiser may now run three times per question, up from two.
+and the SSE protocol are all unchanged (section 6 covers the later limits). The optimiser may now run three times per question, up from two.
 The web and TUI clients render the stream as before: deltas still reset per round, and the final message
 replaces them.
 
-Two windows had to grow with the 120 second turn. The web stream route's `maxDuration` went from 60 to
-300 seconds, and `STALE_RUNNING_SECONDS` went from 120 to 300 so a slow turn is not marked abandoned
-while it is still running. A turn lost to a server crash now blocks its thread for five minutes, not two.
+The web stream route's `maxDuration` is 300 seconds. A question may wait 30 seconds in line and then run
+for at most 240, so it always ends inside that window. A test checks the sum. A turn lost to a server
+crash is closed when its slot lapses, about 90 seconds later.
 
-## 5. Next steps worth taking
+## 5. Evidence before projections (22 Dec 2026)
 
+The first real chats still answered with projected points. "Suggest transfers" returned five moves worth
+"28.64 points". Reading that turn's trace showed the loop was fine and its inputs were not.
+
+| Cause | Fix |
+|---|---|
+| The projection is not a points estimate. It blends percentile ranks within a position and counts cheapness, so Haaland (7.1 a game) projected 5.2 and Rudoni (4.6 a game) 5.9 | The prompt says so. Projections left the pinned squad list and are a last check. The formula was replaced on 23 Dec 2026 with expected FPL points (`metrics/expected_points.py`); the agent still uses it last |
+| Every advice tool ranked by projection, and the playbooks said to follow it ("the captain is the highest expected points") | `scout_my_squad` and `scout_targets` return minutes, chances, set pieces, club defence, real opponent strength and signals, with no projection. Playbooks rewritten around diagnosis |
+| `get_player` returned `xg: null` for everyone, because it rejected `Decimal` | Fixed |
+| Transfer gains were added player by player, so a third-choice defender's upgrade counted in full | `evaluate_transfers` takes up to five moves, checks budget as one package and returns `xi_gain`, the change to the starting eleven. Those five moves came to 7.7 |
+| Nothing questioned a draft, though the model found its own mistakes when the user asked "why?" | One review per advice turn (`fplcore/chat/evidence.py`) |
+| A follow-up could not cite players or figures read for the previous question, so it fell back | Earlier lookups still in the thread count as sources (`earlier_evidence`). Earlier answers do not |
+| The repair pass saw 4,000 characters of facts. Solver headlines were cut to 40 | 32,000 characters. `long_text_keys` on the plan tools |
+
+**The review.** When a turn that used advice tools produces an answer, the loop holds it back, lists the
+evidence it skipped (minutes, chances, opponents, news) and asks a few questions the answer has to survive.
+The model may call more tools, then answers again. Lookups are never reviewed. The held draft is sent if
+the review fails, returns nothing, or there are under 40 seconds left. `ChatCfg.review_advice` turns it off.
+
+**Adding a tool.** If it returns scouting evidence or gives advice, add it to the maps in `evidence.py`.
+
+## 6. Next steps worth taking
+
+0. **Replace the projection formula** with real expected points (minutes, xG, xA, clean sheets, bonus). It still
+   drives the dashboard, the solver and the saved plan.
 1. **Run the live eval on the frozen world** (`python -m evals.chat.runner --mode live`) with
    reasoning `low`, `medium` and `high`, and pick the effort on pass rate, latency and cost.
 2. **Add eval cases for the new behaviour**: a "should I buy" question that should load
@@ -189,3 +213,47 @@ while it is still running. A turn lost to a server crash now blocks its thread f
 - OpenAI, GPT-5 prompting guide: https://developers.openai.com/cookbook/examples/gpt-5/gpt-5_prompting_guide
 - OpenAI Agents SDK, Running agents: https://openai.github.io/openai-agents-python/running_agents/
 - OpenRouter, Reasoning tokens: https://openrouter.ai/docs/guides/best-practices/reasoning-tokens
+
+## 6. Many users at once (22 Dec 2026)
+
+Until now one busy user could use up what everyone shared. Limits now come in two layers: what one
+account may use, and what the service as a whole can carry. Both are counted in Postgres, so they
+hold when a second API server is added.
+
+| Limit | Free | Paid | Super |
+|---|---|---|---|
+| Answers running at once | 1 | 2 | none |
+| Questions a day | 10 | 100 | none |
+| Spend a day | $0.30 | $3 | none |
+| Questions a minute | 4 | 4 | none |
+
+`CHAT_GLOBAL_DAILY_COST_USD` ($20) is an emergency brake over free and paid accounts. Super users are
+left out of it. It is read without a lock, so turns already running can carry a day slightly past it.
+
+**Slots and the line.** `chat_slots` holds a row for each question running or waiting.
+`CHAT_MAX_CONCURRENT_TURNS` (12) counts running answers across all servers. When they are taken, a question
+waits up to 30 seconds, first come first served, and at most 12 wait at once (`CHAT_QUEUE_LENGTH`). The client gets `status` events with
+`phase: "queued"` and its `position`. An answer takes about a minute, so a longer line would mostly be
+waiting to be refused. A wait that runs out ends with `BUSY` and gives the daily question
+back. Rows carry an expiry that the owning server renews, so a dead server's slots free themselves.
+
+**A reader who leaves.** The server cancels a dropped connection's task over and over until it ends, which
+kills any ordinary `await` before its work starts. Every write that closes a turn therefore goes through
+`ChatRuntime._settle`, which runs it as its own task. Do not close a turn with a plain `to_thread`.
+
+**Hard stop.** At 180 seconds a turn stops looking things up. At 225 whatever is still running is cut. The
+held draft is sent if there is one, after the grounding check, else a plain summary of the lookups that
+finished, else a retryable `TIMEOUT`. Everything ends by 240.
+
+**Shared news.** Searches are most of an answer's cost. A search about a player or club is written by the
+server and kept in `chat_news_cache` for 30 minutes (10 in the last three hours before a deadline, 5 if
+nothing was found). Someone asking while it is still running waits for it. The first asker pays.
+Other searches are shared only when worded alike, and nobody's wording is stored.
+
+**Load test.** `python -m perf.chat_load` drives the real runtime and tools on a throwaway Postgres with a
+scripted model. With 680 players, 12 answers at once and an 8-connection pool, answers took the same time
+as with 8, and other requests got a connection in 14 ms (95th percentile). It runs on a developer
+machine: repeat it against a staging host before raising the slots further.
+
+**Order of release.** Run `db/migrations/016_chat_shared_limits.sql` before deploying the API: claiming a
+question needs `chat_slots`. Values set in Render's environment override the defaults above.

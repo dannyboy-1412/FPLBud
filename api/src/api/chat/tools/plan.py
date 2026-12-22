@@ -6,10 +6,10 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from api.chat.context import plan_squad_differs, pounds
-from api.chat.tools.common import ok
+from api.chat.tools.common import limit_queries, ok
 from api.chat.tools.reading import lookup_as_of, no_team, user_snapshot
 from api.services import build_horizon_plan
-from fplcore.chat.moves import MoveInput, quote_transfers
+from fplcore.chat.moves import MoveInput, ProjectedPlayer, order_moves, quote_transfers, xi_gains
 from fplcore.chat.registry import BoundTool
 from fplcore.chat.types import ToolContext, ToolResult, failure
 from fplcore.constants import DEFAULT_WEIGHTS, MAX_FREE_TRANSFERS
@@ -39,11 +39,18 @@ class Move(BaseModel):
 
 class EvaluateTransfersArgs(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    moves: list[Move] = Field(min_length=1, max_length=3)
+    moves: list[Move] = Field(min_length=1, max_length=5)
     horizon: Literal[1, 3, 5]
 
 
 FRESH_HORIZONS = (1, 3)
+# Below this a move changes the starting eleven too little to be a reason on its own.
+MIN_MOVE_GAIN_PER_GW = 0.5
+SOLVER_NOTE = (
+    "This is a solver run on FPLBud's projection, an average expected score. It cannot see news, a new role or a "
+    "manager's plans, and small gaps are inside its error. Treat it as one opinion to test against the scouting "
+    "evidence, never as the answer."
+)
 
 
 def free_transfer_facts(free_transfers: int) -> dict[str, Any]:
@@ -96,9 +103,10 @@ def _suggestions(ctx: ToolContext, args: BaseModel, conn: Any) -> ToolResult:
         data["transfer_rules"] = free_transfer_facts(int(snapshot.free_transfers))
         if int(snapshot.free_transfers) >= MAX_FREE_TRANSFERS:
             notes.append(
-                f"At {MAX_FREE_TRANSFERS} free transfers a rolled transfer is lost. Recommend the best move that "
-                "projects higher; roll only if none does, and say a transfer is wasted."
+                f"At {MAX_FREE_TRANSFERS} free transfers a roll wastes one, because the lost transfer cannot be banked. "
+                "Making one move avoids that. It is not a reason to use all of them."
             )
+    notes.append(SOLVER_NOTE)
     notes.append("Chip timing is a heuristic.")
     return ok(data, as_of=lookup_as_of(conn), data_version=ctx.data_version, notes=notes)
 
@@ -146,6 +154,9 @@ def _optimise(ctx: ToolContext, args: BaseModel, conn: Any) -> ToolResult:
             "The optimiser has been used enough this hour.",
             hint="Use get_plan_suggestions.",
         )
+    # The count locks this user's usage row, which their next question needs. Do not hold it while solving.
+    conn.commit()
+    limit_queries(conn)
     snapshot = user_snapshot(ctx, conn)
     if snapshot is None:
         return failure("NO_TEAM_SAVED", "Save a team on the dashboard first.")
@@ -173,7 +184,7 @@ def _optimise(ctx: ToolContext, args: BaseModel, conn: Any) -> ToolResult:
         },
         as_of=lookup_as_of(conn),
         data_version=ctx.data_version,
-        notes=["Chip timing is a heuristic, not part of this solve."],
+        notes=[SOLVER_NOTE, "Chip timing is a heuristic, not part of this solve."],
     )
 
 
@@ -206,6 +217,7 @@ def _evaluate(ctx: ToolContext, args: BaseModel, conn: Any) -> ToolResult:
                 in_proj=_horizon_proj(incoming),
             )
         )
+    inputs = order_moves(_slots(opts), inputs, bank=int(snapshot.bank))
     quote = quote_transfers(
         _slots(opts),
         inputs,
@@ -216,7 +228,42 @@ def _evaluate(ctx: ToolContext, args: BaseModel, conn: Any) -> ToolResult:
     payload = quote.as_dict()
     payload["bank_after_m"] = pounds(quote.bank_after)
     payload.pop("bank_after", None)
-    return ok(payload, as_of=lookup_as_of(conn), data_version=ctx.data_version)
+    payload["package_legal"] = all(move.legal for move in quote.moves)
+    notes = [
+        "Moves are checked together as one package. Quote xi_gain, not a sum of the player gaps: a bench "
+        "player's gap is not points you score.",
+        "These figures rest on projections alone. They do not decide a move.",
+    ]
+    if payload["package_legal"]:
+        _add_xi_gain(payload, opts, inputs, parsed.horizon, quote.hit_cost)
+    return ok(payload, as_of=lookup_as_of(conn), data_version=ctx.data_version, notes=notes)
+
+
+def _add_xi_gain(
+    payload: dict[str, Any],
+    opts: dict[int, PlayerOpt],
+    inputs: list[MoveInput],
+    horizon: int,
+    hit_cost: int,
+) -> None:
+    """Replace player-by-player gaps with what the package adds to the eleven that scores."""
+    squad = [_projected(player) for player in opts.values() if player.in_squad]
+    swaps = [(move.out_player_id, _projected(opts[move.incoming.player_id])) for move in inputs]
+    total, each = xi_gains(squad, swaps, horizon)
+    bar = MIN_MOVE_GAIN_PER_GW * horizon
+    for move, gain in zip(payload["moves"], each, strict=True):
+        move["player_gap"] = move.pop("delta")
+        move["xi_gain"] = gain
+        move["read"] = "helps_the_xi" if gain >= bar else "close_call" if gain > 0 else "bench_only"
+    net = round(total - hit_cost, 2)
+    payload.pop("total_delta", None)
+    payload["xi_gain"] = total
+    payload["net_after_hits"] = net
+    payload["verdict"] = "worth_it" if net >= bar else "marginal" if net > 0 else "not_worth_it"
+
+
+def _projected(player: PlayerOpt) -> ProjectedPlayer:
+    return ProjectedPlayer(player.id, player.position_id, tuple(player.proj))
 
 
 def _moves(raw: object) -> list[dict[str, Any]]:
@@ -368,16 +415,20 @@ def _object(raw: object) -> dict[str, Any]:
     return raw if isinstance(raw, dict) else {}
 
 
+# Without this the sanitiser cuts these to 40 characters, mid-move.
+PLAN_PROSE = frozenset({"headline", "explanation"})
+
 get_plan_suggestions = BoundTool(
     name="get_plan_suggestions",
     description=(
-        "This squad's transfer plans for 1, 3 and 5 gameweeks with transfers, the XI, alternatives and chip "
-        "advice, plus transfer_rules for the live free-transfer count. A plan that is out of date is "
-        "re-solved for 1 and 3 gameweeks. Chip lines are a heuristic."
+        "What FPLBud's solver would do for 1, 3 and 5 gameweeks: transfers, XI, alternatives and chip advice, "
+        "plus transfer_rules for the live free-transfer count. It sees projections only, so read it after the "
+        "scouting evidence, as a second opinion."
     ),
     args_model=PlanArgs,
     handler=_suggestions,
     timeout_s=20.0,
+    long_text_keys=PLAN_PROSE,
 )
 
 run_transfer_optimiser = BoundTool(
@@ -386,11 +437,16 @@ run_transfer_optimiser = BoundTool(
     args_model=OptimiseArgs,
     handler=_optimise,
     timeout_s=15.0,
+    long_text_keys=PLAN_PROSE,
 )
 
 evaluate_transfers = BoundTool(
     name="evaluate_transfers",
-    description="Legality, projected delta, hit cost and net for one to three moves over 1, 3 or 5 gameweeks. Quote verdict and net_after_hits.",
+    description=(
+        "Check one to five moves as a single package over 1, 3 or 5 gameweeks: legality and budget together, "
+        "the hit, and xi_gain, the projected change in the starting eleven with what each move adds. Send every "
+        "move you plan to recommend in one call."
+    ),
     args_model=EvaluateTransfersArgs,
     handler=_evaluate,
 )

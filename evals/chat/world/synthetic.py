@@ -269,6 +269,8 @@ def _metric(player_id: int) -> dict[str, Any]:
         "trend_score": 0.1,
         "fixture_count": 1,
         "availability": 1.0,
+        "expected_points": 3.219,
+        "expected_minutes": 72.0,
         "computed_at": FROZEN_NOW,
     }
 

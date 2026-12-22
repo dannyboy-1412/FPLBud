@@ -17,6 +17,8 @@ export type LiveTurn = {
   round: number | null;
   attempt: number | null;
   phase: string | null;
+  /** Place in line while the phase is "queued". 1 is next. */
+  position: number | null;
   toolLabel: string | null;
   steps: WorkStep[];
   citations: Citation[];
@@ -84,6 +86,7 @@ export function emptyTurn(): LiveTurn {
     round: null,
     attempt: null,
     phase: null,
+    position: null,
     toolLabel: null,
     steps: [],
     citations: [],
@@ -134,10 +137,11 @@ export function reduceTurn(state: LiveTurn, event: ParsedEvent): LiveTurn {
   const data = event.data;
   if (event.name === "status") {
     const phase = stringOf(data.phase);
-    if (phase !== "checking") return { ...state, phase };
+    const position = phase === "queued" ? numberOf(data.position) : null;
+    if (phase !== "checking") return { ...state, phase, position };
     const alreadyOpen = state.steps.some((step) => !step.done && step.label === CHECKING_LABEL);
-    if (alreadyOpen) return { ...state, phase };
-    return { ...state, phase, steps: appendStep(state.steps, CHECKING_LABEL) };
+    if (alreadyOpen) return { ...state, phase, position };
+    return { ...state, phase, position, steps: appendStep(state.steps, CHECKING_LABEL) };
   }
   if (event.name === "tool.start") {
     const label = stringOf(data.label);
@@ -180,7 +184,12 @@ export function reduceTurn(state: LiveTurn, event: ParsedEvent): LiveTurn {
     return { ...state, turnsLeft: numberOf(data.turns_left_today) };
   }
   if (event.name === "error") {
-    return { ...state, error: stringOf(data.message), draft: "" };
+    return {
+      ...state,
+      error: stringOf(data.message),
+      draft: "",
+      turnsLeft: numberOf(data.turns_left_today) ?? state.turnsLeft,
+    };
   }
   if (event.name === "done") {
     return { ...state, done: true };
@@ -197,6 +206,30 @@ export function reduceTurn(state: LiveTurn, event: ParsedEvent): LiveTurn {
     };
   }
   return state;
+}
+
+/** What to show while the question waits its turn, or null once work has started. */
+export function queueLabel(turn: LiveTurn): string | null {
+  if (turn.phase !== "queued" || turn.error || turn.done) return null;
+  const place = turn.position;
+  if (place == null || !Number.isInteger(place) || place < 1) return "Chat is busy. You're in line.";
+  if (place === 1) return "Chat is busy. You're next.";
+  return `Chat is busy. You're ${ordinal(place)} in line.`;
+}
+
+function ordinal(value: number): string {
+  const tens = value % 100;
+  if (tens >= 11 && tens <= 13) return `${value}th`;
+  return `${value}${["th", "st", "nd", "rd"][value % 10] ?? "th"}`;
+}
+
+/** The message and turns left from a question the server refused before it started. */
+export function refusalFrom(body: unknown, fallback: string): { message: string; turnsLeft: number | null } {
+  const detail = body && typeof body === "object" ? (body as { detail?: unknown }).detail : null;
+  if (typeof detail === "string" && detail) return { message: detail, turnsLeft: null };
+  if (!detail || typeof detail !== "object") return { message: fallback, turnsLeft: null };
+  const row = detail as Record<string, unknown>;
+  return { message: stringOf(row.message) || fallback, turnsLeft: numberOf(row.turns_left_today) };
 }
 
 function finishSteps(steps: WorkStep[]): WorkStep[] {

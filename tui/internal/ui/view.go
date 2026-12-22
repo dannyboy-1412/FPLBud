@@ -367,6 +367,8 @@ func (m model) activity() string {
 	label := "Thinking"
 	if m.waking && m.live.Phase == "" && m.live.Text() == "" {
 		label = "Waking the server…"
+	} else if waiting := m.live.QueueLabel(); waiting != "" {
+		label = waiting
 	} else if m.live.ToolLabel != "" {
 		label = m.live.ToolLabel
 	} else if m.live.Phase == "checking" {

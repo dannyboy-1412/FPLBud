@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from decimal import Decimal
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict
@@ -76,7 +77,7 @@ def _with_fixtures(conn: Any, team_id: int, by_gw: list[dict[str, Any]], horizon
 
 
 def _float(value: object) -> float | None:
-    if isinstance(value, bool) or not isinstance(value, int | float | str):
+    if isinstance(value, bool) or not isinstance(value, int | float | str | Decimal):
         return None
     try:
         return float(value)
@@ -87,8 +88,8 @@ def _float(value: object) -> float | None:
 get_player = BoundTool(
     name="get_player",
     description=(
-        "One player's price, status, news, last few matches, and projections over 1 to 5 gameweeks. "
-        "Not a season record by fixture difficulty."
+        "Quick lookup of one player: price, status, news, last few matches and FPLBud's projection. "
+        "For a decision use scout_targets or analyse_player, which carry the evidence."
     ),
     args_model=PlayerArgs,
     handler=_run,

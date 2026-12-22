@@ -42,7 +42,7 @@ _TOOL_CLAUSE = re.compile(
     re.IGNORECASE,
 )
 _SNAKE_TOOL = re.compile(
-    r"\b(?:get|evaluate|find|review|resolve|search|compare|explain|save|run|analyse|rank|load)_[a-z0-9]+(?:_[a-z0-9]+)*\b"
+    r"\b(?:get|evaluate|find|review|resolve|search|compare|explain|save|run|analyse|rank|load|scout)_[a-z0-9]+(?:_[a-z0-9]+)*\b"
 )
 _MEMBERSHIP_NAME = re.compile(
     r"\b(?:have|got|own)\s+(.+?)\s+in\s+my\s+(?:team|squad)\b",
@@ -462,7 +462,9 @@ def figures_in_text(text: str) -> set[float]:
     return {float(raw) for raw in re.findall(r"\d+(?:\.\d+)?", text)}
 
 
-_GW_KEYS = {"gw", "from_gw", "to_gw"}
+_GW_KEYS = {"gw", "from_gw", "to_gw", "next_gw", "new_chip_set_from_gw"}
+# The repair pass rewrites from these facts, so it must see what the answer was built on.
+REPAIR_FACT_CHARS = 32_000
 _SCORE_KEYS = {"score", "scoreline", "record"}
 
 
@@ -515,6 +517,11 @@ def corpus_from_turn(
     projections: set[float] = set()
     score_lines: set[str] = set()
     seen = {name for name in names.values() if name}
+    # CONTEXT is FPLBud's own data: the bank, prices and deadline in it can be quoted as they are.
+    for raw_figure in re.findall(r"\d+(?:\.\d+)?", context_text):
+        numbers.add(raw_figure)
+    prices |= {float(price) for price in _PRICE.findall(context_text)}
+    allowed_gws |= {int(gw) for gw in _GW.findall(context_text)}
     for result in results:
         if not isinstance(result, ToolResult):
             continue
@@ -590,7 +597,7 @@ def facts_for_repair(corpus: Corpus) -> str:
     for result in corpus.results:
         if result.ok:
             chunks.append(result.to_model_text())
-    return "\n".join(chunks)[:4000]
+    return "\n".join(chunks)[:REPAIR_FACT_CHARS]
 
 
 def _result_lines(data: dict[str, Any]) -> list[str]:
@@ -665,7 +672,7 @@ class GroundingFinaliser:
                 role="system",
                 content=(
                     "Rewrite the answer using only the tool data already in the conversation. "
-                    "Remove any claim you cannot point at. Keep [[p:ID|Name]] markup. "
+                    "Fix or remove only the claims listed as problems and keep the rest of the reasoning. Keep [[p:ID|Name]] markup. "
                     "Do not name a tool or say a tool prefers a player. Do not call tools."
                 ),
             ),

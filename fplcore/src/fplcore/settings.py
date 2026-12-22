@@ -84,9 +84,15 @@ class Settings(BaseSettings):
     chat_price_cached_per_mtok: float | None = None
     chat_max_tool_rounds: int = 10
     chat_max_tool_calls: int = 24
-    chat_turn_timeout_seconds: float = 120
+    # After this the turn starts no new lookups and answers with what it has.
+    chat_turn_timeout_seconds: float = 180
+    # After this the turn ends whatever is still running and sends its best answer. With the queue
+    # wait on top it must stay under the web route's maxDuration (300).
+    chat_turn_hard_stop_seconds: float = 240
+    # Longest silence on the model connection before the call counts as dead.
+    chat_model_silence_seconds: float = 60
     chat_max_output_tokens: int = 6000
-    chat_turn_input_token_cap: int = 160_000
+    chat_turn_input_token_cap: int = 400_000
     chat_max_input_chars: int = 1500
     chat_history_token_budget: int = 16_000
     chat_tool_result_token_cap: int = 3000
@@ -95,13 +101,27 @@ class Settings(BaseSettings):
     chat_reasoning_effort: str = "medium"
     # search_news: a web search sub-call for team news newer than the FPL flags.
     chat_web_search_enabled: bool = True
-    chat_max_concurrent_turns: int = 4
+    # A search about one player or club is shared between users for this long.
+    chat_news_cache_minutes: int = 30
+    # Answers running at once, counted in the database across every API server.
+    chat_max_concurrent_turns: int = 12
+    # When every slot is taken a question waits in line this long. Past the line length it is refused.
+    chat_queue_seconds: float = 30
+    # An answer takes about a minute, so a longer line would mostly be waiting to be refused.
+    chat_queue_length: int = 12
     # Daily question limits by plan. Super users have none.
     chat_free_turns_per_day: int = 10
     chat_paid_turns_per_day: int = 100
+    # Answers one account may have running at once, over all its threads.
+    chat_free_running_turns: int = 1
+    chat_paid_running_turns: int = 2
+    # What one account's questions may cost per day.
+    chat_free_daily_cost_usd: float = 0.30
+    chat_paid_daily_cost_usd: float = 3.0
     chat_user_turns_per_minute: int = 4
     chat_user_optimiser_per_hour: int = 20
-    chat_global_daily_cost_usd: float = 2.0
+    # Emergency brake over all free and paid accounts. Super users neither count towards it nor stop at it.
+    chat_global_daily_cost_usd: float = 20.0
     chat_guest_enabled: bool = False
     chat_retention_days: int = 90
     chat_trace_retention_days: int = 14

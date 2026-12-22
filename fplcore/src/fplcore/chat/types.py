@@ -175,6 +175,9 @@ class ToolContext:
     onboarded: bool = False
     thread_id: str = ""
     optimiser_hourly_cap: int | None = 20
+    # Opens a short database connection for a tool that must not hold one while it waits on the web.
+    open_conn: Any = None
+    hours_to_deadline: float | None = None
     cache: Any = None
     # Figures this turn has really seen, from CONTEXT and tool results. calculate refuses others.
     figures: set[float] = field(default_factory=set)
@@ -192,9 +195,11 @@ class ChatCfg:
     max_rounds: int = 10
     max_tool_calls: int = 24
     max_optimiser_calls: int = 3
-    turn_timeout_s: float = 120.0
+    turn_timeout_s: float = 180.0
+    # Whatever is still running then is stopped and the best answer so far is sent.
+    hard_stop_s: float = 240.0
     max_output_tokens: int = 6000
-    turn_input_token_cap: int = 160_000
+    turn_input_token_cap: int = 400_000
     max_input_chars: int = 1500
     history_token_budget: int = 16_000
     tool_result_token_cap: int = 3000
@@ -203,6 +208,10 @@ class ChatCfg:
     model: str = ""
     fallback_model: str = ""
     reasoning_effort: str = ""
+    # Advice gets one evidence check and self-challenge before it is sent. See evidence.py.
+    review_advice: bool = True
+    # Do not start a review with less time left than this. The draft goes out instead.
+    review_min_seconds: float = 40.0
 
 
 @dataclass

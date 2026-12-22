@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import logging
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from typing import Any
 
 from fastapi import HTTPException
 from psycopg import Connection
 
+from api.deps import ShortDb
 from fplcore.agent.queue import enqueue_run
 from fplcore.agent.runner import try_llm_cap
 from fplcore.client import FplClient, FplNotFoundError
@@ -39,7 +40,7 @@ from fplcore.lineup import (
     validate_lineup,
 )
 from fplcore.models import BootstrapStatic, Entry, EntryHistory, PicksPayload, TransferRow
-from fplcore.optimise import PlayerOpt, optimise_horizon, roll_headline
+from fplcore.optimise import PlayerOpt, optimise_horizon, roll_headline, run_solver
 from fplcore.projections import PlayerProjection, project_players, to_squad_options
 from fplcore.settings import Settings
 from fplcore.stats.attention import apply_live_flags, fixture_runs, squad_attention
@@ -88,18 +89,48 @@ async def load_merged_entry(conn: Connection, client: FplClient, entry_id: int) 
     cached = get_entry_cache(conn, entry_id, entry.current_event, ENTRY_CACHE_TTL_SECONDS)
     if cached:
         return cached, bootstrap
+    payload = await _entry_payload(client, entry)
+    put_entry_cache(conn, entry_id, entry.current_event, payload)
+    conn.commit()
+    return payload, bootstrap
+
+
+async def fetch_merged_entry(db: ShortDb, client: FplClient, entry_id: int) -> tuple[dict[str, Any], Any]:
+    """`load_merged_entry` without holding a connection while FPL answers."""
+    bootstrap = await client.bootstrap_static()
+    entry = await client.entry(entry_id)
+    cached = await db.run(get_entry_cache, entry_id, entry.current_event, ENTRY_CACHE_TTL_SECONDS)
+    if cached:
+        return cached, bootstrap
+    payload = await _entry_payload(client, entry)
+    await db.run(_store_entry, entry_id, entry.current_event, payload)
+    return payload, bootstrap
+
+
+async def fetch_entry_or_404(db: ShortDb, settings: Settings, entry_id: int) -> tuple[dict[str, Any], Any]:
+    try:
+        async with FplClient(settings) as client:
+            return await fetch_merged_entry(db, client, entry_id)
+    except FplNotFoundError:
+        raise HTTPException(status_code=404, detail="team not found") from None
+
+
+def _store_entry(conn: Connection, entry_id: int, event: int, payload: dict[str, Any]) -> None:
+    put_entry_cache(conn, entry_id, event, payload)
+    conn.commit()
+
+
+async def _entry_payload(client: FplClient, entry: Entry) -> dict[str, Any]:
+    entry_id = entry.id
     picks = await client.entry_picks(entry_id, entry.current_event)
     history = await client.entry_history(entry_id)
     transfers = await client.entry_transfers(entry_id)
-    payload = {
+    return {
         "entry": entry.model_dump(mode="json"),
         "picks": picks.model_dump(mode="json"),
         "history": history.model_dump(mode="json"),
         "transfers": [t.model_dump(mode="json") for t in transfers],
     }
-    put_entry_cache(conn, entry_id, entry.current_event, payload)
-    conn.commit()
-    return payload, bootstrap
 
 
 def published_squad_event(conn: Connection) -> int | None:
@@ -303,40 +334,51 @@ def public_team_payload(
     return _finish_public_team(conn, snapshot, scored, team_names, projections)
 
 
-async def cached_openrouter_reason(
-    conn: Connection,
-    squad_players: list[dict[str, Any]],
-    scored: SquadScore,
-    settings: Settings,
-) -> str:
-    """Reuse the OpenRouter sentence for this squad. A new squad asks again."""
-    team_hash = squad_team_hash(squad_players)
-    stored = get_squad_score_reason(conn, team_hash)
+@dataclass(frozen=True)
+class _PublicTeam:
+    snapshot: TeamSnapshot
+    projections: list[PlayerProjection]
+    scored: SquadScore
+    ask_model: bool
+
+
+def _score_public_team(
+    conn: Connection, payload: dict[str, Any], bootstrap: BootstrapStatic, settings: Settings
+) -> _PublicTeam:
+    """Score the squad, reusing its stored OpenRouter sentence. A new squad asks again."""
+    snapshot = snapshot_from_cache(payload, bootstrap, current_season_id(conn))
+    projections = squad_score_projections(conn, snapshot)
+    scored = compute_squad_score(conn, snapshot, projections)
+    stored = get_squad_score_reason(conn, squad_team_hash(snapshot.squad_players))
     if stored:
-        return stored
-    if not settings.llm_api_key or not settings.llm_model:
-        return scored.reason
-    if not try_llm_cap(conn, settings.llm_daily_call_cap):
-        conn.commit()
-        return scored.reason
-    written = await request_squad_score_reason(scored, settings=settings)
-    if written:
-        save_squad_score_reason(conn, team_hash, written)
+        return _PublicTeam(snapshot, projections, replace(scored, reason=stored), ask_model=False)
+    allowed = bool(settings.llm_api_key and settings.llm_model) and try_llm_cap(
+        conn, settings.llm_daily_call_cap
+    )
     conn.commit()
-    return written or scored.reason
+    return _PublicTeam(snapshot, projections, scored, ask_model=allowed)
+
+
+def _store_score_reason(conn: Connection, team_hash: str, reason: str) -> None:
+    save_squad_score_reason(conn, team_hash, reason)
+    conn.commit()
 
 
 async def public_team_with_reason(
-    conn: Connection,
-    snapshot: TeamSnapshot,
+    db: ShortDb,
+    payload: dict[str, Any],
+    bootstrap: BootstrapStatic,
     settings: Settings,
-    *,
-    team_names: dict[int, str] | None = None,
 ) -> dict[str, Any]:
-    projections = squad_score_projections(conn, snapshot)
-    scored = compute_squad_score(conn, snapshot, projections)
-    reason = await cached_openrouter_reason(conn, snapshot.squad_players, scored, settings)
-    return _finish_public_team(conn, snapshot, replace(scored, reason=reason), team_names, projections)
+    team = await db.run(_score_public_team, payload, bootstrap, settings)
+    scored = team.scored
+    if team.ask_model:
+        written = await request_squad_score_reason(scored, settings=settings)
+        if written:
+            await db.run(_store_score_reason, squad_team_hash(team.snapshot.squad_players), written)
+            scored = replace(scored, reason=written)
+    team_names = {club.id: club.short_name for club in bootstrap.teams}
+    return await db.run(_finish_public_team, team.snapshot, scored, team_names, team.projections)
 
 
 def build_horizon_plan(
@@ -349,18 +391,46 @@ def build_horizon_plan(
     lock_ids: list[int] | None = None,
     exclude_ids: list[int] | None = None,
 ) -> dict[str, Any] | None:
+    players = horizon_options(
+        conn, snapshot, weights=weights, horizon=horizon, lock_ids=lock_ids, exclude_ids=exclude_ids
+    )
+    return solve_horizon_plan(
+        players, snapshot, horizon=horizon, max_hits=max_hits, lock_ids=lock_ids, exclude_ids=exclude_ids
+    )
+
+
+def horizon_options(
+    conn: Connection,
+    snapshot: TeamSnapshot,
+    *,
+    weights: dict[str, float],
+    horizon: int,
+    lock_ids: list[int] | None = None,
+    exclude_ids: list[int] | None = None,
+) -> list[PlayerOpt]:
     projections = project_players(
         conn,
         weights=weights,
         horizon=horizon,
         season_id=snapshot.season_id or None,
     )
-    players = to_squad_options(
+    return to_squad_options(
         projections,
         snapshot,
         lock_ids=lock_ids,
         exclude_ids=exclude_ids,
     )
+
+
+def solve_horizon_plan(
+    players: list[PlayerOpt],
+    snapshot: TeamSnapshot,
+    *,
+    horizon: int,
+    max_hits: int | None = None,
+    lock_ids: list[int] | None = None,
+    exclude_ids: list[int] | None = None,
+) -> dict[str, Any] | None:
     if not players:
         return None
     unlimited = (snapshot.active_chip or "") in {"wildcard", "freehit"}
@@ -378,6 +448,39 @@ def build_horizon_plan(
     plan["explanation"] = TemplateExplainer().explain(plan)
     plan["explanation_source"] = "template"
     return plan
+
+
+async def suggest_plan(
+    db: ShortDb,
+    payload: dict[str, Any],
+    bootstrap: BootstrapStatic,
+    overrides: dict[str, Any] | None,
+    *,
+    weights: dict[str, float],
+    horizon: int,
+    max_hits: int | None,
+    lock_ids: list[int],
+    exclude_ids: list[int],
+) -> dict[str, Any] | None:
+    """`build_horizon_plan` for a route: no connection held for the solve, and the solve off the loop."""
+
+    def load(conn: Connection) -> tuple[TeamSnapshot, list[PlayerOpt]]:
+        snapshot = snapshot_from_cache(payload, bootstrap, current_season_id(conn), overrides)
+        options = horizon_options(
+            conn, snapshot, weights=weights, horizon=horizon, lock_ids=lock_ids, exclude_ids=exclude_ids
+        )
+        return snapshot, options
+
+    snapshot, players = await db.run(load)
+    return await run_solver(
+        solve_horizon_plan,
+        players,
+        snapshot,
+        horizon=horizon,
+        max_hits=max_hits,
+        lock_ids=lock_ids,
+        exclude_ids=exclude_ids,
+    )
 
 
 def meta_payload(conn: Connection) -> dict[str, Any]:
@@ -435,7 +538,6 @@ def _ranked_dict(player: PlayerProjection, *, rank: int) -> dict[str, Any]:
         ],
         "proj": round(player.proj, 2),
         "rank": rank,
-        "effective_weights": dict(player.effective_weights),
     }
 
 
@@ -712,25 +814,44 @@ def _cached_lineup(payload: dict[str, Any] | None, positions: dict[int, int]) ->
     return payload
 
 
-async def build_suggested_xi(conn: Connection, settings: Settings, user_id: Any) -> dict[str, Any]:
-    """Line up the signed-in squad for the next gameweek.
-
-    A stored row for this user, team, gameweek and squad is returned as-is and
-    does not reserve a model call. News and metric rebuilds leave that row in place.
-    """
+def _saved_team(conn: Connection, user_id: Any) -> tuple[int, dict[str, float]]:
     profile = conn.execute(
         "select fpl_entry_id, weights from public.profiles where id = %s",
         [user_id],
     ).fetchone()
     if not profile or not profile["fpl_entry_id"]:
         raise HTTPException(status_code=400, detail="no team saved")
-    entry_id = int(profile["fpl_entry_id"])
-    weights = profile["weights"] or DEFAULT_WEIGHTS
-    try:
-        async with FplClient(settings) as client:
-            payload, bootstrap = await load_merged_entry(conn, client, entry_id)
-    except FplNotFoundError:
-        raise HTTPException(status_code=404, detail="team not found") from None
+    return int(profile["fpl_entry_id"]), profile["weights"] or DEFAULT_WEIGHTS
+
+
+def _reserve_model_call(conn: Connection, settings: Settings) -> bool:
+    if not (settings.llm_api_key and settings.llm_model):
+        return False
+    if not try_llm_cap(conn, settings.llm_daily_call_cap):
+        return False
+    conn.commit()
+    return True
+
+
+@dataclass(frozen=True)
+class _LineupJob:
+    opts: list[PlayerOpt]
+    dossier: list[dict[str, Any]]
+    gameweek: int
+    squad_hash: str
+    allow_llm: bool
+
+
+def _prepare_lineup(
+    conn: Connection,
+    settings: Settings,
+    user_id: Any,
+    entry_id: int,
+    weights: dict[str, float],
+    payload: dict[str, Any],
+    bootstrap: BootstrapStatic,
+) -> dict[str, Any] | _LineupJob:
+    """The stored lineup, or what is needed to choose one."""
     snapshot = snapshot_from_cache(payload, bootstrap, current_season_id(conn))
     opts = _squad_opts(conn, snapshot, weights)
     if len(opts) != 15:
@@ -754,25 +875,38 @@ async def build_suggested_xi(conn: Connection, settings: Settings, user_id: Any)
         team_names,
         stats_repo.next_event_fixtures(conn),
     )
-    allow_llm = bool(settings.llm_api_key and settings.llm_model)
-    if allow_llm:
-        allow_llm = try_llm_cap(conn, settings.llm_daily_call_cap)
-        if allow_llm:
-            conn.commit()
+    return _LineupJob(opts, dossier, gameweek, squad_hash, _reserve_model_call(conn, settings))
+
+
+async def build_suggested_xi(db: ShortDb, settings: Settings, user_id: Any) -> dict[str, Any]:
+    """Line up the signed-in squad for the next gameweek.
+
+    A stored row for this user, team, gameweek and squad is returned as-is and
+    does not reserve a model call. News and metric rebuilds leave that row in place.
+    """
+    entry_id, weights = await db.run(_saved_team, user_id)
+    payload, bootstrap = await fetch_entry_or_404(db, settings, entry_id)
+    job = await db.run(_prepare_lineup, settings, user_id, entry_id, weights, payload, bootstrap)
+    if isinstance(job, dict):
+        return job
     try:
-        lineup = await choose_lineup(opts, dossier, settings=settings, allow_llm=allow_llm)
+        lineup = await choose_lineup(job.opts, job.dossier, settings=settings, allow_llm=job.allow_llm)
     except (RuntimeError, ValueError) as exc:
         raise HTTPException(status_code=503, detail="could not build a lineup") from exc
     stored = lineup.to_dict()
-    save_suggested_lineup(
-        conn,
-        user_id=user_id,
-        entry_id=entry_id,
-        gameweek=gameweek,
-        squad_hash=squad_hash,
-        lineup=stored,
-    )
-    conn.commit()
+
+    def save(conn: Connection) -> None:
+        save_suggested_lineup(
+            conn,
+            user_id=user_id,
+            entry_id=entry_id,
+            gameweek=job.gameweek,
+            squad_hash=job.squad_hash,
+            lineup=stored,
+        )
+        conn.commit()
+
+    await db.run(save)
     return stored
 
 
@@ -876,25 +1010,27 @@ def _transfer_incomings(conn: Connection, season_id: str, player_ids: list[int])
     return with_pitch_details(ordered, team_short_names(conn), stats_repo.next_event_fixtures(conn))
 
 
-async def build_suggested_transfers(conn: Connection, settings: Settings, user_id: Any) -> dict[str, Any]:
-    """Suggest a roll or free transfers for the signed-in squad.
+@dataclass(frozen=True)
+class _TransferJob:
+    snapshot: TeamSnapshot
+    opts: list[PlayerOpt]
+    fixtures: dict[int, list[dict[str, Any]]]
+    gameweek: int
+    squad_hash: str
+    squad_ids: set[int]
+    allow_llm: bool
 
-    A stored row for this user, team, gameweek, squad, bank and free-transfer
-    count is returned as-is and does not reserve a model call.
-    """
-    profile = conn.execute(
-        "select fpl_entry_id, weights from public.profiles where id = %s",
-        [user_id],
-    ).fetchone()
-    if not profile or not profile["fpl_entry_id"]:
-        raise HTTPException(status_code=400, detail="no team saved")
-    entry_id = int(profile["fpl_entry_id"])
-    weights = profile["weights"] or DEFAULT_WEIGHTS
-    try:
-        async with FplClient(settings) as client:
-            payload, bootstrap = await load_merged_entry(conn, client, entry_id)
-    except FplNotFoundError:
-        raise HTTPException(status_code=404, detail="team not found") from None
+
+def _prepare_transfers(
+    conn: Connection,
+    settings: Settings,
+    user_id: Any,
+    entry_id: int,
+    weights: dict[str, float],
+    payload: dict[str, Any],
+    bootstrap: BootstrapStatic,
+) -> dict[str, Any] | _TransferJob:
+    """The stored advice, or what is needed to choose some."""
     snapshot = snapshot_from_cache(payload, bootstrap, current_season_id(conn))
     if len(snapshot.squad_players) != 15:
         raise HTTPException(status_code=422, detail="squad is incomplete")
@@ -915,44 +1051,64 @@ async def build_suggested_transfers(conn: Connection, settings: Settings, user_i
     opts = _transfer_opts(conn, snapshot, weights)
     if not opts:
         raise HTTPException(status_code=503, detail="metrics not ready")
+    allow_llm = _reserve_model_call(conn, settings)
+    fixtures = _transfer_fixtures(conn, snapshot.season_id, gameweek) if allow_llm else {}
+    return _TransferJob(snapshot, opts, fixtures, gameweek, squad_hash, squad_ids, allow_llm)
 
-    allow_llm = bool(settings.llm_api_key and settings.llm_model)
-    if allow_llm:
-        allow_llm = try_llm_cap(conn, settings.llm_daily_call_cap)
-        if allow_llm:
-            conn.commit()
+
+async def build_suggested_transfers(db: ShortDb, settings: Settings, user_id: Any) -> dict[str, Any]:
+    """Suggest a roll or free transfers for the signed-in squad.
+
+    A stored row for this user, team, gameweek, squad, bank and free-transfer
+    count is returned as-is and does not reserve a model call.
+    """
+    entry_id, weights = await db.run(_saved_team, user_id)
+    payload, bootstrap = await fetch_entry_or_404(db, settings, entry_id)
+    job = await db.run(_prepare_transfers, settings, user_id, entry_id, weights, payload, bootstrap)
+    if isinstance(job, dict):
+        return job
+    snapshot = job.snapshot
     try:
         advice = await choose_transfers(
-            opts,
+            job.opts,
             bank=int(snapshot.bank),
             free_transfers=int(snapshot.free_transfers),
             squad_notes=_squad_notes(snapshot.squad_players),
             team_names={team.id: team.short_name for team in bootstrap.teams},
-            fixtures_by_team=_transfer_fixtures(conn, snapshot.season_id, gameweek) if allow_llm else {},
+            fixtures_by_team=job.fixtures,
             settings=settings,
-            allow_llm=allow_llm,
+            allow_llm=job.allow_llm,
         )
     except (RuntimeError, ValueError) as exc:
         raise HTTPException(status_code=503, detail="could not build a transfer") from exc
     stored = advice.to_dict()
-    incoming_ids: list[int] = []
-    for option in stored["options"]:
-        for move in option["moves"]:
-            incoming_ids.append(int(move["in_id"]))
-    cards = {int(player["element"]): player for player in _transfer_incomings(conn, snapshot.season_id, incoming_ids)}
-    for option in stored["options"]:
-        option["incomings"] = [cards[int(move["in_id"])] for move in option["moves"] if int(move["in_id"]) in cards]
-    chosen = next((option for option in stored["options"] if option.get("chosen")), None)
-    stored["incomings"] = list(chosen["incomings"]) if chosen else []
-    if not stored_advice_ok(stored, squad_ids, int(snapshot.free_transfers)):
-        raise HTTPException(status_code=503, detail="could not build a transfer")
-    save_suggested_transfers(
-        conn,
-        user_id=user_id,
-        entry_id=entry_id,
-        gameweek=gameweek,
-        squad_hash=squad_hash,
-        advice=stored,
-    )
-    conn.commit()
+
+    def save(conn: Connection) -> None:
+        incoming_ids: list[int] = []
+        for option in stored["options"]:
+            for move in option["moves"]:
+                incoming_ids.append(int(move["in_id"]))
+        cards = {
+            int(player["element"]): player
+            for player in _transfer_incomings(conn, snapshot.season_id, incoming_ids)
+        }
+        for option in stored["options"]:
+            option["incomings"] = [
+                cards[int(move["in_id"])] for move in option["moves"] if int(move["in_id"]) in cards
+            ]
+        chosen = next((option for option in stored["options"] if option.get("chosen")), None)
+        stored["incomings"] = list(chosen["incomings"]) if chosen else []
+        if not stored_advice_ok(stored, job.squad_ids, int(snapshot.free_transfers)):
+            raise HTTPException(status_code=503, detail="could not build a transfer")
+        save_suggested_transfers(
+            conn,
+            user_id=user_id,
+            entry_id=entry_id,
+            gameweek=job.gameweek,
+            squad_hash=job.squad_hash,
+            advice=stored,
+        )
+        conn.commit()
+
+    await db.run(save)
     return stored

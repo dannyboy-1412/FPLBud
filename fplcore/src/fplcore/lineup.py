@@ -7,13 +7,13 @@ from typing import Any
 
 from fplcore.constants import POSITION_SHORT, SQUAD_MAX_PLAY, SQUAD_MIN_PLAY
 from fplcore.llm import LlmError, OpenRouterClient
-from fplcore.optimise import PlayerOpt, optimise_horizon
+from fplcore.optimise import PlayerOpt, optimise_horizon, run_solver
 from fplcore.settings import Settings
 
 OPTIMISER_SUMMARY = "Starting XI from projected points for this gameweek."
 SUMMARY_LIMIT = 400
 # Bumped when XI rules change, so a stored lineup is rebuilt.
-LINEUP_RULES_VERSION = 2
+LINEUP_RULES_VERSION = 3
 
 LINEUP_SYSTEM = """You pick a Fantasy Premier League starting XI from the 15 players in the squad JSON. You do not recommend transfers.
 
@@ -272,7 +272,7 @@ async def choose_lineup(
 ) -> SuggestedLineup:
     """Ask the model for a searched XI, then keep a legal optimiser XI if that fails."""
     if not allow_llm or not settings.llm_api_key or not settings.llm_model:
-        return lineup_from_optimiser(players)
+        return await run_solver(lineup_from_optimiser, players)
     llm = client or OpenRouterClient(settings)
     close_client = client is None
     try:
@@ -292,7 +292,7 @@ async def _lineup_from_model(
     try:
         raw = await client.chat_with_search(system=LINEUP_SYSTEM, user=user)
     except LlmError:
-        return lineup_from_optimiser(players)
+        return await run_solver(lineup_from_optimiser, players)
     try:
         return _accept_model_lineup(raw, positions, dossier)
     except LineupRejected as exc:
@@ -308,11 +308,11 @@ async def _lineup_from_model(
     try:
         fixed = await client.chat_json(system=LINEUP_SYSTEM, user=repair)
     except LlmError:
-        return lineup_from_optimiser(players)
+        return await run_solver(lineup_from_optimiser, players)
     try:
         return _accept_model_lineup(fixed, positions, dossier)
     except LineupRejected:
-        return lineup_from_optimiser(players)
+        return await run_solver(lineup_from_optimiser, players)
 
 
 def _accept_model_lineup(

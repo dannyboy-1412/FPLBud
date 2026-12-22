@@ -29,6 +29,7 @@ func Run(ctx context.Context, client *api.Client, threadID, question string, jso
 		return err
 	}
 	var state chat.Turn
+	waiting := ""
 	for msg := range ch {
 		if msg.Done {
 			if msg.Err != nil && !errors.Is(msg.Err, context.Canceled) {
@@ -44,6 +45,12 @@ func Run(ctx context.Context, client *api.Client, threadID, question string, jso
 			fmt.Fprintf(stdout, "%s\n", raw)
 		}
 		state = chat.Apply(state, msg.Event)
+		if label := state.QueueLabel(); label != waiting {
+			waiting = label
+			if label != "" && !jsonOut {
+				fmt.Fprintln(stderr, label)
+			}
+		}
 		if delta, ok := msg.Event.(protocol.MessageDelta); ok && !jsonOut {
 			_, _ = io.WriteString(stderr, delta.Text)
 		}

@@ -27,8 +27,8 @@ logger = logging.getLogger("fplbud.chat")
 
 ConnFactory = Callable[[], Any]
 SpanRecorder = Callable[[Any, dict[str, Any]], None]
-# Tools without a connection still use a worker thread. This keeps some free for the database tools.
-OFFLINE_SLOTS = 3
+# Web searches hold a worker thread for seconds. This keeps the rest free for everything else.
+WEB_SLOTS = 12
 
 
 @dataclass
@@ -50,6 +50,8 @@ class BoundTool:
     # False for tools that never read the database. They get no connection and take no database
     # slot, so a slow web call cannot starve everyone else's lookups.
     needs_conn: bool = True
+    # True for tools that wait on the web. They have their own slots, so they never hold up the rest.
+    uses_web: bool = False
     # Shown to the user while the tool runs, e.g. "Checking fixtures".
     label: str = ""
 
@@ -147,13 +149,14 @@ class ToolRegistry:
         self._open_conn = open_conn
         self._db_slots = asyncio.Semaphore(max(db_slots, 1))
         self._optimiser = asyncio.Semaphore(max(optimiser_slots, 1))
-        self._offline_slots = asyncio.Semaphore(OFFLINE_SLOTS)
+        self._web_slots = asyncio.Semaphore(WEB_SLOTS)
         self._flight: dict[tuple[int, str], asyncio.Future[ToolResult]] = {}
         self._flight_lock = asyncio.Lock()
         self._max_optimiser_calls = max_optimiser_calls
         self._soft_cap = result_soft_cap
         self._hard_cap = result_hard_cap
         self._record_span = record_span
+        self._spans: set[asyncio.Task[None]] = set()
 
     def specs(self) -> list[dict[str, Any]]:
         return [openai_tool(self._tools[name]) for name in self._order]
@@ -246,6 +249,13 @@ class ToolRegistry:
         except Exception:
             logger.exception("chat tool failed name=%s", call.name)
             result = failure("INTERNAL", "The tool failed. Answer without it.")
+        except BaseException:
+            # Cancelled: the tab closed or the turn hit its hard stop. Nobody will finish this entry,
+            # and the key can come round again, so anyone waiting on it must be let go.
+            self._flight.pop(flight_key, None)
+            assert leader_box is not None
+            leader_box.cancel()
+            raise
         async with self._flight_lock:
             # An unsourced sum may be fine once its figures have been looked up, so let it be retried.
             if result.error is None or result.error.code != UNSOURCED_CODE:
@@ -267,11 +277,10 @@ class ToolRegistry:
         token = activate_cache(ctx.cache) if ctx.cache is not None else None
         try:
             if name == OPTIMISER_TOOL:
-                async with self._optimiser, self._db_slots:
-                    raw = await asyncio.wait_for(asyncio.to_thread(work), timeout=tool.timeout_s)
+                raw = await self._in_thread(work, tool.timeout_s, self._optimiser, self._db_slots)
             else:
-                async with self._db_slots if tool.needs_conn else self._offline_slots:
-                    raw = await asyncio.wait_for(asyncio.to_thread(work), timeout=tool.timeout_s)
+                slots = [self._db_slots] if tool.needs_conn else [self._web_slots] if tool.uses_web else []
+                raw = await self._in_thread(work, tool.timeout_s, *slots)
         except TimeoutError:
             hint = "Use get_plan_suggestions." if name == OPTIMISER_TOOL else "Try a narrower question."
             return failure("TIMEOUT", "That lookup took too long.", hint=hint)
@@ -289,6 +298,34 @@ class ToolRegistry:
         raw.injection_suspected = raw.injection_suspected or suspected
         return raw
 
+    async def _in_thread(
+        self, work: Callable[[], ToolResult], timeout_s: float, *slots: asyncio.Semaphore
+    ) -> ToolResult:
+        """Run a lookup in a worker thread, holding its slots until the thread is really done.
+
+        A thread cannot be stopped. Giving the slot back when the wait times out would let the next
+        lookup in while this one still has its connection, and slow lookups would drain the pool.
+        """
+        held: list[asyncio.Semaphore] = []
+        try:
+            for slot in slots:
+                await slot.acquire()
+                held.append(slot)
+            running = asyncio.ensure_future(asyncio.to_thread(work))
+        except BaseException:
+            for slot in held:
+                slot.release()
+            raise
+
+        def finished(task: asyncio.Future[ToolResult]) -> None:
+            for slot in held:
+                slot.release()
+            if not task.cancelled():
+                task.exception()
+
+        running.add_done_callback(finished)
+        return await asyncio.wait_for(asyncio.shield(running), timeout=timeout_s)
+
     def _span(
         self,
         turn_id: int | None,
@@ -303,6 +340,35 @@ class ToolRegistry:
     ) -> None:
         if self._record_span is None or turn_id is None:
             return
+
+        async def write() -> None:
+            async with self._db_slots:
+                await asyncio.to_thread(
+                    self._write_span, turn_id, round_no, call, args, result, ctx=ctx, model=model, cached=cached
+                )
+
+        # In the background: the answer does not wait for the trace, and a lookup that worked is not
+        # lost because its trace was slow.
+        task = asyncio.create_task(write(), name="chat-span")
+        self._spans.add(task)
+        task.add_done_callback(self._spans.discard)
+
+    async def drain(self) -> None:
+        """Wait for traces still being written."""
+        await asyncio.gather(*self._spans, return_exceptions=True)
+
+    def _write_span(
+        self,
+        turn_id: int | None,
+        round_no: int,
+        call: ToolCall,
+        args: BaseModel | dict[str, Any] | None,
+        result: ToolResult,
+        *,
+        ctx: ToolContext | None = None,
+        model: str | None = None,
+        cached: bool = False,
+    ) -> None:
         payload = {
             "turn_id": turn_id,
             "user_id": ctx.user_id or None if ctx is not None else None,

@@ -276,6 +276,8 @@ create table player_metrics (
   trend_raw     numeric(8,3),  trend_score     numeric(5,4),   -- net transfers / ownership momentum
   fixture_count smallint not null,             -- 0 = blank, 2 = double, across the horizon
   availability  numeric(4,3) not null,         -- chance_of_playing/100 (1.0 when null and status 'a')
+  expected_points  numeric(6,3),               -- summed over the GW's fixtures, assuming the player is available
+  expected_minutes numeric(5,1),               -- same basis; null = not computed yet
   computed_at   timestamptz not null default now(),
   primary key (season_id, player_id, computed_for_gw, horizon),
   foreign key (season_id, player_id) references players(season_id, id)
@@ -695,6 +697,33 @@ create table chat_usage_global (
   turns         integer not null default 0,
   cost_usd      numeric(10,6) not null default 0
 );
+
+-- One row per question that is waiting for, or holding, an answer slot. Every API server counts
+-- these, so the limit holds across servers. A server that dies stops renewing expires_at.
+create table chat_slots (
+  turn_id       bigint primary key references chat_turns(id) on delete cascade,
+  active        boolean not null default false,
+  charged       boolean not null default false,  -- whether a daily question is owed back
+  queued_at     timestamptz not null default now(),
+  expires_at    timestamptz not null
+);
+alter table chat_slots enable row level security;
+
+-- News digests shared between users. result is null while the first asker is still searching.
+create table chat_news_cache (
+  key           text primary key,
+  result        jsonb,
+  searched_at   timestamptz not null default now(),
+  expires_at    timestamptz not null
+);
+alter table chat_news_cache enable row level security;
+
+-- Lookups made on every question, and the foreign keys a deleted chat has to check.
+create index team_snapshots_owner_idx on team_snapshots (created_by, fetched_at desc);
+create index chat_messages_turn_idx on chat_messages (turn_id);
+create index chat_turns_thread_idx on chat_turns (thread_id);
+create index chat_memory_proposals_thread_idx on chat_memory_proposals (thread_id);
+create index chat_tool_calls_user_name_idx on chat_tool_calls (user_id, name, created_at) where user_id is not null;
 
 alter table chat_threads  enable row level security;
 alter table chat_messages enable row level security;

@@ -1,14 +1,16 @@
 from __future__ import annotations
 
+from typing import Any
+
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from psycopg import Connection
 
-from api.auth import current_user, optional_user
-from api.deps import db_conn, get_settings_dep
+from api.auth import current_user_short, optional_user
+from api.deps import ShortDb, db_conn, get_settings_dep, short_db
 from api.limiter import is_super_request, limiter
 from api.services import (
+    fetch_entry_or_404,
     insights_payload,
-    load_merged_entry,
     market_payload,
     season_stats_payload,
     squad_stats_payload,
@@ -48,62 +50,71 @@ def insights(
     return insights_payload(conn, weights=resolved, position=position)
 
 
-@router.get("/me/stats/squad")
-async def my_squad(
-    user: dict = Depends(current_user),
-    conn: Connection = Depends(db_conn),
-    settings: Settings = Depends(get_settings_dep),
-) -> dict:
-    profile = conn.execute("select * from public.profiles where id = %s", [user["id"]]).fetchone()
+def _saved_profile(conn: Connection, user_id: Any) -> dict[str, Any]:
+    profile = conn.execute("select * from public.profiles where id = %s", [user_id]).fetchone()
     if profile is None or not profile["fpl_entry_id"]:
         raise HTTPException(status_code=400, detail="save a team id first")
-    try:
-        async with FplClient(settings) as client:
-            payload, _bootstrap = await load_merged_entry(conn, client, int(profile["fpl_entry_id"]))
-    except FplNotFoundError:
-        raise HTTPException(status_code=404, detail="team not found") from None
-    return squad_stats_payload(conn, {"picks": payload["picks"]["picks"]}, dict(profile["weights"]))
+    return profile
+
+
+@router.get("/me/stats/squad")
+async def my_squad(
+    user: dict = Depends(current_user_short),
+    db: ShortDb = Depends(short_db),
+    settings: Settings = Depends(get_settings_dep),
+) -> dict:
+    profile = await db.run(_saved_profile, user["id"])
+    payload, _bootstrap = await fetch_entry_or_404(db, settings, int(profile["fpl_entry_id"]))
+    return await db.run(squad_stats_payload, {"picks": payload["picks"]["picks"]}, dict(profile["weights"]))
 
 
 @router.get("/me/stats/season")
 @limiter.limit("10/minute", exempt_when=is_super_request)
 async def my_season(
     request: Request,
-    user: dict = Depends(current_user),
-    conn: Connection = Depends(db_conn),
+    user: dict = Depends(current_user_short),
+    db: ShortDb = Depends(short_db),
     settings: Settings = Depends(get_settings_dep),
 ) -> dict:
-    profile = conn.execute("select * from public.profiles where id = %s", [user["id"]]).fetchone()
-    if profile is None or not profile["fpl_entry_id"]:
-        raise HTTPException(status_code=400, detail="save a team id first")
+    profile = await db.run(_saved_profile, user["id"])
     entry_id = int(profile["fpl_entry_id"])
-    try:
+    payload, _bootstrap = await fetch_entry_or_404(db, settings, entry_id)
+    history = EntryHistory.model_validate(payload["history"])
+    finished = [row.event for row in history.current]
+
+    def stored_picks(conn: Connection) -> tuple[list[int], dict[int, dict[str, Any]]]:
+        return (
+            stats_repo.missing_entry_events(conn, entry_id, finished),
+            stats_repo.get_entry_event_picks(conn, entry_id, finished),
+        )
+
+    missing, picks_by_event = await db.run(stored_picks)
+    fetched: dict[int, dict[str, Any]] = {}
+    if missing:
         async with FplClient(settings) as client:
-            payload, _bootstrap = await load_merged_entry(conn, client, entry_id)
-            history = EntryHistory.model_validate(payload["history"])
-            finished = [row.event for row in history.current]
-            missing = stats_repo.missing_entry_events(conn, entry_id, finished)
-            picks_by_event = stats_repo.get_entry_event_picks(conn, entry_id, finished)
             for event in missing:
                 try:
                     picks = await client.entry_picks(entry_id, event)
                 except FplNotFoundError:
                     continue
                 dump = [p.model_dump(mode="json") for p in picks.picks]
-                stats_repo.put_entry_event_picks(conn, entry_id, event, dump, picks.active_chip)
-                picks_by_event[event] = {"picks": dump, "active_chip": picks.active_chip}
-            conn.commit()
-    except FplNotFoundError:
-        raise HTTPException(status_code=404, detail="team not found") from None
+                fetched[event] = {"picks": dump, "active_chip": picks.active_chip}
+    picks_by_event.update(fetched)
 
-    captain_ids: list[int] = []
-    for _event, stored in picks_by_event.items():
-        for pick in stored.get("picks") or []:
-            if pick.get("is_captain"):
-                captain_ids.append(int(pick["element"]))
-    gameweeks = stats_repo.gameweek_meta_rows(conn)
-    crowd_ids = [int(g["most_captained"]) for g in gameweeks if g.get("most_captained")]
-    ids = list({*captain_ids, *crowd_ids})
-    names = stats_repo.player_names(conn, ids)
-    points = stats_repo.player_round_points(conn, ids, finished)
-    return season_stats_payload(history, gameweeks, picks_by_event, points, names)
+    def finish(conn: Connection) -> dict[str, Any]:
+        for event, stored in fetched.items():
+            stats_repo.put_entry_event_picks(conn, entry_id, event, stored["picks"], stored["active_chip"])
+        conn.commit()
+        captain_ids: list[int] = []
+        for _event, stored in picks_by_event.items():
+            for pick in stored.get("picks") or []:
+                if pick.get("is_captain"):
+                    captain_ids.append(int(pick["element"]))
+        gameweeks = stats_repo.gameweek_meta_rows(conn)
+        crowd_ids = [int(g["most_captained"]) for g in gameweeks if g.get("most_captained")]
+        ids = list({*captain_ids, *crowd_ids})
+        names = stats_repo.player_names(conn, ids)
+        points = stats_repo.player_round_points(conn, ids, finished)
+        return season_stats_payload(history, gameweeks, picks_by_event, points, names)
+
+    return await db.run(finish)

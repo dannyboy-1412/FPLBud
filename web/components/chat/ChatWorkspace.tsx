@@ -13,7 +13,9 @@ import {
   emptyTurn,
   plainChatText,
   pushSse,
+  queueLabel,
   reduceTurn,
+  refusalFrom,
   bubbleFromStored,
   isOpenChat,
   serverTitleIsReady,
@@ -158,6 +160,7 @@ export function ChatWorkspace({
     const cleared = { ...emptyTurn(), turnsLeft: current.turnsLeft, done: true };
     liveRef.current = cleared;
     setLive(cleared);
+    setAnnouncement("");
     busyRef.current = false;
     setBusy(false);
   }
@@ -217,17 +220,17 @@ export function ChatWorkspace({
       const nextThread = response.headers.get("X-FPLBud-Thread");
       if (nextThread) touchThread(nextThread, question, startedWithoutThread);
       if (response.status === 429) {
-        const reason = await readError(response, "You're asking too quickly. Wait a minute and try again.");
+        const refused = await readRefusal(response, "You're asking too quickly. Wait a minute and try again.");
         if (!current()) return;
-        const limited = { ...emptyTurn(), error: reason, done: true };
+        const limited = { ...emptyTurn(), error: refused.message, turnsLeft: refused.turnsLeft, done: true };
         liveRef.current = limited;
         setLive(limited);
         return;
       }
       if (!response.ok || !response.body) {
-        const detail = await readError(response);
+        const refused = await readRefusal(response);
         if (!current()) return;
-        const failed = { ...emptyTurn(), error: detail, done: true };
+        const failed = { ...emptyTurn(), error: refused.message, turnsLeft: refused.turnsLeft, done: true };
         liveRef.current = failed;
         setLive(failed);
         return;
@@ -236,6 +239,8 @@ export function ChatWorkspace({
         if (!current()) return;
         liveRef.current = turn;
         setLive(turn);
+        // Read out only when the wording changes, so a repeated place stays quiet.
+        setAnnouncement(queueLabel(turn) ?? "");
       });
       if (!current()) return;
       if (finished.finalText) {
@@ -465,17 +470,7 @@ async function readStream(body: ReadableStream<Uint8Array>, onTurn: (turn: LiveT
   return turn;
 }
 
-async function readError(response: Response, fallback = "Chat is unavailable right now."): Promise<string> {
-  try {
-    const body = (await response.json()) as { detail?: unknown };
-    const detail = body.detail;
-    if (typeof detail === "string") return detail;
-    if (detail && typeof detail === "object" && "message" in detail) {
-      const message = (detail as { message?: unknown }).message;
-      if (typeof message === "string") return message;
-    }
-  } catch {
-    /* not JSON */
-  }
-  return fallback;
+async function readRefusal(response: Response, fallback = "Chat is unavailable right now.") {
+  const body: unknown = await response.json().catch(() => null);
+  return refusalFrom(body, fallback);
 }

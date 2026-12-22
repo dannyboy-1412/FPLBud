@@ -34,7 +34,9 @@ class TurnStart(_Event):
 
 @_event("status")
 class StatusEvent(_Event):
-    phase: Literal["thinking", "tool", "checking"]
+    phase: Literal["queued", "thinking", "tool", "checking"]
+    # Place in line while phase is "queued". 1 is next.
+    position: int | None = None
 
 
 @_event("tool.start")

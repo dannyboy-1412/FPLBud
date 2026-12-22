@@ -557,3 +557,51 @@ def player_season_matches(
         params.append(opponent_team)
     sql += " order by m.round desc, f.kickoff_time desc nulls last"
     return [dict(row) for row in conn.execute(sql, params)]
+
+
+def recent_rounds(conn: Connection, season: str, limit: int) -> list[int]:
+    """The latest gameweeks with match detail, newest first."""
+    rows = conn.execute(
+        "select distinct round from player_gameweek_stats where season_id = %s order by round desc limit %s",
+        [season, limit],
+    )
+    return [int(row["round"]) for row in rows]
+
+
+def recent_match_rows(
+    conn: Connection, season: str, player_ids: list[int], rounds: list[int]
+) -> dict[int, list[dict[str, Any]]]:
+    """Match rows for several players over the given gameweeks, newest first, in one query."""
+    if not player_ids or not rounds:
+        return {}
+    rows = conn.execute(
+        """
+        select g.player_id, g.round, g.minutes, g.starts, g.total_points, g.goals_scored, g.assists,
+               g.clean_sheets, g.bonus, g.saves, g.defensive_contribution,
+               g.expected_goals, g.expected_assists
+          from player_gameweek_stats g
+         where g.season_id = %s and g.player_id = any(%s) and g.round = any(%s)
+         order by g.round desc, g.fixture_id desc
+        """,
+        [season, player_ids, rounds],
+    )
+    grouped: dict[int, list[dict[str, Any]]] = {}
+    for row in rows:
+        grouped.setdefault(int(row["player_id"]), []).append(dict(row))
+    return grouped
+
+
+def season_hauls(conn: Connection, season: str, player_ids: list[int], points: int) -> dict[int, int]:
+    """How many matches each player has scored at least `points` in this season."""
+    if not player_ids:
+        return {}
+    rows = conn.execute(
+        """
+        select player_id, count(*) as hauls
+          from player_match_points
+         where season_id = %s and player_id = any(%s) and total_points >= %s
+         group by player_id
+        """,
+        [season, player_ids, points],
+    )
+    return {int(row["player_id"]): int(row["hauls"]) for row in rows}

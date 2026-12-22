@@ -4,9 +4,14 @@ from slowapi.util import get_remote_address
 
 
 def limiter_key(request: Request) -> str:
-    auth = request.headers.get("authorization") or ""
-    if auth.lower().startswith("bearer ") and len(auth) > 20:
-        return "user:" + auth[-24:]
+    """The signed-in user, else the caller's address.
+
+    The auth dependency sets `user_id` once the token is verified, and it runs before the
+    limiter does. A made-up token never gets one, so it counts against its address.
+    """
+    user_id = getattr(request.state, "user_id", None)
+    if user_id:
+        return f"user:{user_id}"
     return get_remote_address(request)
 
 

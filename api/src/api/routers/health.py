@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends
 from psycopg import Connection
 
 from api.deps import db_conn
@@ -7,7 +7,13 @@ router = APIRouter()
 
 
 @router.get("/health")
-def health(request: Request, conn: Connection = Depends(db_conn)) -> dict:
+async def health() -> dict:
+    """Render restarts the service when this fails, so it needs no database and no worker thread."""
+    return {"ok": True}
+
+
+@router.get("/status")
+def status(conn: Connection = Depends(db_conn)) -> dict:
     last = conn.execute(
         "select job, finished_at, ok from ingest_runs order by started_at desc limit 1"
     ).fetchone()

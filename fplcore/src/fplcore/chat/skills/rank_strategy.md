@@ -15,7 +15,8 @@ description: Mini-league and overall-rank strategy, template versus differential
 6. Use the user's saved risk appetite and preferences from CONTEXT when they have one.
 
 ## Tools
-- get_insights(view) with view differentials for low-owned players with good projections.
+- scout_targets(position, max_ownership) for low-owned players with the evidence behind them.
+- scout_my_squad() to see which of your players the field also owns.
 - rank_players(stat, position, max_ownership, last_n_gws) to filter by ownership.
 - get_captain_options returns the crowd pick for the captaincy question.
 - save_preference(key, value) when the user states a lasting risk appetite.

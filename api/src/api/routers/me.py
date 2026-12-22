@@ -8,18 +8,17 @@ from psycopg import Connection
 from psycopg.types.json import Json
 from pydantic import BaseModel, Field
 
-from api.auth import current_user
-from api.deps import db_conn, get_settings_dep
+from api.auth import current_user, current_user_short
+from api.deps import ShortDb, db_conn, get_settings_dep, short_db
 from api.limiter import is_super_request, limiter
 from api.services import (
     build_suggested_transfers,
     build_suggested_xi,
-    load_merged_entry,
+    fetch_entry_or_404,
     snapshot_from_cache,
 )
 from api.worker import kickoff
 from fplcore.agent.queue import enqueue_run
-from fplcore.client import FplClient, FplNotFoundError
 from fplcore.constants import DEFAULT_WEIGHTS
 from fplcore.db.repos import current_season_id, save_snapshot
 from fplcore.settings import Settings
@@ -79,22 +78,22 @@ def get_me(user: dict = Depends(current_user), conn: Connection = Depends(db_con
 @limiter.limit("6/hour", exempt_when=is_super_request)
 async def suggested_xi(
     request: Request,
-    user: dict = Depends(current_user),
-    conn: Connection = Depends(db_conn),
+    user: dict = Depends(current_user_short),
+    db: ShortDb = Depends(short_db),
     settings: Settings = Depends(get_settings_dep),
 ) -> dict:
-    return await build_suggested_xi(conn, settings, user["id"])
+    return await build_suggested_xi(db, settings, user["id"])
 
 
 @router.post("/me/suggested-transfers")
 @limiter.limit("6/hour", exempt_when=is_super_request)
 async def suggested_transfers(
     request: Request,
-    user: dict = Depends(current_user),
-    conn: Connection = Depends(db_conn),
+    user: dict = Depends(current_user_short),
+    db: ShortDb = Depends(short_db),
     settings: Settings = Depends(get_settings_dep),
 ) -> dict:
-    return await build_suggested_transfers(conn, settings, user["id"])
+    return await build_suggested_transfers(db, settings, user["id"])
 
 
 @router.put("/me")
@@ -122,7 +121,7 @@ def put_me(
         [Json(weights), horizon, max_hits, user["id"]],
     )
     rerun_id = None
-    if body.weights is not None and profile["fpl_entry_id"]:
+    if body.model_fields_set and profile["fpl_entry_id"]:
         snap = conn.execute(
             """
             select id from team_snapshots
@@ -154,47 +153,47 @@ async def put_team(
     request: Request,
     body: TeamBody,
     background: BackgroundTasks,
-    user: dict = Depends(current_user),
-    conn: Connection = Depends(db_conn),
+    user: dict = Depends(current_user_short),
+    db: ShortDb = Depends(short_db),
     settings: Settings = Depends(get_settings_dep),
 ) -> dict:
-    try:
-        async with FplClient(settings) as client:
-            payload, bootstrap = await load_merged_entry(conn, client, body.entry_id)
-    except FplNotFoundError:
-        raise HTTPException(status_code=404, detail="team not found") from None
-    season_id = current_season_id(conn)
-    snapshot = snapshot_from_cache(payload, bootstrap, season_id)
-    stored = save_snapshot(conn, snapshot, user["id"])
-    conn.execute(
-        """
-        insert into tracked_entries (user_id, entry_id) values (%s, %s)
-        on conflict (user_id, entry_id) do nothing
-        """,
-        [user["id"], body.entry_id],
-    )
-    conn.execute(
-        """
-        update public.profiles
-           set fpl_entry_id = %s, fpl_team_name = %s, onboarded_at = coalesce(onboarded_at, now())
-         where id = %s
-        """,
-        [body.entry_id, snapshot.name, user["id"]],
-    )
-    profile = conn.execute("select weights from public.profiles where id = %s", [user["id"]]).fetchone()
-    version = conn.execute("select id from data_versions order by id desc limit 1").fetchone()
-    run = enqueue_run(
-        conn,
-        user_id=user["id"],
-        entry_id=body.entry_id,
-        snapshot_id=int(stored["id"]),
-        trigger="import",
-        weights=profile["weights"] if profile else DEFAULT_WEIGHTS,
-        data_version=int(version["id"]) if version else None,
-    )
-    conn.commit()
+    payload, bootstrap = await fetch_entry_or_404(db, settings, body.entry_id)
+
+    def save(conn: Connection) -> dict:
+        snapshot = snapshot_from_cache(payload, bootstrap, current_season_id(conn))
+        stored = save_snapshot(conn, snapshot, user["id"])
+        conn.execute(
+            """
+            insert into tracked_entries (user_id, entry_id) values (%s, %s)
+            on conflict (user_id, entry_id) do nothing
+            """,
+            [user["id"], body.entry_id],
+        )
+        conn.execute(
+            """
+            update public.profiles
+               set fpl_entry_id = %s, fpl_team_name = %s, onboarded_at = coalesce(onboarded_at, now())
+             where id = %s
+            """,
+            [body.entry_id, snapshot.name, user["id"]],
+        )
+        profile = conn.execute("select weights from public.profiles where id = %s", [user["id"]]).fetchone()
+        version = conn.execute("select id from data_versions order by id desc limit 1").fetchone()
+        run = enqueue_run(
+            conn,
+            user_id=user["id"],
+            entry_id=body.entry_id,
+            snapshot_id=int(stored["id"]),
+            trigger="import",
+            weights=profile["weights"] if profile else DEFAULT_WEIGHTS,
+            data_version=int(version["id"]) if version else None,
+        )
+        conn.commit()
+        return {"snapshot": snapshot.to_payload(), "run_id": int(run["id"]), "status": run["status"]}
+
+    saved = await db.run(save)
     background.add_task(kickoff, settings)
-    return {"snapshot": snapshot.to_payload(), "run_id": int(run["id"]), "status": run["status"]}
+    return saved
 
 
 @router.post("/me/team/import", status_code=202)
@@ -203,44 +202,52 @@ async def import_team(
     request: Request,
     body: ImportBody,
     background: BackgroundTasks,
-    user: dict = Depends(current_user),
-    conn: Connection = Depends(db_conn),
+    user: dict = Depends(current_user_short),
+    db: ShortDb = Depends(short_db),
     settings: Settings = Depends(get_settings_dep),
 ) -> dict:
-    profile = conn.execute("select * from public.profiles where id = %s", [user["id"]]).fetchone()
-    if not profile or not profile["fpl_entry_id"]:
-        raise HTTPException(status_code=400, detail="save a team id first")
-    try:
-        async with FplClient(settings) as client:
-            payload, bootstrap = await load_merged_entry(conn, client, int(profile["fpl_entry_id"]))
-    except FplNotFoundError:
-        raise HTTPException(status_code=404, detail="team not found") from None
-    season_id = current_season_id(conn)
-    snapshot = snapshot_from_cache(payload, bootstrap, season_id, body.overrides)
-    stored = save_snapshot(conn, snapshot, user["id"])
-    if body.overrides:
-        conn.execute(
-            "update tracked_entries set overrides = %s where user_id = %s and entry_id = %s",
-            [Json(body.overrides), user["id"], profile["fpl_entry_id"]],
+    def saved_entry(conn: Connection) -> int:
+        profile = conn.execute(
+            "select fpl_entry_id from public.profiles where id = %s", [user["id"]]
+        ).fetchone()
+        if not profile or not profile["fpl_entry_id"]:
+            raise HTTPException(status_code=400, detail="save a team id first")
+        return int(profile["fpl_entry_id"])
+
+    entry_id = await db.run(saved_entry)
+    payload, bootstrap = await fetch_entry_or_404(db, settings, entry_id)
+
+    def save(conn: Connection) -> dict:
+        snapshot = snapshot_from_cache(payload, bootstrap, current_season_id(conn), body.overrides)
+        stored = save_snapshot(conn, snapshot, user["id"])
+        if body.overrides:
+            conn.execute(
+                "update tracked_entries set overrides = %s where user_id = %s and entry_id = %s",
+                [Json(body.overrides), user["id"], entry_id],
+            )
+        # Read here and not before the FPL calls, so weights saved meanwhile are the ones queued.
+        profile = conn.execute("select weights from public.profiles where id = %s", [user["id"]]).fetchone()
+        version = conn.execute("select id from data_versions order by id desc limit 1").fetchone()
+        run = enqueue_run(
+            conn,
+            user_id=user["id"],
+            entry_id=entry_id,
+            snapshot_id=int(stored["id"]),
+            trigger="import",
+            weights=profile["weights"] if profile else DEFAULT_WEIGHTS,
+            data_version=int(version["id"]) if version else None,
         )
-    version = conn.execute("select id from data_versions order by id desc limit 1").fetchone()
-    run = enqueue_run(
-        conn,
-        user_id=user["id"],
-        entry_id=int(profile["fpl_entry_id"]),
-        snapshot_id=int(stored["id"]),
-        trigger="import",
-        weights=profile["weights"],
-        data_version=int(version["id"]) if version else None,
-    )
-    conn.commit()
+        conn.commit()
+        return {"snapshot": snapshot.to_payload(), "run_id": int(run["id"]), "status": run["status"]}
+
+    saved = await db.run(save)
     background.add_task(kickoff, settings)
-    return {"snapshot": snapshot.to_payload(), "run_id": int(run["id"]), "status": run["status"]}
+    return saved
 
 
 @router.delete("/me")
 async def delete_me(
-    user: dict = Depends(current_user),
+    user: dict = Depends(current_user_short),
     settings: Settings = Depends(get_settings_dep),
 ) -> dict:
     if not settings.supabase_service_role_key:

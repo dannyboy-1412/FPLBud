@@ -374,9 +374,9 @@ def replace_metrics(conn: Connection, season_id: str, rows: list[MetricRow]) -> 
               season_id, player_id, computed_for_gw, horizon,
               form_raw, form_score, fixture_raw, fixture_score, home_raw, home_score,
               xgi_raw, xgi_score, value_raw, value_score, minutes_raw, minutes_score,
-              trend_raw, trend_score, fixture_count, availability
+              trend_raw, trend_score, fixture_count, availability, expected_points, expected_minutes
             ) values (
-              %s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s
+              %s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s
             )
             on conflict (season_id, player_id, computed_for_gw, horizon) do update set
               form_raw = excluded.form_raw, form_score = excluded.form_score,
@@ -387,6 +387,7 @@ def replace_metrics(conn: Connection, season_id: str, rows: list[MetricRow]) -> 
               minutes_raw = excluded.minutes_raw, minutes_score = excluded.minutes_score,
               trend_raw = excluded.trend_raw, trend_score = excluded.trend_score,
               fixture_count = excluded.fixture_count, availability = excluded.availability,
+              expected_points = excluded.expected_points, expected_minutes = excluded.expected_minutes,
               computed_at = now()
             """,
             [
@@ -396,6 +397,7 @@ def replace_metrics(conn: Connection, season_id: str, rows: list[MetricRow]) -> 
                     row.home_raw, row.home_score, row.xgi_raw, row.xgi_score,
                     row.value_raw, row.value_score, row.minutes_raw, row.minutes_score,
                     row.trend_raw, row.trend_score, row.fixture_count, row.availability,
+                    row.expected_points, row.expected_minutes,
                 )
                 for row in rows
             ],
@@ -552,6 +554,8 @@ def save_snapshot(conn: Connection, snapshot: TeamSnapshot, user_id: UUID | None
           entry_id, event, season_id, picks, bank, team_value, free_transfers, selling_prices,
           chips_available, chips_used, active_chip, flags, overrides, created_by, content_hash
         ) values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+        -- Two saves at once can both miss the row above. An update, because only that returns it.
+        on conflict (entry_id, created_by, content_hash) do update set content_hash = excluded.content_hash
         returning *
         """,
         [

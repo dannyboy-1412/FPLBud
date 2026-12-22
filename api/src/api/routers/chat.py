@@ -11,7 +11,7 @@ from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from api.chat.auth_dep import chat_user
-from api.chat.runtime import ChatRuntime, Refuse
+from api.chat.runtime import ChatRuntime, Prepared, Refuse
 from api.chat.sse import frames
 from api.limiter import is_super_request, limiter
 from fplcore.db import chat_repo, stats_repo
@@ -150,7 +150,9 @@ def delete_all_threads(request: Request, user: dict[str, Any] = Depends(chat_use
 
 
 @router.post("/chat/threads/{thread_id}/messages")
-@limiter.limit("4/minute", exempt_when=is_super_request)
+# The real limit (CHAT_USER_TURNS_PER_MINUTE) is counted in the database, across servers. This one only
+# keeps a flood of refused requests off the database.
+@limiter.limit("20/minute", exempt_when=is_super_request)
 async def send_message(
     request: Request,
     thread_id: str,
@@ -161,43 +163,17 @@ async def send_message(
     runtime = _runtime(request)
     user_id = _user_id(user)
     _enabled(runtime, user_id)
-    if not await runtime.acquire():
-        raise HTTPException(
-            status_code=503,
-            detail={"code": "BUSY", "message": "Chat is busy. Try again in a moment.", "retryable": True},
-        )
-    try:
-        prepared = await runtime.prepare(
-            user_id=user_id,
-            thread_id=_thread_id(thread_id),
-            text=body.text,
-            client_msg_id=body.client_msg_id,
-            client=x_fplbud_client,
-            super_user=_is_super(user),
-        )
-    except Exception:
-        runtime.release()
-        raise
+    prepared = await runtime.prepare(
+        user_id=user_id,
+        thread_id=_thread_id(thread_id),
+        text=body.text,
+        client_msg_id=body.client_msg_id,
+        client=x_fplbud_client,
+        super_user=_is_super(user),
+    )
     if isinstance(prepared, Refuse):
-        runtime.release()
         raise _refuse(prepared)
-
-    async def body_stream() -> Any:
-        try:
-            async for chunk in frames(runtime.events(prepared)):
-                yield chunk
-        finally:
-            runtime.release()
-
-    if prepared.kind == "replay":
-        runtime.release()
-
-        async def replay_stream() -> Any:
-            async for chunk in frames(runtime.events(prepared)):
-                yield chunk
-
-        return _sse(replay_stream())
-    return _sse(body_stream())
+    return ChatStream(runtime, prepared)
 
 
 @router.post("/chat/messages/{message_id}/feedback")
@@ -227,11 +203,12 @@ def usage(request: Request, user: dict[str, Any] = Depends(chat_user)) -> dict[s
         limits = runtime.limits_for(conn, user_id, super_user=_is_super(user))
     cap = limits.turns_per_day
     used = int(today["turns"])
+    broke = limits.daily_cost_usd is not None and today["cost_usd"] >= limits.daily_cost_usd
     # A null cap and null turns_left mean no daily limit.
     return {
         "plan": limits.plan,
         "turns_used": used,
-        "turns_left": None if cap is None else max(0, cap - used),
+        "turns_left": None if cap is None else 0 if broke else max(0, cap - used),
         "daily_cap": cap,
         "optimiser_calls": int(today["optimiser_calls"]),
         "resets_at": "00:00 UTC",
@@ -286,12 +263,23 @@ def delete_memory(
     return {"deleted": deleted}
 
 
-def _sse(source: Any) -> StreamingResponse:
-    return StreamingResponse(
-        source,
-        media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-    )
+class ChatStream(StreamingResponse):
+    """One turn as SSE. If the reader left before the first event, the turn is still closed."""
+
+    def __init__(self, runtime: ChatRuntime, prepared: Prepared) -> None:
+        super().__init__(
+            frames(runtime.events(prepared)),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+        self._runtime = runtime
+        self._prepared = prepared
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self._runtime.close_unread(self._prepared)
 
 
 def _thread(row: dict[str, Any]) -> dict[str, Any]:

@@ -39,10 +39,11 @@ TOPICS: dict[str, str] = {
         "Price-rise lists are pressure signals, not confirmed changes."
     ),
     "projections": (
-        "FPLBud scores each player on form, fixture difficulty (FDR blended with the opponent's recent xG), "
-        "home or away, expected goal involvement (xGI), value for money, minutes security and price trend. "
-        "Your weights in Settings blend those scores into one rating, which is turned into points per fixture. "
-        "That is scaled down by the chance of playing and is zero for a player with no minutes this season. "
+        "FPLBud adds up the points a player is expected to score under the FPL rules: appearance, goals and "
+        "assists from xG and xA, clean sheets, goals conceded, saves, defensive contributions, bonus and an "
+        "average allowance for cards. Each part allows for expected minutes, the opponent's strength and home "
+        "advantage. Price, ownership and transfers play no part. "
+        "The total is scaled down by the chance of playing and is zero for a player with no minutes this season. "
         "A blank gameweek projects zero and a double gameweek counts both fixtures. "
         "It is a model estimate, not a prediction."
     ),

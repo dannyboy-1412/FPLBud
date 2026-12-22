@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from itertools import permutations
 
+from fplcore.constants import SQUAD_MAX_PLAY, SQUAD_MIN_PLAY
 from fplcore.optimise import HORIZON_SETTINGS, HorizonSettings
 from fplcore.rules import IncomingPlayer, SquadSlot, check_transfer
 
@@ -161,6 +163,82 @@ def quote_transfers(
             horizon=horizon,
         ),
     )
+
+
+def order_moves(
+    squad: list[SquadSlot], moves: list[MoveInput], *, bank: int, team_limit: int = 3
+) -> list[MoveInput]:
+    """An order in which every move is legal, or the given order when there is none.
+
+    FPL checks a set of transfers together, so a sale later in the list can pay for an earlier buy.
+    """
+    for order in permutations(moves):
+        current, cash = list(squad), bank
+        for move in order:
+            verdict = check_transfer(current, move.out_player_id, move.incoming, bank=cash, team_limit=team_limit)
+            if not verdict.legal:
+                break
+            cash, current = _apply(current, move, cash)
+        else:
+            return list(order)
+    return moves
+
+
+@dataclass(frozen=True)
+class ProjectedPlayer:
+    player_id: int
+    position_id: int
+    proj: tuple[float, ...]
+
+
+def xi_points(players: list[ProjectedPlayer], horizon: int) -> float:
+    """Projected points of the best legal eleven each gameweek, summed. No captain, no bench points."""
+    total = 0.0
+    for week in range(horizon):
+        ranked = sorted(players, key=lambda item: _week(item, week), reverse=True)
+        counts = dict.fromkeys(SQUAD_MIN_PLAY, 0)
+        chosen: set[int] = set()
+        for player in ranked:
+            if counts[player.position_id] < SQUAD_MIN_PLAY[player.position_id]:
+                counts[player.position_id] += 1
+                chosen.add(player.player_id)
+        for player in ranked:
+            if len(chosen) >= 11:
+                break
+            if player.player_id in chosen or counts[player.position_id] >= SQUAD_MAX_PLAY[player.position_id]:
+                continue
+            counts[player.position_id] += 1
+            chosen.add(player.player_id)
+        total += sum(_week(player, week) for player in players if player.player_id in chosen)
+    return round(total, 2)
+
+
+def xi_gains(
+    squad: list[ProjectedPlayer],
+    swaps: list[tuple[int, ProjectedPlayer]],
+    horizon: int,
+) -> tuple[float, list[float]]:
+    """Starting-eleven gain of the whole package, and what each move adds on top of the others.
+
+    Swapping a player who would sit on the bench adds almost nothing here, however large the gap
+    between the two players.
+    """
+    before = xi_points(squad, horizon)
+    after = xi_points(_swapped(squad, swaps), horizon)
+    each = [
+        round(after - xi_points(_swapped(squad, swaps[:index] + swaps[index + 1 :]), horizon), 2)
+        for index in range(len(swaps))
+    ]
+    return round(after - before, 2), each
+
+
+def _swapped(squad: list[ProjectedPlayer], swaps: list[tuple[int, ProjectedPlayer]]) -> list[ProjectedPlayer]:
+    gone = {out_id for out_id, _ in swaps}
+    return [player for player in squad if player.player_id not in gone] + [incoming for _, incoming in swaps]
+
+
+def _week(player: ProjectedPlayer, week: int) -> float:
+    return player.proj[week] if week < len(player.proj) else 0.0
 
 
 def rank_replacements(

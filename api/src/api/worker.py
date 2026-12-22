@@ -3,9 +3,11 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
+from uuid import uuid4
 
-from fastapi.concurrency import contextmanager_in_threadpool
 from psycopg import Connection
 
 from fplcore.agent.queue import claim_run
@@ -15,8 +17,15 @@ from fplcore.db.repos import prune_retention
 from fplcore.settings import Settings
 
 log = logging.getLogger("api.worker")
-WORKER_ID = f"api-{os.getpid()}"
+# In a container the process id is the same on every server, so it cannot tell two of them apart.
+WORKER_ID = f"api-{os.getpid()}-{uuid4().hex[:8]}"
+# Each run holds a connection for as long as it solves. More than this wait their turn in the queue.
+RUN_THREADS = 2
 PRUNE_INTERVAL_SECONDS = 3600
+
+
+_runs = ThreadPoolExecutor(max_workers=RUN_THREADS, thread_name_prefix="agent-run")
+_stopping = threading.Event()
 
 
 def _claim(conn: Connection) -> dict | None:
@@ -25,15 +34,21 @@ def _claim(conn: Connection) -> dict | None:
     return run
 
 
-async def process_one(settings: Settings) -> bool:
-    # Wait for a connection off the event loop. Requests need the loop to hand
-    # theirs back, so waiting here on a full pool stalls the API until it times out.
-    async with contextmanager_in_threadpool(pooled_connection()) as conn:
-        run = await asyncio.to_thread(_claim, conn)
+def _work_one(settings: Settings) -> bool:
+    if _stopping.is_set():
+        return False
+    with pooled_connection() as conn:
+        run = _claim(conn)
         if run is None:
             return False
-        await run_claimed(conn, run, settings=settings, worker_id=WORKER_ID)
+        # Its own event loop in this thread: the solves and the SQL in a run are blocking.
+        asyncio.run(run_claimed(conn, run, settings=settings, worker_id=WORKER_ID))
         return True
+
+
+async def process_one(settings: Settings) -> bool:
+    """Claim and finish one run off the event loop, which every request and answer needs."""
+    return await asyncio.get_running_loop().run_in_executor(_runs, _work_one, settings)
 
 
 def _prune_once() -> None:
@@ -44,6 +59,16 @@ def _prune_once() -> None:
 
 
 async def poll_loop(settings: Settings) -> None:
+    _stopping.clear()
+    try:
+        await _poll(settings)
+    finally:
+        # A run already started carries on in its thread and is saved, or is queued again once it
+        # times out. Kickoffs still waiting must not reopen the pool that is about to close.
+        _stopping.set()
+
+
+async def _poll(settings: Settings) -> None:
     log.info("agent worker started as %s", WORKER_ID)
     last_prune = 0.0
     while True:

@@ -3,7 +3,7 @@
 **Goal of v1:** FPLBud imports an FPL squad (picks, bank, chips, free transfers) by public team ID. **Guests** get an instant next-GW suggestion using the default metrics. **Signed-in users** (Google via Supabase Auth) save their team once, and a background **team agent** straight away produces three plans: next GW, next 3 GWs and next 5 GWs. Each plan covers transfers or a roll, hits, captain and vice, XI and bench, chip advice, and reasoning. Plans are scored by custom metrics, and users can change how much each metric counts.
 **Not in v1:** squad builder, FPL account login (the official "my team" endpoint), paid tier (§2A).
 **Stack:** Next.js (Vercel), Python FastAPI with pandas and PuLP (Render or Fly.io), Supabase Postgres and Auth (Google OAuth), and a GitHub Actions cron for ingestion.
-**Core principle:** the heavy work happens offline. A scheduled job ingests FPL data and precomputes each player's metric components. Each request only applies the user's weights and runs a small MILP, so it should take well under 1 second. The agent's maths is deterministic; an LLM is only an optional writer of explanations, planned for the future paid tier.
+**Core principle:** the heavy work happens offline. A scheduled job ingests FPL data and precomputes each player's metric components. Each request only applies live availability and runs a small MILP, so it should take well under 1 second. The agent's maths is deterministic; an LLM is only an optional writer of explanations, planned for the future paid tier.
 
 ---
 
@@ -59,7 +59,7 @@ flowchart LR
   end
   subgraph API["FastAPI (Render/Fly)"]
     JWT["verify Supabase JWT"]
-    G["guest: POST /suggestions (N=1, default weights)"]
+    G["guest: POST /suggestions (N=1)"]
     A0["POST /me/team/import"] ; A1["GET /agent/runs/{id}"] ; A3[GET /players]
     W["Team agent worker (in-process async loop)"]
     OPT["fplcore.optimise (PuLP MILP)"] ; EXP["fplcore.explain (template; LLM = future paid)"]
@@ -99,17 +99,16 @@ Repo layout (monorepo): `web/`, `api/`, `ingest/`, `fplcore/` (`client`, `metric
 
 **Sign-in.** Google OAuth goes through **Supabase Auth**. The Google client ID and secret are set in Supabase (Dashboard → Auth → Providers → Google, or `config.toml` for local `supabase` CLI). Google's authorised redirect URI is `https://<project>.supabase.co/auth/v1/callback`. FPLBud calls `supabase.auth.signInWithOAuth({provider:'google', options:{redirectTo: NEXT_PUBLIC_SITE_URL + '/auth/callback'}})`, and `/auth/callback` exchanges the code for a session. **Google login does not give access to FPL accounts.** Teams are always imported by public FPL team ID, and FPL credentials are never asked for or stored.
 
-**Profiles.** `public.profiles` has one row per `auth.users` row, created by a trigger on sign-up with the Google name and avatar. It holds `fpl_entry_id` (entered once at onboarding), saved `weights` (including optional metrics), default `horizon`/`max_hits`, `last_active_at`, `created_at` and `updated_at`. RLS lets a user select and update only their own row, and check constraints validate the values. The app writes through FastAPI, which validates the entry ID against FPL. Because of RLS, direct supabase-js access is safe too.
+**Profiles.** `public.profiles` has one row per `auth.users` row, created by a trigger on sign-up with the Google name and avatar. It holds `fpl_entry_id` (entered once at onboarding), saved `weights` (no longer read by projections), default `horizon`/`max_hits`, `last_active_at`, `created_at` and `updated_at`. RLS lets a user select and update only their own row, and check constraints validate the values. The app writes through FastAPI, which validates the entry ID against FPL. Because of RLS, direct supabase-js access is safe too.
 
 **JWT verification in FastAPI.** A `current_user` dependency reads `Authorization: Bearer <access_token>`. It verifies the HS256 signature with `SUPABASE_JWT_SECRET` and checks `aud = "authenticated"` and `exp`, then uses `sub` as the user ID. An `optional_user` variant is used on endpoints that guests can also call. Supabase also offers asymmetric JWT signing keys. If the project uses them, verify against the project's JWKS instead; this is isolated in `api/auth.py`. Authenticated requests bump `profiles.last_active_at`, at most once per hour.
 
 | | **Guest** (no login) | **Free** (signed in with Google) |
 |---|---|---|
 | Team import | Enter a team ID each visit. Public preview only; nothing stored except the shared 5-minute cache of public FPL responses (`entry_cache`) | Team ID saved to profile once, remembered |
-| Suggestions | **Next GW only**, via `POST /suggestions`. Server forces `horizon=1` and **default weights** (custom weights are ignored) | **Team agent**: three horizons (1/3/5), chip advice, XI, bench, captain, reasoning |
-| Metrics | Defaults (form, fixture, home/away, xGI, value, minutes) | Custom weights, including transfer trend, saved to profile |
+| Suggestions | **Next GW only**, via `POST /suggestions`. Server forces `horizon=1` | **Team agent**: three horizons (1/3/5), chip advice, XI, bench, captain, reasoning |
 | Background re-runs | None | Automatic re-runs after data refresh, pre-deadline and post-deadline |
-| Player explorer | ✓ (default weights) | ✓ (own weights) |
+| Player explorer | ✓ | ✓ |
 | Rate limit | Per IP (`GUEST_RATE_LIMIT_PER_MINUTE`) | Per user (`USER_RATE_LIMIT_PER_MINUTE`), agent re-runs capped (`AGENT_RERUN_LIMIT_PER_HOUR`) |
 
 **Future paid tier (out of scope, noted only):** deadline email reminders, a multi-GW chip planner, multiple teams per account (`tracked_entries` is already keyed by (user, entry)), and LLM-written explanations (`LLMExplainer`, §6A.5).
@@ -130,34 +129,60 @@ FPL does not publish a poll interval. The cron follows the clocks they do publis
 
 ## 4. Metrics
 
+The component scores in 4.1 and 4.2 describe a player. Projected points are computed separately, in 4.3.
+
 All components are computed **per player, per upcoming GW k** (k = 1…6) and stored as a `*_raw` value plus a `*_score` in [0,1]. **Normalisation:** for form, xGI, value and trend, the score is the *percentile rank within position*. We use pandas `rank(pct=True)` over players with at least 1 appearance in the last 5 rounds; everyone else scores 0. Percentiles handle outliers and early-season noise well, and they keep the weights comparable. Fixture, home and minutes are naturally bounded, so they use an absolute 0–1 mapping. That way a genuinely easy fixture still scores high even if everyone's fixtures are easy.
 
-### 4.1 Default metrics (on by default)
+### 4.1 Evidence scores
 
-| Metric | Raw formula | Score | Default weight |
+| Metric | Raw formula | Score | Saved weight (unused) |
 |---|---|---|---|
 | **Form** | `0.5 × float(form) + 0.5 × EWMA(total_points per appearance, last 5 rounds, α=0.5)` | percentile within position | **0.30** |
 | **Fixture difficulty** | for GW k: mean over that GW's fixtures of `ease = 0.5 × (5 − FDR)/4 + 0.5 × opponent form`. FDR is `team_h_difficulty` at home, else `team_a_difficulty`. Opponent form is that team's percentile for xG conceded (MID/FWD) or one minus its percentile for xG created (GKP/DEF), over the last 6 finished matches, shrunk to the league mean with a 3-match prior. With no finished matches the form half is dropped and ease is the FDR term alone | blended ease (still 0–1; FDR 2 alone is 0.75) | **0.25** |
 | **Home/away** | share of the player's fixtures in GW k that are at home | 1 = home, 0 = away, 0.5 for a split double | **0.10** |
-| **Expected stats** | `xp90 = 0.6 × recent90 + 0.4 × season90`, shrunk to the position mean: `(m·xp90 + 270·prior)/(m+270)` where m = minutes. Points-weighted: `goal_pts[pos]·xG + 3·xA` (goal points GKP/DEF 6, MID 5, FWD 4). For GKP/DEF, add `4·exp(−xGC90)` as a clean-sheet proxy (Poisson P(0 conceded)). | percentile within position | **0.35** |
+| **Expected stats** | `xp90 = 0.6 × recent90 + 0.4 × season90`, shrunk to the position mean: `(m·xp90 + 270·prior)/(m+270)` where m = minutes. Points-weighted: `goal_pts[pos]·xG + 3·xA` (goal points GKP 10, DEF 6, MID 5, FWD 4). For GKP/DEF, add `4·exp(−xGC90)` as a clean-sheet proxy (Poisson P(0 conceded)). | percentile within position | **0.35** |
 | **Value for money** | `points_per_game / (now_cost/10)` | percentile within position | **0.15** |
 | **Minutes security** | EWMA of starts over the last 6 matches (α=0.4, newest weighs most), times `0.35 + 0.65 ×` the same weighted average of `min(minutes, 90) / 90` on those starts | direct (0–1). A 70-minute starter keeps about 0.85 | **0.15** |
 
-### 4.2 Optional metric (off by default, weight 0; the UI suggests 0.15 when it is switched on)
+### 4.2 Price/ownership trend
 
 | Metric | Raw formula | Score |
 |---|---|---|
 | **Price/ownership trend** | `(transfers_in_event − transfers_out_event) / total_players`, plus the 7-day change in `now_cost` from snapshots. These counters reset each deadline, so divide by hours since the deadline. | percentile across all players |
 
-### 4.3 Combining (per request)
+### 4.3 Expected points
+
+Projected points come from the FPL scoring rules, in `metrics/expected_points.py`. The scores in 4.1 and 4.2 are shown as evidence beside a projection. They do not feed it, and neither do price, ownership or saved weights.
+
+For each fixture the model adds:
+
+| Part | How it is estimated |
+|---|---|
+| Minutes | Start rate over the club's last 6 finished matches (newest weighs most), pulled toward the season's start share. A club match with no stored row counts as not playing |
+| Appearance | Chance of playing, plus chance of reaching 60 minutes |
+| Goals, assists | Season xG and xA per 90, with the stored recent matches counted half as much again, pulled toward the position average. Assists are scaled by the league's ratio of FPL assists to xA. First-choice penalty takers start from a higher average |
+| Clean sheets, goals conceded | Poisson, from the goals the opponent is expected to score |
+| Saves, defensive contributions | From the stored recent matches (last 8 rounds). Saves rise with the opponent's expected goals |
+| Bonus | Season bonus per 90, tilted by the fixture |
+| Cards, own goals | A fixed average per position |
+
+Expected goals for a side are its attack times the opponent's defence, relative to the league, with a home edge. Both come from decayed xG for and against, and from the score for matches older than the stored rows.
 
 ```
-S[p,k]    = Σ_i w_i · score_i[p,k] / Σ_i w_i                   # user weights, renormalised
-avail[p,k]= 1 − (1 − cop_p) · 0.5^(k−1)                         # cop = chance_of_playing_next_round/100; null & status 'a' → 1; status 'u' → 0
-proj[p,k] = n_fixtures[p,k] · avail[p,k] · (a_pos + b_pos · S[p,k])   # blank GW → 0, double GW → ×2
+avail[p,k] = 1 − (1 − cop_p) · 0.5^(k−1)          # cop = chance_of_playing_next_round/100; null & status 'a' → 1; status 'u' → 0
+proj[p,k]  = avail[p,k] · Σ_fixtures expected[p]   # blank GW → 0, double GW → both fixtures
 ```
 
-`(a_pos, b_pos)` turns a score into expected points, which is needed to compare against a −4 hit. **Start with a fallback** of a=1, b=6 (S=1 is about 7 pts). The live database only keeps metric rows for the next 6 gameweeks, so any later calibration uses a local export or `scripts/backtest.py`. As a sanity check, compare the correlation of `proj[p,1]` with FPL's `ep_next`.
+Ingest stores the sum as `player_metrics.expected_points`, before availability, so a changed injury flag takes effect without a recompute. A row with no `expected_points` is treated as not computed.
+
+`scripts/backtest.py` replays finished gameweeks from FPL's public API and compares this model with the weighted blend it replaced. The free parameters were chosen on gameweeks 6-10 of 2026/27. Over gameweeks 11-15, for players who had appeared in the last 5 rounds:
+
+| | RMSE | MAE | Rank correlation | Mean points of top 20 |
+|---|---|---|---|---|
+| Old blend | 2.89 | 1.99 | 0.451 | 4.35 |
+| Expected points | 2.74 | 1.85 | 0.475 | 4.68 |
+
+Limits: past injury flags are not archived, so the replay treats everyone as available. The season had no blank or double gameweeks to replay. A player back from a long absence projects low until they start again.
 
 ## 5. Transfer optimisation (PuLP / CBC MILP)
 
@@ -214,7 +239,7 @@ On import, §6 builds an immutable snapshot that is stored once and reused by ev
 - **Expected runtime:** a few seconds. Each horizon is about 3–6 MILP solves at 100–300 ms each, the chip checks add 3 solves, and the optional LLM call adds 2–6 s.
 
 ### 6A.3 Horizons and the optimiser
-All three horizons use the §5 MILP on the same snapshot, with the user's weights. Transfers are only made **now**: v1 decides this GW's transfers and then holds the squad across the horizon. Planning future transfers across several GWs is a later enhancement.
+All three horizons use the §5 MILP on the same snapshot. Transfers are only made **now**: v1 decides this GW's transfers and then holds the squad across the horizon. Planning future transfers across several GWs is a later enhancement.
 
 | | N=1 | N=3 | N=5 |
 |---|---|---|---|
@@ -249,7 +274,7 @@ Each tip is `{chip, recommend: play_now | consider_gw_X | hold, expected_gain, r
 | Trigger | What happens |
 |---|---|
 | `import` | Onboarding, team change or re-import (signed in). If the snapshot hash, weights and `data_version` all match the latest successful run, that run is returned and nothing new is queued. |
-| `user_rerun` | The user saved new weights in settings or pressed "Re-run agent" (capped by `AGENT_RERUN_LIMIT_PER_HOUR`). |
+| `user_rerun` | The user saved planning settings or pressed "Re-run agent" (capped by `AGENT_RERUN_LIMIT_PER_HOUR`). |
 | `data_refresh` | After a `metrics` ingest with a new `data_version`, for every signed-in user with a saved team (`tracked_entries`) and `profiles.last_active_at` within `AGENT_TRACKING_WINDOW_DAYS` (default 30; inactive users are skipped to save compute and resume on their next visit). Uses the weights saved on the profile. Low priority, and capped per Action run. |
 | `pre_deadline` | 2 h before the deadline, after the pre-deadline ingest, so injury news is included. |
 | `post_deadline` | After the deadline, the entry is re-fetched (new picks are now visible), a new snapshot is made, and the agent runs. |
@@ -263,18 +288,19 @@ Auth: **Public** = anyone, rate-limited by IP. **Optional** = guest behaviour un
 
 | Method & path | Auth | Purpose |
 |---|---|---|
-| `GET /health` | Public | liveness check, plus the last successful `ingest_runs` time and queue depth |
+| `GET /health` | Public | liveness check for Render. No database, so a full pool does not restart the service |
+| `GET /status` | Public | the last `ingest_runs` row and queue depth |
 | `GET /meta` | Public | current/next GW, deadline, default weights, metric descriptions, game settings, `data_version` |
 | `GET /public/team/{entry_id}` | Public | guest preview: squad, bank, estimated FT and selling prices, chips and flags. Uses `entry_cache` only; nothing stored |
-| `POST /suggestions` | Optional | Guests get body `{entry_id, overrides?}` with **horizon 1 and default weights enforced server-side** (client values ignored). Signed-in users can also send `{weights, horizon:1-6, max_hits, lock_ids, exclude_ids}` for instant slider previews. Synchronous. |
-| `GET /players?position=&team=&max_cost=&horizon=` | Optional | ranked player list; default weights for guests, profile weights (or `weights=` query) for users |
+| `POST /suggestions` | Optional | Guests get body `{entry_id, overrides?}` with **horizon 1 enforced server-side**. Signed-in users can also send `{horizon:1-6, max_hits, lock_ids, exclude_ids}`. `weights` is accepted and has no effect. Synchronous. |
+| `GET /players?position=&team=&max_cost=&horizon=` | Optional | ranked player list |
 | `GET /players/{id}` | Public | metric breakdown per upcoming GW, plus recent match history |
 | `GET /stats/market` | Public | top transfers in/out this GW, 24h net movers, price risers/fallers, estimated price pressure |
-| `GET /stats/insights?position=` | Optional | in-form, finishing variance, differentials, defensive contributions, bonus, set-piece takers. Default weights for guests, profile weights for users |
+| `GET /stats/insights?position=` | Optional | in-form, finishing variance, differentials, defensive contributions, bonus, set-piece takers |
 | `GET /me/stats/squad` | User | captaincy board (next-GW proj), template threats, squad differentials, ownership profile. Uses the latest snapshot; no FPL call |
 | `GET /me/stats/season` | User | GW history vs average, rank, bench points, hits, captain returns vs the crowd. First load fetches missing finished-GW picks (cached in `entry_event_picks`) |
 | `GET /me` | User | profile (entry ID, weights, defaults) plus latest snapshot and `latest_run_id` |
-| `PUT /me` | User | update weights, horizon and hit defaults. Changing weights enqueues a `user_rerun` |
+| `PUT /me` | User | update horizon and hit defaults. Saving enqueues a `user_rerun` |
 | `PUT /me/team` | User | body `{entry_id}`. Validates against FPL `entry/{id}`, saves it to the profile, upserts `tracked_entries`, then imports as below |
 | `POST /me/team/import` | User | body `{overrides?:{free_transfers, bank, squad[15]}}`. Fetches from FPL (5-minute cache), stores a `team_snapshot`, and enqueues an agent run. **Returns `202 {snapshot, run_id, status}`** |
 | `POST /me/agent/rerun` | User | returns `202 {run_id}` (capped by `AGENT_RERUN_LIMIT_PER_HOUR`) |
@@ -317,9 +343,9 @@ Tables, added in `db/migrations/010_chat.sql`: `chat_threads`, `chat_messages`, 
 - `/login` and `/auth/callback`: Google OAuth through Supabase. New users are sent to onboarding.
 - `/onboarding` (user): enter the FPL team ID once. It's validated with a preview of the manager and team name, then saved with `PUT /me/team`, and the agent starts.
 - `/dashboard` (user): pitch view and context panel (bank, FT, chips, flagged players), then **section tabs: Plans / My squad / My season / Market / Insights** (`?section=`). **Plans** keeps the agent panel with progress steps while polling, then **three horizon tabs: Next GW / Next 3 / Next 5**. Each plan tab shows transfer cards (or "Roll"), hit maths, XI and bench, captain and vice, chip tips and the explanation. There's a "Plans updated" banner when a background re-run finishes, and a "Re-run agent" button. **Market** is top transfers in/out, 24h movers, price risers/fallers and estimated price pressure (labelled as an estimate: FPL does not publish the algorithm). **My squad** is the captaincy board, template threats and differentials. **My season** is GW points vs average, rank, bench, hits and captain returns. **Insights** is form, finishing variance, DC hit rate, bonus and set pieces. Player lists mark "you own" from the squad on the page, so the public market/insights payloads stay cacheable.
-- `/settings` (user): metric weights and optional-metric toggles (saved to the profile), default horizon and max hits, changing the FPL team ID, chat preferences, delete chat history, sign out, and delete account. Signed-in users can also sign out from the avatar menu in the masthead, which opens Settings or signs out in one click.
+- `/settings` (user): default horizon and max hits, changing the FPL team ID, chat preferences, delete chat history, sign out, and delete account. Signed-in users can also sign out from the avatar menu in the masthead, which opens Settings or signs out in one click.
 - `/chat` (user): the assistant. Citation chips do not link to a player page.
-- `/players`: explorer (profile weights when signed in).
+- `/players`: explorer.
 - `/how-it-works`: metric formulas, horizon and hit rules, and chip thresholds in plain English.
 
 Next.js middleware redirects `/onboarding`, `/dashboard` and `/settings` to `/login` when there's no session. A signed-in user without `fpl_entry_id` is sent to `/onboarding`.

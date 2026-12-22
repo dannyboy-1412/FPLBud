@@ -8,11 +8,13 @@ from pydantic import BaseModel
 
 from api.chat.tools.common import NoArgs, ok
 from api.chat.tools.reading import lookup_as_of, no_team, user_snapshot
+from api.chat.tools.scout import CARD_NOTE, cards_for, load_board
 from api.services import ranked_players, squad_stats_payload
 from fplcore.chat.registry import BoundTool
 from fplcore.chat.types import ToolContext, ToolResult
 from fplcore.constants import DEFAULT_WEIGHTS
-from fplcore.db.repos import latest_succeeded_run
+from fplcore.db.repos import current_season_id, latest_succeeded_run
+from fplcore.stats.analysis import season_profile
 
 
 def _run(ctx: ToolContext, args: BaseModel, conn: Any) -> ToolResult:
@@ -29,7 +31,8 @@ def _run(ctx: ToolContext, args: BaseModel, conn: Any) -> ToolResult:
     crowd = (payload.get("captaincy") or {}).get("crowd")
     return ok(
         {
-            "options": options,
+            "candidates": _evidence(ctx, conn, [int(pick["element"]) for pick in snapshot.picks], crowd),
+            "projection_order": options,
             "plan_captain_id": plan.get("captain_id"),
             "plan_vice_id": plan.get("vice_id"),
             "crowd": _crowd(crowd),
@@ -38,8 +41,30 @@ def _run(ctx: ToolContext, args: BaseModel, conn: Any) -> ToolResult:
         },
         as_of=lookup_as_of(conn),
         data_version=ctx.data_version,
-        notes=["Triple captain advice is a heuristic from the saved plan."],
+        notes=[
+            CARD_NOTE,
+            "candidates are the squad's strongest attackers on points per game and chances. Decide from them. "
+            "projection_order is an average score. The armband is about ceiling, which it does not show.",
+            "Triple captain advice is a heuristic from the saved plan.",
+        ],
     )
+
+
+def _evidence(ctx: ToolContext, conn: Any, squad: list[int], crowd: object) -> list[dict[str, Any]]:
+    """Cards for the squad's best attackers, plus the crowd's captain when he is someone else."""
+    board = load_board(conn, ctx.season_id or current_season_id(conn))
+    attackers = [
+        board.players[player_id]
+        for player_id in squad
+        if player_id in board.players and int(board.players[player_id]["position_id"]) in {3, 4}
+    ]
+    by_points = sorted(attackers, key=lambda row: float(row["points_per_game"] or 0), reverse=True)[:4]
+    by_chances = sorted(attackers, key=lambda row: season_profile(row)["xgi_per90"] or 0.0, reverse=True)[:4]
+    chosen = list(dict.fromkeys(int(row["id"]) for row in [*by_points, *by_chances]))
+    if isinstance(crowd, dict) and crowd.get("id") is not None and int(crowd["id"]) not in chosen:
+        chosen.append(int(crowd["id"]))
+    cards = cards_for(conn, board, chosen)
+    return [{**card, "in_squad": player_id in squad} for player_id, card in cards.items()]
 
 
 def _option(row: dict[str, Any], ranked: dict[str, Any]) -> dict[str, Any]:
@@ -116,7 +141,12 @@ def _triple(chip: dict[str, Any] | None) -> dict[str, Any] | None:
 
 get_captain_options = BoundTool(
     name="get_captain_options",
-    description="Top captain picks for the next gameweek, the saved plan's captain, the crowd pick, and triple-captain advice when that chip is available.",
+    description=(
+        "Captain candidates from this squad with scouting evidence (points per game, chances, penalties, minutes, "
+        "the opponent's real defence), the crowd's pick, the projection order and triple-captain advice."
+    ),
     args_model=NoArgs,
     handler=_run,
+    timeout_s=15.0,
+    result_token_cap=5000,
 )

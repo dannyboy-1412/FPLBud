@@ -154,6 +154,7 @@ async def test_team_results_are_logged_like_other_tools() -> None:
         TurnCounters(),
         turn_id=turn_id,
     )
+    await registry.drain()
     assert result.ok
     with psycopg.connect(url, row_factory=dict_row) as conn:
         conn.execute("set search_path to fpl, public")

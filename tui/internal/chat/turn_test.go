@@ -56,3 +56,29 @@ func TestApplyIgnoresUnknown(t *testing.T) {
 		t.Fatal(state.Draft)
 	}
 }
+
+func TestQueueLabelFollowsThePlaceInLine(t *testing.T) {
+	place := func(n int) protocol.Status { return protocol.Status{Phase: "queued", Position: &n} }
+	for n, want := range map[int]string{
+		1:  "Chat is busy. You're next.",
+		2:  "Chat is busy. You're 2nd in line.",
+		3:  "Chat is busy. You're 3rd in line.",
+		11: "Chat is busy. You're 11th in line.",
+		22: "Chat is busy. You're 22nd in line.",
+		0:  "Chat is busy. You're in line.",
+	} {
+		if got := Apply(Turn{}, place(n)).QueueLabel(); got != want {
+			t.Fatalf("%d: %q", n, got)
+		}
+	}
+	state := Apply(Turn{}, place(2))
+	if got := Apply(state, protocol.Status{Phase: "thinking"}); got.QueueLabel() != "" || got.Position != 0 {
+		t.Fatalf("%#v", got)
+	}
+	if got := Apply(state, protocol.ErrorEvent{Code: "BUSY", Message: "Chat is busy.", Retryable: true}); got.QueueLabel() != "" {
+		t.Fatalf("%#v", got)
+	}
+	if got := Apply(state, protocol.Status{Phase: "daydreaming"}); got.QueueLabel() != "" {
+		t.Fatalf("%#v", got)
+	}
+}

@@ -296,12 +296,14 @@ async def test_a_figure_from_calculate_passes_the_grounding_check() -> None:
 
 
 def test_a_full_length_turn_fits_inside_the_windows_around_it() -> None:
-    turn = Settings.model_fields["chat_turn_timeout_seconds"].default
+    defaults = {name: field.default for name, field in Settings.model_fields.items()}
+    longest = defaults["chat_queue_seconds"] + defaults["chat_turn_hard_stop_seconds"]
     route = (ROOT / "web/app/api/chat/stream/route.ts").read_text(encoding="utf-8")
     found = re.search(r"maxDuration = (\d+)", route)
     assert found is not None
-    assert int(found.group(1)) >= turn * 2
-    assert STALE_RUNNING_SECONDS >= turn * 2
+    # Room is left for reading the squad before the turn and saving the answer after it.
+    assert int(found.group(1)) >= longest + 20
+    assert defaults["chat_turn_timeout_seconds"] < defaults["chat_turn_hard_stop_seconds"] < STALE_RUNNING_SECONDS
 
 
 # ---------- calculator ----------
@@ -432,6 +434,8 @@ def test_history_clears_payloads_before_it_drops_turns() -> None:
 def _news_settings(monkeypatch: pytest.MonkeyPatch, *, enabled: bool = True) -> None:
     monkeypatch.setenv("CHAT_LLM_API_KEY", "test-key")
     monkeypatch.setenv("CHAT_WEB_SEARCH_ENABLED", "true" if enabled else "false")
+    # get_settings is cached, so a changed variable alone is ignored and the search really goes out.
+    monkeypatch.setattr(news, "get_settings", Settings)
 
 
 def _news_client(handler: Any) -> Any:

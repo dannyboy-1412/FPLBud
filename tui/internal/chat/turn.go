@@ -1,7 +1,11 @@
 // Package chat reduces a stream of harness events into one turn.
 package chat
 
-import "github.com/dannyboy-1412/FPLBud/tui/internal/protocol"
+import (
+	"fmt"
+
+	"github.com/dannyboy-1412/FPLBud/tui/internal/protocol"
+)
 
 const checkingLabel = "Checking the answer"
 
@@ -25,6 +29,7 @@ type Turn struct {
 	Attempt     int
 	HasDraft    bool
 	Phase       string
+	Position    int
 	ToolLabel   string
 	Steps       []Step
 	Citations   []protocol.Citation
@@ -52,11 +57,44 @@ func (t Turn) Pending() bool {
 	return !t.Done && !t.Stopped && t.Error == ""
 }
 
+// QueueLabel says where the question is in line. It is empty once work has started.
+func (t Turn) QueueLabel() string {
+	switch {
+	case t.Phase != "queued" || !t.Pending():
+		return ""
+	case t.Position < 1:
+		return "Chat is busy. You're in line."
+	case t.Position == 1:
+		return "Chat is busy. You're next."
+	default:
+		return "Chat is busy. You're " + ordinal(t.Position) + " in line."
+	}
+}
+
+func ordinal(n int) string {
+	suffix := "th"
+	if tens := n % 100; tens < 11 || tens > 13 {
+		switch n % 10 {
+		case 1:
+			suffix = "st"
+		case 2:
+			suffix = "nd"
+		case 3:
+			suffix = "rd"
+		}
+	}
+	return fmt.Sprintf("%d%s", n, suffix)
+}
+
 // Apply folds one decoded event into the turn. Unknown events leave it unchanged.
 func Apply(state Turn, event any) Turn {
 	switch ev := event.(type) {
 	case protocol.Status:
 		state.Phase = ev.Phase
+		state.Position = 0
+		if ev.Phase == "queued" && ev.Position != nil {
+			state.Position = *ev.Position
+		}
 		if ev.Phase == "checking" && !hasOpen(state.Steps, checkingLabel) {
 			state.Steps = appendStep(state.Steps, checkingLabel)
 		}

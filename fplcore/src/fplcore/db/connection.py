@@ -94,9 +94,11 @@ def close_pool() -> None:
 
 
 @contextmanager
-def pooled_connection(pool: ConnectionPool | None = None) -> Generator[psycopg.Connection, None, None]:
+def pooled_connection(
+    pool: ConnectionPool | None = None, *, wait_s: float | None = None
+) -> Generator[psycopg.Connection, None, None]:
     active = pool or get_pool()
-    conn = active.getconn()
+    conn = active.getconn(timeout=wait_s)
     try:
         set_search_path(conn)
         yield conn

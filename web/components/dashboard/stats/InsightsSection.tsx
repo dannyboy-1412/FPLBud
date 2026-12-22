@@ -1,4 +1,3 @@
-import type { Weights } from "@/lib/api";
 import { getInsights, getMyTeam, getOwnedIds, getPositionLeaders } from "@/lib/server/data";
 import { loadAccount, renderApi } from "@/lib/server/render-api";
 import { InsightsView } from "./InsightsView";
@@ -16,8 +15,6 @@ export async function InsightsSection({
     loadInsights(
       positionFrom(params.pos),
       boardFrom(params.board),
-      account.me.profile.weights,
-      account.meta?.metric_labels,
     ),
   );
 }
@@ -25,8 +22,6 @@ export async function InsightsSection({
 async function loadInsights(
   position: PositionId | undefined,
   board: BoardId,
-  weights: Weights,
-  labels: Record<string, string> | undefined,
 ) {
   const [team, leaders, insights, ownedIds] = await Promise.all([
     getMyTeam(),
@@ -46,7 +41,7 @@ async function loadInsights(
       insights={insights}
       ownedIds={ownedIds}
     >
-      <ProjectionMethod weights={weights} labels={labels} />
+      <ProjectionMethod />
     </InsightsView>
   );
 }

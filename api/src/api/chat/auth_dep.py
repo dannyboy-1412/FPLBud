@@ -7,10 +7,10 @@ from typing import Any
 from uuid import UUID
 
 from fastapi import Depends, Header, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 
 from api.auth import decode_access_token, mark_super_user
-from api.deps import get_settings_dep
-from fplcore.db import pooled_connection
+from api.deps import get_settings_dep, short_db
 from fplcore.settings import Settings
 
 
@@ -23,7 +23,7 @@ def _bearer(authorization: str | None) -> str | None:
     return value
 
 
-def chat_user(
+async def chat_user(
     request: Request,
     authorization: str | None = Header(default=None),
     settings: Settings = Depends(get_settings_dep),
@@ -32,17 +32,20 @@ def chat_user(
     token = _bearer(authorization)
     if not token:
         raise HTTPException(status_code=401, detail="sign in required")
-    payload = decode_access_token(token, settings)
+    # Checking a token can fetch Supabase's signing keys, so it stays off the event loop.
+    payload = await run_in_threadpool(decode_access_token, token, settings)
     user_id = UUID(str(payload["sub"]))
-    pool = getattr(request.app.state, "db_pool", None)
-    if pool is not None:
-        with pooled_connection(pool) as conn:
-            _touch_profile(conn, user_id, payload)
-            conn.commit()
+    if getattr(request.app.state, "db_pool", None) is not None:
+        await short_db(request).run(_touch_profile, user_id, payload)
     return {"id": user_id, "claims": payload, "super_user": mark_super_user(request, payload, settings)}
 
 
 def _touch_profile(conn: Any, user_id: UUID, payload: dict[str, Any]) -> None:
+    _mark_active(conn, user_id, payload)
+    conn.commit()
+
+
+def _mark_active(conn: Any, user_id: UUID, payload: dict[str, Any]) -> None:
     row = conn.execute(
         "select last_active_at from public.profiles where id = %s",
         [user_id],

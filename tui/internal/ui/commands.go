@@ -179,7 +179,10 @@ func (m model) fetchUsage() tea.Cmd {
 		if err != nil {
 			return noted{err.Error()}
 		}
-		return noted{fmt.Sprintf("%d of %d turns left today. Resets at %s.", usage.TurnsLeft, usage.DailyCap, usage.ResetsAt)}
+		if usage.TurnsLeft == nil || usage.DailyCap == nil {
+			return noted{"No daily limit on this account."}
+		}
+		return noted{fmt.Sprintf("%d of %d turns left today. Resets at %s.", *usage.TurnsLeft, *usage.DailyCap, usage.ResetsAt)}
 	}
 }
 

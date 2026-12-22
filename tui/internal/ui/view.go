@@ -98,10 +98,10 @@ func (m model) header() string {
 		}
 		segs = append(segs, segment{plain: line, styled: m.theme.Paint(style, line)})
 	}
-	if m.usage != nil {
-		label := fmt.Sprintf("%d left", m.usage.TurnsLeft)
+	if m.usage != nil && m.usage.TurnsLeft != nil {
+		label := fmt.Sprintf("%d left", *m.usage.TurnsLeft)
 		style := m.theme.Faint
-		if m.usage.TurnsLeft <= 3 {
+		if *m.usage.TurnsLeft <= 3 {
 			style = m.theme.Warn
 		}
 		segs = append(segs, segment{plain: label, styled: m.theme.Paint(style, label)})

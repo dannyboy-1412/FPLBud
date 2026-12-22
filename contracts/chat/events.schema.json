@@ -305,8 +305,15 @@
       "additionalProperties": false,
       "properties": {
         "turns_left_today": {
-          "title": "Turns Left Today",
-          "type": "integer"
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Turns Left Today"
         },
         "tokens": {
           "additionalProperties": {

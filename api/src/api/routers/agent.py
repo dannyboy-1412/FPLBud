@@ -5,7 +5,7 @@ from psycopg import Connection
 
 from api.auth import current_user
 from api.deps import db_conn, get_settings_dep
-from api.limiter import limiter
+from api.limiter import is_super_request, limiter
 from api.worker import kickoff
 from fplcore.agent.queue import enqueue_run
 from fplcore.constants import DEFAULT_WEIGHTS
@@ -38,7 +38,7 @@ def _pack_run(conn: Connection, run: dict) -> dict:
 
 
 @router.post("/me/agent/rerun", status_code=202)
-@limiter.limit("6/hour")
+@limiter.limit("6/hour", exempt_when=is_super_request)
 def rerun(
     request: Request,
     background: BackgroundTasks,
@@ -54,7 +54,7 @@ def rerun(
         """,
         [user["id"], since],
     ).fetchone()["n"]
-    if used >= settings.agent_rerun_limit_per_hour:
+    if not user["super_user"] and used >= settings.agent_rerun_limit_per_hour:
         raise HTTPException(status_code=429, detail="Easy, gaffer. Too many requests. Try again in a minute.")
     profile = conn.execute("select * from public.profiles where id = %s", [user["id"]]).fetchone()
     if not profile or not profile["fpl_entry_id"]:

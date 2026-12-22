@@ -96,8 +96,9 @@ class Settings(BaseSettings):
     # search_news: a web search sub-call for team news newer than the FPL flags.
     chat_web_search_enabled: bool = True
     chat_max_concurrent_turns: int = 4
-    chat_user_turns_per_day: int = 20
-    chat_user_turns_per_day_noteam: int = 10
+    # Daily question limits by plan. Super users have none.
+    chat_free_turns_per_day: int = 10
+    chat_paid_turns_per_day: int = 100
     chat_user_turns_per_minute: int = 4
     chat_user_optimiser_per_hour: int = 20
     chat_global_daily_cost_usd: float = 2.0
@@ -107,6 +108,8 @@ class Settings(BaseSettings):
     chat_store_tool_results: bool = True
     chat_allowed_user_ids: str = ""
     chat_admin_user_ids: str = ""
+    # Comma-separated sign-in emails that skip every per-account usage limit.
+    super_user_emails: str = ""
 
     cors_allowed_origins: str = "http://localhost:3000,https://fplbud.vercel.app"
 
@@ -162,6 +165,12 @@ class Settings(BaseSettings):
     @property
     def chat_admin_ids(self) -> set[str]:
         return {item.strip() for item in self.chat_admin_user_ids.split(",") if item.strip()}
+
+    def is_super_user(self, email: object) -> bool:
+        if not isinstance(email, str) or not email.strip():
+            return False
+        allowed = {item.strip().casefold() for item in self.super_user_emails.split(",") if item.strip()}
+        return email.strip().casefold() in allowed
 
 
 @lru_cache(maxsize=1)

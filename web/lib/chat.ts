@@ -61,10 +61,14 @@ export type ChatBubble = {
   steps: WorkStep[];
 };
 
+export type ChatPlan = "free" | "paid" | "super";
+
+/** A null cap means the account has no daily limit. */
 export type ChatUsage = {
+  plan: ChatPlan;
   turns_used: number;
-  turns_left: number;
-  daily_cap: number;
+  turns_left: number | null;
+  daily_cap: number | null;
   optimiser_calls: number;
   resets_at: string;
 };
@@ -252,14 +256,22 @@ export function messageFrom(value: unknown): StoredMessage | null {
 export function usageFrom(value: unknown): ChatUsage | null {
   if (!value || typeof value !== "object") return null;
   const row = value as Record<string, unknown>;
-  if (typeof row.turns_left !== "number" || typeof row.daily_cap !== "number") return null;
+  const unlimited = row.turns_left === null && row.daily_cap === null;
+  if (!unlimited && (typeof row.turns_left !== "number" || typeof row.daily_cap !== "number")) return null;
   return {
+    plan: row.plan === "paid" || row.plan === "super" ? row.plan : "free",
     turns_used: typeof row.turns_used === "number" ? row.turns_used : 0,
-    turns_left: row.turns_left,
-    daily_cap: row.daily_cap,
+    turns_left: numberOf(row.turns_left),
+    daily_cap: numberOf(row.daily_cap),
     optimiser_calls: typeof row.optimiser_calls === "number" ? row.optimiser_calls : 0,
     resets_at: typeof row.resets_at === "string" ? row.resets_at : "00:00 UTC",
   };
+}
+
+export function planSummary(usage: ChatUsage): string {
+  if (usage.daily_cap == null) return "Unlimited questions.";
+  const name = usage.plan === "paid" ? "Paid plan" : "Free plan";
+  return `${name}: ${usage.turns_left} of ${usage.daily_cap} questions left today. Resets at ${usage.resets_at}.`;
 }
 
 export function bubbleFromStored(message: StoredMessage): ChatBubble {

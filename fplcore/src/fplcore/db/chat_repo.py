@@ -172,8 +172,8 @@ def claim_turn(
     prompt_version: str,
     rules_version: str | None,
     data_version: int | None,
-    daily_cap: int,
-    global_cap_usd: float,
+    daily_cap: int | None,
+    global_cap_usd: float | None,
 ) -> dict[str, Any]:
     """Start a turn, replay a finished one, or refuse.
 
@@ -594,7 +594,20 @@ def usage_today(conn: Connection, user_id: str) -> dict[str, Any]:
     return row
 
 
-def turns_remaining(conn: Connection, user_id: str, daily_cap: int) -> int:
+def is_paid(conn: Connection, user_id: str) -> bool:
+    row = conn.execute(
+        """
+        select 1 as paid from paid_accounts
+         where user_id = %s and (paid_until is null or paid_until > now())
+        """,
+        [user_id],
+    ).fetchone()
+    return row is not None
+
+
+def turns_remaining(conn: Connection, user_id: str, daily_cap: int | None) -> int | None:
+    if daily_cap is None:
+        return None
     used = int(usage_today(conn, user_id)["turns"])
     return max(0, daily_cap - used)
 
@@ -610,10 +623,9 @@ def global_spend(conn: Connection) -> float:
     return float(row["cost_usd"])
 
 
-def consume_optimiser(conn: Connection, user_id: str, hourly_cap: int) -> bool:
-    """Refuse once this user has started `hourly_cap` optimiser calls in the last hour."""
-    used = count_optimiser_calls(conn, user_id, within_seconds=3600)
-    if used >= hourly_cap:
+def consume_optimiser(conn: Connection, user_id: str, hourly_cap: int | None) -> bool:
+    """Refuse once this user has started `hourly_cap` optimiser calls in the last hour. None never refuses."""
+    if hourly_cap is not None and count_optimiser_calls(conn, user_id, within_seconds=3600) >= hourly_cap:
         return False
     row = conn.execute(
         """
@@ -873,8 +885,8 @@ def _open_turn(
     prompt_version: str,
     rules_version: str | None,
     data_version: int | None,
-    daily_cap: int,
-    global_cap_usd: float,
+    daily_cap: int | None,
+    global_cap_usd: float | None,
     user_message_id: int | None,
     charge: bool,
     title_seed: str | None,
@@ -882,7 +894,7 @@ def _open_turn(
 ) -> dict[str, Any]:
     conn.execute("savepoint claim_turn")
     try:
-        if global_spend_locked(conn) >= global_cap_usd:
+        if global_cap_usd is not None and global_spend_locked(conn) >= global_cap_usd:
             _release_claim(conn, rollback=True)
             return {"status": "capped", "scope": "global", "turns_left": 0}
         if charge:
@@ -894,7 +906,7 @@ def _open_turn(
                     "scope": "user",
                     "turns_left": 0,
                 }
-            turns_left = max(0, daily_cap - consumed)
+            turns_left = None if daily_cap is None else max(0, daily_cap - consumed)
         else:
             turns_left = turns_remaining(conn, user_id, daily_cap)
         turn_id = _insert_turn(
@@ -1069,17 +1081,19 @@ def global_spend_locked(conn: Connection) -> float:
     return float(_mapped(row)["cost_usd"])
 
 
-def _consume_turn(conn: Connection, user_id: str, daily_cap: int) -> int | None:
+def _consume_turn(conn: Connection, user_id: str, daily_cap: int | None) -> int | None:
+    if daily_cap is not None and daily_cap <= 0:
+        return None
     row = conn.execute(
         """
         insert into chat_usage (user_id, day, turns)
         values (%s, current_date, 1)
         on conflict (user_id, day) do update
           set turns = chat_usage.turns + 1
-          where chat_usage.turns < %s
+          where %s::int is null or chat_usage.turns < %s
         returning turns
         """,
-        [user_id, daily_cap],
+        [user_id, daily_cap, daily_cap],
     ).fetchone()
     if row is None:
         return None

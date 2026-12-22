@@ -8,10 +8,12 @@ import {
   emptyTurn,
   messageFrom,
   plainChatText,
+  planSummary,
   pushSse,
   reduceTurn,
   serverTitleIsReady,
   TITLE_POLL_MS,
+  usageFrom,
 } from "./chat";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -109,5 +111,24 @@ describe("chat sse", () => {
       "Morgan Rogers Replacements",
     );
     expect(TITLE_POLL_MS).toEqual([5_000, 10_000, 15_000, 20_000, 25_000, 30_000]);
+  });
+});
+
+describe("question limits", () => {
+  const base = { turns_used: 3, optimiser_calls: 0, resets_at: "00:00 UTC" };
+
+  it("keeps a null limit as unlimited", () => {
+    const usage = usageFrom({ ...base, plan: "super", turns_left: null, daily_cap: null });
+    expect(usage?.turns_left).toBeNull();
+    expect(usage && planSummary(usage)).toBe("Unlimited questions.");
+  });
+
+  it("names the plan and what is left", () => {
+    const usage = usageFrom({ ...base, plan: "paid", turns_left: 97, daily_cap: 100 });
+    expect(usage && planSummary(usage)).toBe("Paid plan: 97 of 100 questions left today. Resets at 00:00 UTC.");
+  });
+
+  it("rejects a response with no limit fields", () => {
+    expect(usageFrom(base)).toBeNull();
   });
 });

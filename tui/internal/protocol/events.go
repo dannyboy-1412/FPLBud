@@ -83,7 +83,7 @@ type MemoryProposal struct {
 }
 
 type Usage struct {
-	TurnsLeftToday int            `json:"turns_left_today"`
+	TurnsLeftToday *int           `json:"turns_left_today"`
 	Tokens         map[string]int `json:"tokens"`
 }
 

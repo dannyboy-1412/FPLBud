@@ -67,7 +67,6 @@ export function ChatWorkspace({
   const startRef = useRef<() => void>(() => {});
   const closeRef = useRef<() => void>(() => {});
   const composerRef = useRef<HTMLTextAreaElement>(null);
-  const usageRef = useRef(usage);
   const titleWatch = useRef(new Map<string, () => void>());
   const titled = useRef(new Set<string>());
 
@@ -173,7 +172,6 @@ export function ChatWorkspace({
   }
 
   useEffect(() => {
-    usageRef.current = usage;
     drawerRef.current = drawer;
     stopRef.current = stop;
     startRef.current = startFresh;
@@ -212,9 +210,9 @@ export function ChatWorkspace({
       const nextThread = response.headers.get("X-FPLBud-Thread");
       if (nextThread) touchThread(nextThread, question, startedWithoutThread);
       if (response.status === 429) {
-        await response.body?.cancel();
+        const reason = await readError(response, "You're asking too quickly. Wait a minute and try again.");
         if (!current()) return;
-        const limited = { ...emptyTurn(), error: limitMessage(usageRef.current), done: true };
+        const limited = { ...emptyTurn(), error: reason, done: true };
         liveRef.current = limited;
         setLive(limited);
         return;
@@ -435,10 +433,6 @@ function rememberThread(id: string) {
   window.history.replaceState(window.history.state, "", `${url.pathname}${url.search}`);
 }
 
-function limitMessage(usage: ChatUsage | null): string {
-  return `Daily limit reached. Resets at ${usage?.resets_at ?? "00:00 UTC"}.`;
-}
-
 function isAbort(err: unknown): boolean {
   return err instanceof Error && err.name === "AbortError";
 }
@@ -461,7 +455,7 @@ async function readStream(body: ReadableStream<Uint8Array>, onTurn: (turn: LiveT
   return turn;
 }
 
-async function readError(response: Response): Promise<string> {
+async function readError(response: Response, fallback = "Chat is unavailable right now."): Promise<string> {
   try {
     const body = (await response.json()) as { detail?: unknown };
     const detail = body.detail;
@@ -473,5 +467,5 @@ async function readError(response: Response): Promise<string> {
   } catch {
     /* not JSON */
   }
-  return "Chat is unavailable right now.";
+  return fallback;
 }

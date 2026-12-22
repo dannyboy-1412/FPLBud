@@ -4,8 +4,9 @@ import { SettingsForm } from "@/components/programme/SettingsForm";
 import { AssistantSettingsSkeleton, SettingsSkeleton } from "@/components/programme/Skeletons";
 import SectionError from "@/components/programme/SectionError";
 import { api, ApiError } from "@/lib/api";
+import { planSummary } from "@/lib/chat";
 import { renderApi } from "@/lib/server/render-api";
-import { getMe, loadMeta } from "@/lib/server/data";
+import { getChatUsage, getMe, loadMeta } from "@/lib/server/data";
 import { getAccessToken } from "@/lib/server/session";
 
 export default function SettingsPage() {
@@ -35,6 +36,7 @@ export default function SettingsPage() {
 async function ChatHistoryLoader() {
   const token = await getAccessToken();
   if (!token) return null;
+  const usageRequest = getChatUsage();
   let memory: { key: string; value: string }[] = [];
   let note: string | null = null;
   try {
@@ -46,7 +48,8 @@ async function ChatHistoryLoader() {
         ? "Chat is turned off for this account."
         : "Chat preferences could not be loaded.";
   }
-  return <ChatHistory memory={memory} note={note} />;
+  const usage = await usageRequest;
+  return <ChatHistory memory={memory} note={note} planNote={usage ? planSummary(usage) : null} />;
 }
 
 async function SettingsLoader({ assistantSection }: { assistantSection: ReactNode }) {

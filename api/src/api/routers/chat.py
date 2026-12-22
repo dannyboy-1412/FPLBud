@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field
 from api.chat.auth_dep import chat_user
 from api.chat.runtime import ChatRuntime, Refuse
 from api.chat.sse import frames
-from api.limiter import limiter
+from api.limiter import is_super_request, limiter
 from fplcore.db import chat_repo
 
 router = APIRouter()
@@ -47,6 +47,10 @@ def _runtime(request: Request) -> ChatRuntime:
 
 def _user_id(user: dict[str, Any]) -> str:
     return str(user["id"])
+
+
+def _is_super(user: dict[str, Any]) -> bool:
+    return bool(user.get("super_user"))
 
 
 def _thread_id(value: str) -> str:
@@ -139,7 +143,7 @@ def delete_all_threads(request: Request, user: dict[str, Any] = Depends(chat_use
 
 
 @router.post("/chat/threads/{thread_id}/messages")
-@limiter.limit("4/minute")
+@limiter.limit("4/minute", exempt_when=is_super_request)
 async def send_message(
     request: Request,
     thread_id: str,
@@ -162,6 +166,7 @@ async def send_message(
             text=body.text,
             client_msg_id=body.client_msg_id,
             client=x_fplbud_client,
+            super_user=_is_super(user),
         )
     except Exception:
         runtime.release()
@@ -212,12 +217,14 @@ def usage(request: Request, user: dict[str, Any] = Depends(chat_user)) -> dict[s
     _enabled(runtime, user_id)
     with runtime.open_conn() as conn:
         today = chat_repo.usage_today(conn, user_id)
-        has_team = chat_repo.latest_snapshot(conn, user_id) is not None
-    cap = runtime.settings.chat_user_turns_per_day if has_team else runtime.settings.chat_user_turns_per_day_noteam
+        limits = runtime.limits_for(conn, user_id, super_user=_is_super(user))
+    cap = limits.turns_per_day
     used = int(today["turns"])
+    # A null cap and null turns_left mean no daily limit.
     return {
+        "plan": limits.plan,
         "turns_used": used,
-        "turns_left": max(0, cap - used),
+        "turns_left": None if cap is None else max(0, cap - used),
         "daily_cap": cap,
         "optimiser_calls": int(today["optimiser_calls"]),
         "resets_at": "00:00 UTC",

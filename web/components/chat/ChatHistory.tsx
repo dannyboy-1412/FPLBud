@@ -7,7 +7,15 @@ import { deleteChatHistory, deleteChatMemory } from "@/lib/server/actions";
 
 type MemoryRow = { key: string; value: string };
 
-export function ChatHistory({ memory, note }: { memory: MemoryRow[]; note: string | null }) {
+export function ChatHistory({
+  memory,
+  note,
+  planNote,
+}: {
+  memory: MemoryRow[];
+  note: string | null;
+  planNote: string | null;
+}) {
   const [items, setItems] = useState<MemoryRow[]>(memory);
   const [removingKey, setRemovingKey] = useState<string | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
@@ -63,6 +71,12 @@ export function ChatHistory({ memory, note }: { memory: MemoryRow[]; note: strin
       </div>
 
       <div className="settings-panel settings-assistant-stack">
+        {planNote ? (
+          <div className="settings-memory-block">
+            <p className="settings-row-title">Question limit</p>
+            <p className="settings-row-note">{planNote}</p>
+          </div>
+        ) : null}
         <div className="settings-memory-block">
           <p className="settings-row-title">Remembered preferences</p>
           {note ? <p className="settings-row-note">{note}</p> : null}

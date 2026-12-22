@@ -104,6 +104,8 @@ The background agent always writes horizons 1, 3 and 5 inside `fplcore.agent.run
 - `POST /me/agent/rerun`, suggested XI, suggested transfers: `6/hour`.
 - Rerun also counts `user_rerun` rows in the last hour against `agent_rerun_limit_per_hour` and returns 429 when that cap is hit.
 
+Requests from `SUPER_USER_EMAILS` skip all of these through `exempt_when=is_super_request`. Daily chat limits per plan come from `fplcore/limits.py`.
+
 Changing the Settings integers does not change the decorator strings. Update both when the limit should move.
 
 ## Boundaries

@@ -515,7 +515,7 @@ func (m model) gotStream(msg api.StreamMsg) (model, tea.Cmd) {
 	}
 	m.live = chat.Apply(m.live, msg.Event)
 	if m.live.TurnsLeft != nil && m.usage != nil {
-		m.usage.TurnsLeft = *m.live.TurnsLeft
+		m.usage.TurnsLeft = m.live.TurnsLeft
 	}
 	m.syncLive()
 	if m.scroll > 0 {
@@ -653,7 +653,7 @@ func (m model) composerLive() bool {
 }
 
 func (m model) capped() bool {
-	return m.usage != nil && m.usage.TurnsLeft <= 0
+	return m.usage != nil && m.usage.TurnsLeft != nil && *m.usage.TurnsLeft <= 0
 }
 
 func (m model) page() int {

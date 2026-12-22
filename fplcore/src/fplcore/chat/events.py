@@ -92,7 +92,8 @@ class MemoryProposalEvent(_Event):
 
 @_event("usage")
 class UsageEvent(_Event):
-    turns_left_today: int
+    # None means this account has no daily limit.
+    turns_left_today: int | None
     tokens: dict[str, int]
 
 

@@ -6,7 +6,7 @@ from pydantic import BaseModel, Field
 
 from api.auth import optional_user
 from api.deps import db_conn, get_settings_dep
-from api.limiter import limiter
+from api.limiter import is_super_request, limiter
 from api.services import (
     build_horizon_plan,
     load_merged_entry,
@@ -31,7 +31,7 @@ class SuggestionBody(BaseModel):
 
 
 @router.post("/suggestions")
-@limiter.limit("10/minute")
+@limiter.limit("10/minute", exempt_when=is_super_request)
 async def suggestions(
     request: Request,
     body: SuggestionBody,

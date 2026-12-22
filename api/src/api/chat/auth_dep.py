@@ -8,7 +8,7 @@ from uuid import UUID
 
 from fastapi import Depends, Header, HTTPException, Request
 
-from api.auth import decode_access_token
+from api.auth import decode_access_token, mark_super_user
 from api.deps import get_settings_dep
 from fplcore.db import pooled_connection
 from fplcore.settings import Settings
@@ -39,7 +39,7 @@ def chat_user(
         with pooled_connection(pool) as conn:
             _touch_profile(conn, user_id, payload)
             conn.commit()
-    return {"id": user_id, "claims": payload}
+    return {"id": user_id, "claims": payload, "super_user": mark_super_user(request, payload, settings)}
 
 
 def _touch_profile(conn: Any, user_id: UUID, payload: dict[str, Any]) -> None:

@@ -5,7 +5,7 @@ from psycopg import Connection
 
 from api.auth import current_user, optional_user
 from api.deps import db_conn, get_settings_dep
-from api.limiter import limiter
+from api.limiter import is_super_request, limiter
 from api.services import (
     insights_payload,
     load_merged_entry,
@@ -66,7 +66,7 @@ async def my_squad(
 
 
 @router.get("/me/stats/season")
-@limiter.limit("10/minute")
+@limiter.limit("10/minute", exempt_when=is_super_request)
 async def my_season(
     request: Request,
     user: dict = Depends(current_user),

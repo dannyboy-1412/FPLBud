@@ -174,7 +174,7 @@ class ToolContext:
     default_horizon: int = 1
     onboarded: bool = False
     thread_id: str = ""
-    optimiser_hourly_cap: int = 20
+    optimiser_hourly_cap: int | None = 20
     cache: Any = None
     # Figures this turn has really seen, from CONTEXT and tool results. calculate refuses others.
     figures: set[float] = field(default_factory=set)

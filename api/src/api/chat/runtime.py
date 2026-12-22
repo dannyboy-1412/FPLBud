@@ -42,6 +42,7 @@ from fplcore.chat.registry import ToolRegistry
 from fplcore.chat.titles import write_thread_title
 from fplcore.chat.types import ChatCfg, Message, ToolContext, Usage
 from fplcore.db import chat_repo, pooled_connection
+from fplcore.limits import AccountLimits, account_limits
 from fplcore.settings import Settings
 
 logger = logging.getLogger("fplbud.chat")
@@ -68,7 +69,8 @@ class Prepared:
     user_id: str
     turn_id: int
     user_message_id: int
-    turns_left: int
+    turns_left: int | None
+    limits: AccountLimits
     text: str = ""
     messages: list[Message] = field(default_factory=list)
     view: Any = None
@@ -130,6 +132,10 @@ class ChatRuntime:
         allowed = self.settings.chat_allowed_ids
         return not allowed or user_id in allowed
 
+    def limits_for(self, conn: Any, user_id: str, *, super_user: bool) -> AccountLimits:
+        paid = not super_user and chat_repo.is_paid(conn, user_id)
+        return account_limits(self.settings, super_user=super_user, paid=paid)
+
     async def acquire(self) -> bool:
         try:
             await asyncio.wait_for(self._slots.acquire(), timeout=2)
@@ -153,6 +159,7 @@ class ChatRuntime:
         text: str,
         client_msg_id: str | None,
         client: str | None,
+        super_user: bool = False,
     ) -> Prepared | Refuse:
         if not self.breaker.allow():
             return Refuse(503, "UNAVAILABLE", "Chat is paused for a few minutes. Try again shortly.", retryable=True)
@@ -175,6 +182,7 @@ class ChatRuntime:
             clean,
             client_msg_id,
             client,
+            super_user,
         )
         if isinstance(prepared, Prepared) and prepared.needs_title:
             self.schedule_title(prepared.thread_id, prepared.user_id, prepared.text)
@@ -215,10 +223,10 @@ class ChatRuntime:
         text: str,
         client_msg_id: str | None,
         client: str | None,
+        super_user: bool,
     ) -> Prepared | Refuse:
         with self.open_conn() as conn:
-            snapshot = chat_repo.latest_snapshot(conn, user_id)
-            cap = self.settings.chat_user_turns_per_day if snapshot else self.settings.chat_user_turns_per_day_noteam
+            limits = self.limits_for(conn, user_id, super_user=super_user)
             claim = chat_repo.claim_turn(
                 conn,
                 user_id=user_id,
@@ -229,8 +237,8 @@ class ChatRuntime:
                 prompt_version=PROMPT_VERSION,
                 rules_version=RULES_VERSION,
                 data_version=None,
-                daily_cap=cap,
-                global_cap_usd=self.settings.chat_global_daily_cost_usd,
+                daily_cap=limits.turns_per_day,
+                global_cap_usd=limits.global_cost_usd,
             )
             status = str(claim["status"])
             if status == "missing":
@@ -243,7 +251,8 @@ class ChatRuntime:
                 return Refuse(
                     429,
                     "CAPPED",
-                    "You've used today's questions. They reset at 00:00 UTC.",
+                    f"You've used all {limits.turns_per_day} of today's questions on the {limits.plan} plan. "
+                    "They reset at 00:00 UTC.",
                     turns_left=0,
                 )
             if status == "replay":
@@ -255,7 +264,8 @@ class ChatRuntime:
                     user_id=user_id,
                     turn_id=int(claim["turn_id"]),
                     user_message_id=int(claim.get("user_message_id") or 0),
-                    turns_left=int(claim.get("turns_left") or 0),
+                    turns_left=claim.get("turns_left"),
+                    limits=limits,
                     replay_text=str(claim.get("text") or ""),
                     citations=list(claim.get("citations") or []),
                     grounding=str(claim.get("grounding") or "ok"),
@@ -298,7 +308,8 @@ class ChatRuntime:
                 user_id=user_id,
                 turn_id=int(claim["turn_id"]),
                 user_message_id=int(claim["user_message_id"]),
-                turns_left=int(claim.get("turns_left") or 0),
+                turns_left=claim.get("turns_left"),
+                limits=limits,
                 text=text,
                 messages=messages,
                 view=view,
@@ -583,7 +594,7 @@ def _tool_context(prepared: Prepared, settings: Settings) -> ToolContext:
         default_horizon=int(view.default_horizon),
         onboarded=bool(view.has_team),
         thread_id=prepared.thread_id,
-        optimiser_hourly_cap=settings.chat_user_optimiser_per_hour,
+        optimiser_hourly_cap=prepared.limits.optimiser_per_hour,
         cache=cache,
     )
 

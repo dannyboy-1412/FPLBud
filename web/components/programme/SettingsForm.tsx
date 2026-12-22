@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useLayoutEffect, useRef, useState, useTransition, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useTransition, type MouseEvent, type ReactNode } from "react";
 import { Check, Minus, Plus, SignOut } from "@phosphor-icons/react";
 import { SelectionCriteria } from "@/components/programme/SelectionCriteria";
 import {
@@ -54,7 +54,7 @@ export function SettingsForm({
   const [saving, startSave] = useTransition();
   const [signingOut, startSignOut] = useTransition();
   const [deleting, startDelete] = useTransition();
-  const confirmInputRef = useRef<HTMLInputElement>(null);
+  const dialogRef = useRef<HTMLDialogElement>(null);
 
   const isDirty = hasUnsavedSettings(
     { weights, default_horizon: horizon, max_hits: maxHits },
@@ -71,18 +71,8 @@ export function SettingsForm({
   }, []);
 
   useEffect(() => {
-    if (!deleteOpen) return;
-    confirmInputRef.current?.focus();
-    function onKeyDown(event: KeyboardEvent) {
-      if (event.key === "Escape" && !deleting) {
-        setDeleteOpen(false);
-        setConfirm("");
-        setDeleteError(null);
-      }
-    }
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [deleteOpen, deleting]);
+    if (deleteOpen) dialogRef.current?.showModal();
+  }, [deleteOpen]);
 
   function updateWeights(next: Weights) {
     setWeights(next);
@@ -414,73 +404,85 @@ export function SettingsForm({
       </section>
 
       {deleteOpen ? (
-        <div
-          className="settings-modal-backdrop"
-          onClick={(event) => {
-            if (event.target === event.currentTarget) closeDeleteModal();
+        <dialog
+          ref={dialogRef}
+          className="settings-modal"
+          aria-labelledby="delete-account-title"
+          onCancel={(event) => {
+            event.preventDefault();
+            closeDeleteModal();
+          }}
+          onClose={() => {
+            // The browser can force a dialog shut on a second Escape. Keep it up until the deletion settles.
+            if (deleting) dialogRef.current?.showModal();
+            else closeDeleteModal();
+          }}
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget && outside(event)) closeDeleteModal();
           }}
         >
-          <div
-            className="settings-modal"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="delete-account-title"
-          >
-            <h2 id="delete-account-title" className="settings-modal-title">
-              Delete account
-            </h2>
-            <p className="settings-modal-copy">
-              This deletes your profile, linked team, plans, and chat history. It cannot be undone.
+          <h2 id="delete-account-title" className="settings-modal-title">
+            Delete account
+          </h2>
+          <p className="settings-modal-copy">
+            This deletes your profile, linked team, plans, and chat history. It cannot be undone.
+          </p>
+          <label htmlFor="delete-confirm-input" className="settings-modal-label">
+            Type <strong>DELETE</strong> to confirm
+          </label>
+          <input
+            autoFocus
+            id="delete-confirm-input"
+            className="settings-modal-input"
+            value={confirm}
+            autoComplete="off"
+            onChange={(e) => setConfirm(e.target.value)}
+            placeholder="DELETE"
+          />
+          {deleteError ? (
+            <p className="settings-status-error mt-3" role="alert">
+              {deleteError}
             </p>
-            <label htmlFor="delete-confirm-input" className="settings-modal-label">
-              Type <strong>DELETE</strong> to confirm
-            </label>
-            <input
-              ref={confirmInputRef}
-              id="delete-confirm-input"
-              className="settings-modal-input"
-              value={confirm}
-              autoComplete="off"
-              onChange={(e) => setConfirm(e.target.value)}
-              placeholder="DELETE"
-            />
-            {deleteError ? (
-              <p className="settings-status-error mt-3" role="alert">
-                {deleteError}
-              </p>
-            ) : null}
-            <div className="settings-modal-actions">
-              <button
-                type="button"
-                className="btn btn-secondary"
-                disabled={deleting}
-                onClick={closeDeleteModal}
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                className="btn btn-destructive"
-                disabled={confirm !== "DELETE" || deleting}
-                onClick={() => {
-                  setDeleteError(null);
-                  startDelete(async () => {
-                    const result = await deleteAccount();
-                    if (result.error) {
-                      setDeleteError(result.error);
-                      return;
-                    }
-                    await createClient().auth.signOut();
-                    window.location.href = "/";
-                  });
-                }}
-              >
-                {deleting ? "Deleting..." : "Delete account"}
-              </button>
-            </div>
+          ) : null}
+          <div className="settings-modal-actions">
+            <button
+              type="button"
+              className="btn btn-secondary"
+              disabled={deleting}
+              onClick={closeDeleteModal}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="btn btn-destructive"
+              disabled={confirm !== "DELETE" || deleting}
+              onClick={() => {
+                setDeleteError(null);
+                startDelete(async () => {
+                  const result = await deleteAccount();
+                  if (result.error) {
+                    setDeleteError(result.error);
+                    return;
+                  }
+                  await createClient().auth.signOut();
+                  window.location.href = "/";
+                });
+              }}
+            >
+              {deleting ? "Deleting..." : "Delete account"}
+            </button>
           </div>
-        </div>
+        </dialog>
       ) : null}
     </div>
+  );
+}
+
+/** A press on the backdrop targets the dialog itself, so compare against its box. */
+function outside(event: MouseEvent<HTMLDialogElement>): boolean {
+  const box = event.currentTarget.getBoundingClientRect();
+  return (
+    event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom
   );
 }

@@ -1,12 +1,12 @@
 "use client";
 
-import { Suspense, use, useEffect, type FormEvent, type RefObject } from "react";
-import { ArrowUp, Stop } from "@phosphor-icons/react";
+import { Suspense, use, useLayoutEffect, type FormEvent, type MouseEvent, type RefObject } from "react";
+import { ArrowUp, CalendarBlank, Stop, TShirt } from "@phosphor-icons/react";
 import type { BriefingEvent, BriefingSquad } from "@/components/chat/briefing";
 
 const MAX = 1500;
 const COUNTER_AT = 1200;
-const MAX_HEIGHT = 192;
+const MAX_HEIGHT = 224;
 const LOW_AT = 3;
 
 export function Composer({
@@ -30,11 +30,25 @@ export function Composer({
   onSend: () => void;
   onStop: () => void;
 }) {
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = inputRef.current;
     if (!el) return;
-    el.style.height = "0px";
-    el.style.height = `${Math.min(el.scrollHeight, MAX_HEIGHT)}px`;
+    function fit(field: HTMLTextAreaElement) {
+      field.style.height = "0px";
+      const wanted = field.scrollHeight;
+      field.style.height = `${Math.min(wanted, MAX_HEIGHT)}px`;
+      field.classList.toggle("is-full", wanted > MAX_HEIGHT);
+    }
+    fit(el);
+    // The same text wraps onto more lines when the field gets narrower.
+    let width = el.clientWidth;
+    const observer = new ResizeObserver(() => {
+      if (el.clientWidth === width) return;
+      width = el.clientWidth;
+      fit(el);
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
   }, [inputRef, value]);
 
   function submit(formEvent: FormEvent) {
@@ -43,11 +57,17 @@ export function Composer({
     onSend();
   }
 
+  function focusField(press: MouseEvent<HTMLDivElement>) {
+    if (press.target instanceof Element && press.target.closest("button, textarea")) return;
+    press.preventDefault();
+    inputRef.current?.focus();
+  }
+
   const low = turnsLeft != null && turnsLeft <= LOW_AT;
 
   return (
     <form className="chat-composer" onSubmit={submit}>
-      <div className="chat-notepad">
+      <div className="chat-notepad" onMouseDown={focusField}>
         <label className="sr-only" htmlFor="chat-question">
           Question
         </label>
@@ -58,20 +78,31 @@ export function Composer({
           value={value}
           maxLength={MAX}
           placeholder="Ask about your team or this gameweek…"
-          title="Enter to send. Shift+Enter for a new line."
+          enterKeyHint="send"
           aria-describedby="chat-disclaimer"
           onChange={(change) => onChange(change.target.value)}
           onKeyDown={(keyEvent) => {
-            if (keyEvent.key === "Enter" && !keyEvent.shiftKey) {
+            if (keyEvent.key === "Enter" && !keyEvent.shiftKey && !keyEvent.nativeEvent.isComposing) {
               keyEvent.preventDefault();
               if (!busy) onSend();
             }
           }}
         />
         <div className="chat-toolbar">
-          <Suspense fallback={<ContextChip event={event} squad={false} />}>
+          <Suspense fallback={<Context event={event} squad={false} />}>
             <ResolvedContext teamPromise={teamPromise} event={event} />
           </Suspense>
+          {value.length > COUNTER_AT ? (
+            <span className="chat-left">
+              {value.length}/{MAX}
+            </span>
+          ) : null}
+          {turnsLeft != null ? (
+            <span className={low ? "chat-left is-low" : "chat-left"} title={questionsLeft(turnsLeft)}>
+              <span aria-hidden>{turnsLeft} left today</span>
+              <span className="sr-only">{questionsLeft(turnsLeft)}</span>
+            </span>
+          ) : null}
           <button
             type={busy ? "button" : "submit"}
             className={busy ? "chat-send is-stop" : "chat-send"}
@@ -79,19 +110,12 @@ export function Composer({
             aria-label={busy ? "Stop" : "Ask"}
             onClick={busy ? onStop : undefined}
           >
-            {busy ? <Stop size={14} weight="fill" /> : <ArrowUp size={16} weight="bold" />}
+            {busy ? <Stop size={16} weight="fill" /> : <ArrowUp size={18} weight="bold" />}
           </button>
         </div>
       </div>
       <p id="chat-disclaimer" className="chat-disclaimer">
         FPLBud can make mistakes. Check before the deadline.
-        {turnsLeft != null ? (
-          <>
-            {" "}
-            · <span className={low ? "is-low" : undefined}>{questionsLeft(turnsLeft)}</span>
-          </>
-        ) : null}
-        {value.length > COUNTER_AT ? <span className="chat-count"> {value.length}/{MAX}</span> : null}
       </p>
     </form>
   );
@@ -99,13 +123,26 @@ export function Composer({
 
 function ResolvedContext({ teamPromise, event }: { teamPromise: Promise<BriefingSquad | null>; event: BriefingEvent }) {
   const team = use(teamPromise);
-  return <ContextChip event={event} squad={team != null} />;
+  return <Context event={event} squad={team != null} />;
 }
 
-function ContextChip({ event, squad }: { event: BriefingEvent; squad: boolean }) {
-  const label = [event ? `GW${event.id}` : null, squad ? "My squad" : null].filter(Boolean).join(" · ");
-  if (!label) return <span />;
-  return <span className="chat-context">{label}</span>;
+function Context({ event, squad }: { event: BriefingEvent; squad: boolean }) {
+  return (
+    <div className="chat-context">
+      {event ? (
+        <span>
+          <CalendarBlank size={16} aria-hidden />
+          GW{event.id}
+        </span>
+      ) : null}
+      {squad ? (
+        <span>
+          <TShirt size={16} aria-hidden />
+          My squad
+        </span>
+      ) : null}
+    </div>
+  );
 }
 
 function questionsLeft(left: number): string {

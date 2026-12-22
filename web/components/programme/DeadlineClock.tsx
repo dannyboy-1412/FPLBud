@@ -33,9 +33,7 @@ export function DeadlineClock({ iso }: { iso: string }) {
   }, [iso]);
   return (
     <span className={`masthead-clock nums${warn ? " is-warn" : ""}`}>
-      <span className="masthead-clock-sep"> · </span>
-      <span className="masthead-clock-prefix">Deadline in </span>
-      {clock || "\u00a0"}
+      {clock || "\u2013"}
     </span>
   );
 }

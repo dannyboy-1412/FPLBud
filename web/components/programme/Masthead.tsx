@@ -64,7 +64,7 @@ export function Masthead() {
           </Suspense>
         </nav>
       </header>
-      <div className="double-rule" />
+      <div className="masthead-rule" />
     </>
   );
 }

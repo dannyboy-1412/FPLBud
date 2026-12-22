@@ -133,6 +133,7 @@ def test_a_failed_signing_key_fetch_is_tried_again(monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(auth.httpx, "get", get)
     monkeypatch.setattr(auth, "time", SimpleNamespace(monotonic=lambda: now[0]))
     settings = _settings()
+    settings.next_public_supabase_url = "https://project.supabase.test"
     assert auth._jwks(settings) is None
     assert auth._jwks(settings) is None and len(calls) == 1
     now[0] += auth.JWKS_RETRY_SECONDS + 1

@@ -6,7 +6,6 @@ from fplcore.metrics.combine import (
     availability,
     playing_share,
     projected_points,
-    renormalise_weights,
 )
 from fplcore.metrics.compute import (
     compute_minutes_raw,
@@ -16,18 +15,14 @@ from fplcore.metrics.compute import (
 )
 
 
-def test_renormalise_and_availability() -> None:
-    w = renormalise_weights({"form": 0.3, "fixture": 0.3, "home": 0.1, "xgi": 0.3})
-    assert abs(sum(w.values()) - 1) < 1e-9
+def test_availability_and_projection() -> None:
     assert availability(chance_of_playing_next_round=50, status="d", k=1) == 0.5
     assert availability(chance_of_playing_next_round=None, status="a", k=1) == 1.0
     assert availability(chance_of_playing_next_round=None, status="u", k=1) == 0.0
-    assert projected_points(score=1.0, fixture_count=0, avail=1) == 0
-    assert projected_points(score=1.0, fixture_count=1, avail=1) == 7.0
-    assert playing_share(0.9, 0) == 0.0
-    assert projected_points(score=1.0, fixture_count=1, avail=1, minutes=0) == 0
-    full = projected_points(score=0.5, fixture_count=1, avail=1, minutes=1)
-    assert projected_points(score=0.5, fixture_count=1, avail=1, minutes=0.5) == full * 0.5
+    assert projected_points(expected_points=6.0, avail=0.5) == 3.0
+    assert playing_share(90.0, 2) == 0.5
+    assert playing_share(0.0, 1) == 0.0
+    assert playing_share(0.0, 0) == 0.0
 
 
 def test_compute_metrics_smoke() -> None:
@@ -125,7 +120,20 @@ def test_compute_metrics_smoke() -> None:
                 "team_a": 2,
                 "team_h_difficulty": 2,
                 "team_a_difficulty": 4,
+                "finished": False,
             }
+        ]
+        + [
+            {
+                "id": 1 + gw,
+                "event": gw,
+                "team_h": 1,
+                "team_a": 2,
+                "team_h_difficulty": 2,
+                "team_a_difficulty": 4,
+                "finished": True,
+            }
+            for gw in range(1, 7)
         ]
     )
     rows = compute_player_metrics(
@@ -145,7 +153,10 @@ def test_compute_metrics_smoke() -> None:
     assert haaland.fixture_score == 0.75
     assert haaland.home_score == 1.0
     assert haaland.form_score >= 0.5
+    assert haaland.expected_points > 0
+    assert all(r.expected_points == 0 for r in rows if r.computed_for_gw > 7)
     keeper = next(r for r in gw7 if r.player_id == 3)
+    assert keeper.expected_points == 0.0
     assert keeper.xgi_raw > 0
 
 

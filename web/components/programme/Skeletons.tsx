@@ -103,7 +103,7 @@ export function SettingsSkeleton() {
             <div className="skeleton h-4 w-4/5" />
           </div>
           <div className="settings-panel space-y-3">
-            {Array.from({ length: chapter === 0 ? 5 : 2 }, (_, row) => (
+            {Array.from({ length: 2 }, (_, row) => (
               <div key={row} className="skeleton h-14 w-full" />
             ))}
           </div>

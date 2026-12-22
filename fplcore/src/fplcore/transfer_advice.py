@@ -19,7 +19,7 @@ from fplcore.settings import Settings
 SUMMARY_LIMIT = 400
 PLAN_HORIZON = 3
 # Bumped when the transfer rules change, so a stored plan is rebuilt.
-TRANSFER_RULES_VERSION = 5
+TRANSFER_RULES_VERSION = 6
 # How sharply a points gap becomes a recommendation share. One point of
 # net value is a clear lean, not a coin toss.
 RECOMMENDATION_TEMPERATURE = 0.9

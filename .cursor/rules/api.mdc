@@ -114,7 +114,7 @@ Put a new URL, status code, auth dependency, or rate limit in `routers/` and kee
 
 Solver constraints, metric formulas, FT and selling-price maths, queue claim SQL, and explainer sentences belong in `fplcore`. Scheduled fetches belong in `ingest`. DDL belongs in `db/`. The browser client that calls these routes is `web/lib/api.ts`.
 
-`services.py` is allowed to choose weights, horizons and which fplcore function to call. It is the wrong place for a new scoring formula.
+Projections ignore weights. They are still accepted and stored. `services.py` is allowed to choose weights, horizons and which fplcore function to call. It is the wrong place for a new scoring formula.
 
 ## Invariants
 

@@ -22,7 +22,7 @@ from api.weights_query import parse_weights_query
 from fplcore.agent.chips import advise_chips
 from fplcore.agent.queue import _weights_hash
 from fplcore.client import TokenBucket
-from fplcore.constants import ALL_METRICS, DEFAULT_WEIGHTS, PREFILTER_PER_POSITION
+from fplcore.constants import PREFILTER_PER_POSITION
 from fplcore.db.repos import retention_windows, round_points_from_history, season_id_from_bootstrap
 from fplcore.explain.factory import get_explainer
 from fplcore.explain.protocol import HorizonResult
@@ -32,7 +32,6 @@ from fplcore.lineup import build_lineup_dossier, lineup_cache_hash, validate_lin
 from fplcore.llm import _parse_json_content, grounding_ok
 from fplcore.metrics.combine import (
     availability,
-    combined_score,
     playing_share,
     poisson_clean_sheet,
     projected_points,
@@ -353,18 +352,16 @@ def _metric_jobs(world: World) -> list[Job]:
     def project() -> float:
         total = 0.0
         for card in world.cards:
-            scores = {key: float(card[f"{key}_score"]) for key in ALL_METRICS}
             chance = card["chance_of_playing_next_round"]
             total += projected_points(
-                score=combined_score(scores, DEFAULT_WEIGHTS),
-                fixture_count=int(card["fixture_count"]),
+                expected_points=float(card["minutes_score"]) * 4.0 * int(card["fixture_count"]),
                 avail=availability(
                     chance_of_playing_next_round=None if chance is None else int(chance),
                     status=str(card["status"]),
                     k=1,
                 ),
-                minutes=playing_share(float(card["minutes_score"]), card.get("minutes")),
             )
+            total += playing_share(float(card["minutes_score"]) * 90.0, int(card["fixture_count"]))
             total += poisson_clean_sheet(1.1)
         return total
 
@@ -396,7 +393,7 @@ def _metric_jobs(world: World) -> list[Job]:
         _job(
             "score_and_project",
             "fplcore.metrics.combine",
-            f"combined score, availability and projected points for {len(world.cards)} players",
+            f"availability, playing share and projected points for {len(world.cards)} players",
             project,
         ),
     ]
@@ -668,7 +665,6 @@ def _stats_jobs(world: World) -> list[Job]:
                     },
                 ),
             ),
-            effective_weights=DEFAULT_WEIGHTS,
         )
         for row in world.rows_by_id.values()
     ]

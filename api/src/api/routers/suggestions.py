@@ -46,6 +46,7 @@ async def suggestions(
         max_hits=None if guest else body.max_hits,
         lock_ids=body.lock_ids,
         exclude_ids=body.exclude_ids,
+        user_id=None if user is None else user["id"],
     )
     if plan is None:
         raise HTTPException(status_code=503, detail="metrics not ready")

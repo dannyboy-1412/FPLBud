@@ -1,15 +1,21 @@
 "use client";
 
-import { useRef, useState, type KeyboardEvent } from "react";
+import { useRef, useState, useTransition, type KeyboardEvent } from "react";
 import { GoogleButton } from "@/components/programme/GoogleButton";
+import { LineupStatus } from "@/components/programme/LineupStatus";
 import { Pitch } from "@/components/programme/Pitch";
 import { PitchSkeleton } from "@/components/programme/Skeletons";
 import type { PublicTeam, SuggestedTransfers, SuggestedXi, TransferOption } from "@/lib/api";
-import { fetchSuggestedTransfers, fetchSuggestedXi } from "@/lib/server/actions";
+import { lineupKey, setArmband, swapPlayers, toPicks, type SquadPlayer } from "@/lib/lineup";
+import {
+  fetchSuggestedTransfers,
+  fetchSuggestedXi,
+  resetCurrentLineup,
+  saveCurrentLineup,
+} from "@/lib/server/actions";
 
 export type PitchLineup = "ready" | "locked";
 
-type SquadPlayer = PublicTeam["squad_players"][number];
 type PitchTab = "squad" | "suggested" | "transfers";
 
 const TABS: PitchTab[] = ["squad", "suggested", "transfers"];
@@ -147,6 +153,54 @@ function applyOption(team: PublicTeam, option: TransferOption): PublicTeam | nul
   return placeSquad(team, option.starters, option.bench, option.captain_id, option.vice_id, option.incomings);
 }
 
+function LineupEditor({
+  draft,
+  selected,
+  changed,
+  saving,
+  onArmband,
+  onSave,
+  onCancel,
+}: {
+  draft: SquadPlayer[];
+  selected: number | null;
+  changed: boolean;
+  saving: boolean;
+  onArmband: (role: "captain" | "vice") => void;
+  onSave: () => void;
+  onCancel: () => void;
+}) {
+  const player = draft.find((row) => row.element === selected);
+  const starts = player != null && player.squad_position <= 11;
+  return (
+    <div className="lineup-status mb-4">
+      <p className="caption" role="status">
+        {player
+          ? `Tap who ${player.web_name} should swap with.`
+          : "Tap a player to swap them or give them the armband. This doesn't change your team on FPL."}
+      </p>
+      <div className="lineup-actions">
+        <button type="button" className="btn btn-primary" onClick={onSave} disabled={!changed || saving}>
+          {saving ? "Saving…" : "Save lineup"}
+        </button>
+        <button type="button" className="btn btn-secondary" onClick={onCancel} disabled={saving}>
+          Cancel
+        </button>
+        {starts && !player.is_captain ? (
+          <button type="button" className="btn-text" onClick={() => onArmband("captain")} disabled={saving}>
+            Make captain
+          </button>
+        ) : null}
+        {starts && !player.is_vice_captain ? (
+          <button type="button" className="btn-text" onClick={() => onArmband("vice")} disabled={saving}>
+            Make vice-captain
+          </button>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
 export function PitchSwitcher({ team, lineup }: { team: PublicTeam; lineup: PitchLineup }) {
   const [tab, setTab] = useState<PitchTab>("squad");
   const [xi, setXi] = useState<SuggestedXi | null>(null);
@@ -155,6 +209,10 @@ export function PitchSwitcher({ team, lineup }: { team: PublicTeam; lineup: Pitc
   const [pending, setPending] = useState<PitchTab | null>(null);
   const [xiError, setXiError] = useState<string | null>(null);
   const [transferError, setTransferError] = useState<string | null>(null);
+  const [draft, setDraft] = useState<SquadPlayer[] | null>(null);
+  const [selected, setSelected] = useState<number | null>(null);
+  const [lineupError, setLineupError] = useState<string | null>(null);
+  const [saving, startSaving] = useTransition();
   const loadingXi = useRef(false);
   const loadingTransfers = useRef(false);
   const locked = lineup === "locked";
@@ -223,6 +281,45 @@ export function PitchSwitcher({ team, lineup }: { team: PublicTeam; lineup: Pitc
     void loadTransfers();
   }
 
+  function edit(next: SquadPlayer[] | null) {
+    setDraft(next);
+    setSelected(null);
+    setLineupError(null);
+  }
+
+  function pick(element: number) {
+    if (!draft) return;
+    if (selected == null || selected === element) {
+      setSelected(selected === element ? null : element);
+      return;
+    }
+    const swapped = swapPlayers(draft, selected, element);
+    if (swapped) edit(swapped);
+    // Two starters can't swap, so the second tap picks that player instead.
+    else setSelected(element);
+  }
+
+  function canPick(element: number) {
+    if (!draft || selected == null) return true;
+    const starts = (id: number) => (draft.find((player) => player.element === id)?.squad_position ?? 0) <= 11;
+    return (starts(selected) && starts(element)) || swapPlayers(draft, selected, element) != null;
+  }
+
+  function change(work: () => Promise<{ error?: string }>) {
+    setLineupError(null);
+    startSaving(async () => {
+      const result = await work().catch(() => ({ error: "We can't reach the press room right now." }));
+      if (result.error) setLineupError(result.error);
+      else edit(null);
+    });
+  }
+
+  function saveDraft() {
+    if (!draft) return;
+    const picks = toPicks(draft);
+    change(() => saveCurrentLineup({ entry_id: team.entry_id, source: "manual", picks }));
+  }
+
   function onSelect(next: PitchTab) {
     if (next === "squad") setTab("squad");
     if (next === "suggested") showSuggested();
@@ -245,6 +342,30 @@ export function PitchSwitcher({ team, lineup }: { team: PublicTeam; lineup: Pitc
           <p className="caption mb-2">Save this team to see a suggested starting XI and a transfer plan.</p>
           <GoogleButton entryId={team.entry_id} label="Save this team with Google" />
         </div>
+      ) : null}
+      {!locked && tab === "squad" && !draft ? (
+        <LineupStatus
+          team={team}
+          busy={saving}
+          onEdit={() => edit(team.squad_players)}
+          onReset={() => change(resetCurrentLineup)}
+        />
+      ) : null}
+      {tab === "squad" && draft ? (
+        <LineupEditor
+          draft={draft}
+          selected={selected}
+          changed={lineupKey(draft) !== lineupKey(team.squad_players)}
+          saving={saving}
+          onArmband={(role) => selected != null && edit(setArmband(draft, selected, role))}
+          onSave={saveDraft}
+          onCancel={() => edit(null)}
+        />
+      ) : null}
+      {tab === "squad" && lineupError ? (
+        <p className="caption text-claret mb-4" role="alert">
+          {lineupError}
+        </p>
       ) : null}
       {tab === "suggested" && pending === "suggested" ? (
         <p className="caption mb-4" role="status" aria-live="polite">
@@ -316,7 +437,12 @@ export function PitchSwitcher({ team, lineup }: { team: PublicTeam; lineup: Pitc
             tab === "squad" ? "pitch-tab-squad" : tab === "suggested" ? "pitch-tab-suggested" : "pitch-tab-transfers"
           }
         >
-          {tab === "squad" ? <Pitch team={team} /> : null}
+          {tab === "squad" ? (
+            <Pitch
+              team={draft ? { ...team, squad_players: draft } : team}
+              edit={draft && !saving ? { selected, canPick, onPick: pick } : undefined}
+            />
+          ) : null}
           {tab === "suggested" && pending === "suggested" ? <PitchSkeleton /> : null}
           {tab === "suggested" && shownXi ? <Pitch team={shownXi} /> : null}
           {tab === "transfers" && pending === "transfers" ? <PitchSkeleton /> : null}

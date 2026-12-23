@@ -82,15 +82,26 @@ function chanceLabel(player: SquadPlayer, chance: PlayingChance) {
   return chance === "doubt" ? "doubtful" : "unlikely to play";
 }
 
+/** Turns the cards into buttons that pick players to swap. */
+export type PitchEdit = {
+  selected: number | null;
+  canPick: (element: number) => boolean;
+  onPick: (element: number) => void;
+};
+
 function PlayerCard({
   player,
   incoming,
   order,
+  edit,
 }: {
   player: SquadPlayer;
   incoming?: boolean;
   order?: number;
+  edit?: PitchEdit;
 }) {
+  const selected = edit?.selected === player.element;
+  const blocked = edit != null && edit.selected != null && !selected && !edit.canPick(player.element);
   const club = player.team_short?.toUpperCase() ?? "";
   const bars = fixtureBars(player.fixtures);
   const chance = playingChance(player);
@@ -99,7 +110,10 @@ function PlayerCard({
   return (
     <button
       type="button"
-      className={`pitch-card${incoming ? " is-in" : ""}`}
+      className={`pitch-card${incoming || selected ? " is-in" : ""}${blocked ? " is-blocked" : ""}`}
+      aria-pressed={edit ? selected : undefined}
+      disabled={blocked}
+      onClick={edit ? () => edit.onPick(player.element) : undefined}
       aria-label={`${player.web_name}, ${club || "club unknown"}, ${fixtureSummary(player.fixtures)}${chanceText ? `, ${chanceText}` : ""}${role ? `, ${role}` : ""}${player.proj != null ? `, ${player.proj.toFixed(1)} projected points` : ""}`}
     >
       {order != null ? <span className="pitch-order">{order}</span> : null}
@@ -141,9 +155,11 @@ export function PitchMarkings() {
 export function Pitch({
   team,
   incomingIds = [],
+  edit,
 }: {
   team: PublicTeam;
   incomingIds?: number[];
+  edit?: PitchEdit;
 }) {
   const byPos: Record<number, SquadPlayer[]> = { 1: [], 2: [], 3: [], 4: [] };
   const starters = team.squad_players.filter((player) => player.squad_position <= 11);
@@ -169,6 +185,7 @@ export function Pitch({
                   key={player.element}
                   player={player}
                   incoming={incomingIds.includes(player.element)}
+                  edit={edit}
                 />
               ))}
             </div>
@@ -184,6 +201,7 @@ export function Pitch({
               player={player}
               order={index + 1}
               incoming={incomingIds.includes(player.element)}
+              edit={edit}
             />
           ))}
         </div>

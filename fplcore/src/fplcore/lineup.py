@@ -5,8 +5,10 @@ import json
 from dataclasses import dataclass
 from typing import Any
 
-from fplcore.constants import POSITION_SHORT, SQUAD_MAX_PLAY, SQUAD_MIN_PLAY
+from fplcore.constants import POSITION_SHORT, SQUAD_MAX_PLAY, SQUAD_MIN_PLAY, SQUAD_SELECT
+from fplcore.current_team import CurrentPick
 from fplcore.llm import LlmError, OpenRouterClient
+from fplcore.models import Element
 from fplcore.optimise import PlayerOpt, optimise_horizon, run_solver
 from fplcore.settings import Settings
 
@@ -325,3 +327,33 @@ def _accept_model_lineup(
     if reasons:
         raise LineupRejected(reasons)
     return lineup
+
+
+def check_picks(picks: list[CurrentPick], players: dict[int, Element]) -> None:
+    """Raise LineupRejected unless these are 15 real players in a legal lineup.
+
+    The three-per-club limit is left out: a real transfer can move a player into a club you already have three from.
+    """
+    ordered = sorted(picks, key=lambda pick: pick.position)
+    if [pick.position for pick in ordered] != list(range(1, 16)):
+        raise LineupRejected(["every position from 1 to 15 must be filled once"])
+    if any(pick.element not in players for pick in ordered):
+        raise LineupRejected(["squad includes a player who is not in the game"])
+    positions = {pick.element: players[pick.element].element_type for pick in ordered}
+    counts = {position: list(positions.values()).count(position) for position in SQUAD_SELECT}
+    if counts != SQUAD_SELECT:
+        raise LineupRejected(["squad must be 2 goalkeepers, 5 defenders, 5 midfielders and 3 forwards"])
+    captains = [pick.element for pick in ordered if pick.is_captain]
+    vices = [pick.element for pick in ordered if pick.is_vice_captain]
+    if len(captains) != 1 or len(vices) != 1:
+        raise LineupRejected(["choose one captain and one vice-captain"])
+    validate_lineup(
+        {
+            "starters": [pick.element for pick in ordered[:11]],
+            "bench": [pick.element for pick in ordered[11:]],
+            "captain_id": captains[0],
+            "vice_id": vices[0],
+        },
+        positions,
+        source="manual",
+    )

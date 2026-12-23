@@ -20,6 +20,7 @@ from fplcore.constants import (
     MATCH_STATS_RETENTION_ROUNDS,
     METRIC_FORWARD_GWS,
 )
+from fplcore.current_team import CURRENT_TEAM_KEY, CurrentTeam, stored_current_team
 from fplcore.db.chat_repo import prune_chat
 from fplcore.metrics.compute import MetricRow
 from fplcore.models import BootstrapStatic, ElementSummary, Fixture, HistoryRow
@@ -539,10 +540,12 @@ def put_entry_cache(conn: Connection, entry_id: int, event: int, payload: dict[s
 
 
 def save_snapshot(conn: Connection, snapshot: TeamSnapshot, user_id: UUID | None) -> dict[str, Any]:
+    # Readers take the newest snapshot, so going back to an earlier lineup has to make its row the newest.
     existing = conn.execute(
         """
-        select * from team_snapshots
+        update team_snapshots set fetched_at = clock_timestamp()
          where entry_id = %s and created_by is not distinct from %s and content_hash = %s
+        returning *
         """,
         [snapshot.entry_id, user_id, snapshot.content_hash],
     ).fetchone()
@@ -555,7 +558,7 @@ def save_snapshot(conn: Connection, snapshot: TeamSnapshot, user_id: UUID | None
           chips_available, chips_used, active_chip, flags, overrides, created_by, content_hash
         ) values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
         -- Two saves at once can both miss the row above. An update, because only that returns it.
-        on conflict (entry_id, created_by, content_hash) do update set content_hash = excluded.content_hash
+        on conflict (entry_id, created_by, content_hash) do update set fetched_at = clock_timestamp()
         returning *
         """,
         [
@@ -565,6 +568,32 @@ def save_snapshot(conn: Connection, snapshot: TeamSnapshot, user_id: UUID | None
             Json(snapshot.flags), Json(snapshot.overrides), user_id, snapshot.content_hash,
         ],
     ).fetchone()
+
+
+def get_current_team(conn: Connection, user_id: UUID | str, entry_id: int) -> CurrentTeam | None:
+    row = conn.execute(
+        "select overrides from tracked_entries where user_id = %s and entry_id = %s",
+        [user_id, entry_id],
+    ).fetchone()
+    return stored_current_team(row["overrides"]) if row else None
+
+
+def put_current_team(conn: Connection, user_id: UUID | str, team: CurrentTeam) -> None:
+    conn.execute(
+        """
+        insert into tracked_entries (user_id, entry_id, overrides) values (%s, %s, %s)
+        on conflict (user_id, entry_id) do update
+           set overrides = coalesce(tracked_entries.overrides, '{}') || excluded.overrides
+        """,
+        [user_id, team.entry_id, Json({CURRENT_TEAM_KEY: team.model_dump(mode="json")})],
+    )
+
+
+def clear_current_team(conn: Connection, user_id: UUID | str, entry_id: int) -> None:
+    conn.execute(
+        "update tracked_entries set overrides = overrides - %s where user_id = %s and entry_id = %s",
+        [CURRENT_TEAM_KEY, user_id, entry_id],
+    )
 
 
 @dataclass(frozen=True)

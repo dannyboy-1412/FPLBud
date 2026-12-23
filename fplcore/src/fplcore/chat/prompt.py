@@ -286,6 +286,8 @@ class ContextView:
     snapshot_gw: int | None = None
     snapshot_fetched_at: str | None = None
     snapshot_id: int | None = None
+    lineup_source: str = "published"
+    lineup_gw: int | None = None
     bank_m: float | None = None
     free_transfers: int | None = None
     chips_available: list[str] = field(default_factory=list)
@@ -345,6 +347,16 @@ def _hours(hours: float | None) -> str:
     return f"in {days}d {rest}h"
 
 
+def _lineup_origin(view: ContextView) -> str:
+    if view.lineup_source == "published":
+        return (
+            f"published GW {view.snapshot_gw} picks, fetched {view.snapshot_fetched_at}; "
+            "transfers for a later deadline are hidden, and so are lineup and captain changes"
+        )
+    how = "sent from their FPL page" if view.lineup_source == "fpl" else "edited in FPLBud"
+    return f"the manager's current GW {view.lineup_gw} lineup, {how}, saved {view.snapshot_fetched_at}"
+
+
 def render_context(view: ContextView) -> str:
     """Stable, data-only block. No instructions."""
     gw = view.decision_name or (f"GW {view.decision_gw}" if view.decision_gw else "unknown")
@@ -365,8 +377,7 @@ def render_context(view: ContextView) -> str:
         chips = ", ".join(view.chips_available) or "none"
         used = ", ".join(view.chips_used) or "none"
         lines.append(
-            f"SQUAD (published GW {view.snapshot_gw} picks, fetched {view.snapshot_fetched_at}; "
-            f"transfers for a later deadline are hidden; "
+            f"SQUAD ({_lineup_origin(view)}; "
             f"bank {bank}; FT {view.free_transfers} (estimated; cap 5{_cap_note(view.free_transfers)}); "
             f"chips available: {chips}; used: {used}{_chip_reset(view.decision_gw)})"
         )

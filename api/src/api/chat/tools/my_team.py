@@ -8,6 +8,7 @@ from api.chat.context import build_context
 from api.chat.tools.common import NoArgs, ok
 from api.chat.tools.reading import lookup_as_of
 from api.services import ranked_players
+from fplcore.chat.prompt import ContextView
 from fplcore.chat.registry import BoundTool
 from fplcore.chat.types import ToolContext, ToolResult, failure
 from fplcore.constants import DEFAULT_WEIGHTS
@@ -70,10 +71,19 @@ def _run(ctx: ToolContext, args: BaseModel, conn: Any) -> ToolResult:
         data_version=view.data_version,
         notes=[
             "Free transfers are an estimate.",
-            "This is the latest published squad. Transfers for a deadline that has not passed are hidden.",
+            _origin(view),
             "proj_by_gw is the next three gameweeks.",
         ],
     )
+
+
+def _origin(view: ContextView) -> str:
+    if view.lineup_source == "published":
+        return (
+            f"This is the squad published at the GW {view.snapshot_gw} deadline. FPL hides later transfers, lineup "
+            "and captain changes. The manager can send their current lineup from the Team page."
+        )
+    return f"This is the manager's current lineup for GW {view.lineup_gw}, not yet published by FPL."
 
 
 def _series(ranked: dict[int, dict[str, Any]], player_id: int) -> list[float]:

@@ -5,14 +5,17 @@ import asyncio
 import logging
 import os
 from datetime import UTC, datetime
+from typing import Any
 
+import httpx
 import pandas as pd
 import psycopg
 
 from fplcore.agent.queue import claim_run, enqueue_run
 from fplcore.agent.runner import run_claimed
 from fplcore.archive import fetch_season, previous_seasons
-from fplcore.client import FplClient
+from fplcore.client import FplClient, FplNotFoundError
+from fplcore.current_team import CURRENT_TEAM_KEY
 from fplcore.db import connect
 from fplcore.db.history_repo import loaded_past_seasons, replace_past_season
 from fplcore.db.repos import (
@@ -24,13 +27,16 @@ from fplcore.db.repos import (
     players_needing_history,
     prune_retention,
     replace_metrics,
+    save_snapshot,
     synced_history_minutes,
     upsert_bootstrap,
     upsert_element_history,
     upsert_fixtures,
 )
+from fplcore.db.stats_repo import started_gameweek
 from fplcore.metrics.compute import compute_player_metrics
-from fplcore.settings import get_settings
+from fplcore.settings import Settings, get_settings
+from fplcore.team_import import build_snapshot, merged_from_payloads
 from ingest.schedule import deadline_is_soon, is_lock_morning
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -316,6 +322,52 @@ def _deadline_is_due(now: datetime | None = None) -> bool:
     return deadline_is_soon(deadline, moment)
 
 
+def published_event(conn: psycopg.Connection) -> int | None:
+    """Latest gameweek whose deadline has passed."""
+    try:
+        started = started_gameweek(conn, current_season_id(conn))
+    except RuntimeError:
+        return None
+    return int(started["id"]) if started else None
+
+
+def sent_lineup_expired(overrides: object, started: int | None) -> bool:
+    marker = overrides.get(CURRENT_TEAM_KEY) if isinstance(overrides, dict) else None
+    return bool(marker) and started is not None and int(marker["for_event"]) <= started
+
+
+async def replace_expired_lineup(
+    conn: psycopg.Connection, settings: Settings, row: dict[str, Any], started: int | None
+) -> int | None:
+    """Swap a lineup the manager sent for the picks FPL has now published. None when they aren't out yet."""
+    entry_id = int(row["entry_id"])
+    try:
+        async with FplClient(settings) as client:
+            entry = await client.entry(entry_id)
+            if started is None or entry.current_event < started:
+                return None
+            bootstrap = await client.bootstrap_static()
+            merged = merged_from_payloads(
+                entry,
+                await client.entry_picks(entry_id, entry.current_event),
+                await client.entry_history(entry_id),
+                await client.entry_transfers(entry_id),
+            )
+    except (FplNotFoundError, httpx.HTTPError):
+        log.exception("could not read published picks")
+        return None
+    snapshot = build_snapshot(
+        merged=merged,
+        players={element.id: element for element in bootstrap.elements},
+        chip_windows=bootstrap.chips,
+        season_id=current_season_id(conn),
+        max_extra_free_transfers=bootstrap.game_settings.max_extra_free_transfers,
+    )
+    stored = save_snapshot(conn, snapshot, row["user_id"])
+    conn.commit()
+    return int(stored["id"])
+
+
 async def job_agent_rerun(trigger: str = "data_refresh") -> int:
     settings = get_settings()
     with connect(settings) as conn:
@@ -325,21 +377,29 @@ async def job_agent_rerun(trigger: str = "data_refresh") -> int:
             conn.execute(
                 """
                 select p.id as user_id, te.entry_id, p.weights,
-                       (select id from team_snapshots ts
-                         where ts.entry_id = te.entry_id and ts.created_by = te.user_id
-                         order by fetched_at desc limit 1) as snapshot_id
+                       latest.id as snapshot_id, latest.overrides as snapshot_overrides
                   from public.profiles p
                   join tracked_entries te on te.user_id = p.id
+                  left join lateral (
+                       select ts.id, ts.overrides from team_snapshots ts
+                        where ts.entry_id = te.entry_id and ts.created_by = te.user_id
+                        order by ts.fetched_at desc limit 1) latest on true
                  where p.fpl_entry_id is not null
                    and p.last_active_at > now() - (%s || ' days')::interval
                 """,
                 [settings.agent_tracking_window_days],
             )
         )
+        started = published_event(conn)
         queued = 0
         for row in users:
             if row["snapshot_id"] is None:
                 continue
+            if sent_lineup_expired(row["snapshot_overrides"], started):
+                snapshot_id = await replace_expired_lineup(conn, settings, row, started)
+                if snapshot_id is None:
+                    continue
+                row["snapshot_id"] = snapshot_id
             try:
                 enqueue_run(
                     conn,

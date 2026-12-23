@@ -36,7 +36,7 @@ export async function loadMeta(): Promise<Meta> {
   return getMeta();
 }
 
-const PUBLIC_TEAM_SHAPE = 9;
+const PUBLIC_TEAM_SHAPE = 10;
 
 async function fetchPublicTeam(
   entryId: number,
@@ -110,7 +110,10 @@ export const getMe = cache(async (): Promise<MeResponse> => {
 export const getMyTeam = cache(async (): Promise<PublicTeam | null> => {
   const me = await getMe();
   if (!me.profile.fpl_entry_id) return null;
-  return getPublicTeam(me.profile.fpl_entry_id);
+  if (!me.current_team_saved_at) return getPublicTeam(me.profile.fpl_entry_id);
+  // A saved lineup is private to this user, so it never goes through the shared public cache.
+  const team = await api<PublicTeam>("/me/team", { token: await getAccessToken() });
+  return { ...team, lineup_saved_at: me.current_team_saved_at };
 });
 
 export async function getOwnedIds(): Promise<number[]> {

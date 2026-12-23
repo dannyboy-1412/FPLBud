@@ -199,6 +199,9 @@ export type PublicTeam = {
   flags: Flag[];
   estimated: boolean;
   caveat: string;
+  /** Where the lineup comes from. FPL only publishes it at a deadline. */
+  lineup_source: "published" | "fpl" | "manual";
+  lineup_saved_at?: string | null;
   squad_score: number;
   squad_score_reason: string;
   squad_score_notes: SquadScoreNotes;
@@ -244,6 +247,7 @@ export type MeResponse = {
   profile: Profile;
   snapshot: unknown | null;
   latest_run_id: number | null;
+  current_team_saved_at?: string | null;
 };
 
 export type PlayerRow = {

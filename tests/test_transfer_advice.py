@@ -1,496 +1,262 @@
-import json
+"""The advice explains the search's decision with figures that match the projection."""
 
-import pandas as pd
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import replace
+from typing import Any
+
 import pytest
 
-from fplcore.llm import LlmError
-from fplcore.optimise import PlayerOpt, SolvedPlan, TransferMove
-from fplcore.settings import Settings
+from fplcore.constants import SQUAD_SELECT
+from fplcore.lineup import advise_lineup
+from fplcore.player_case import SOURCES, CaseBook, ModelData, PlayerCase, model_data
+from fplcore.projections import GameweekProjection, PlayerProjection, SquadOption
+from fplcore.reasons import payoff_odds, reasons_for, warnings_for
 from fplcore.transfer_advice import (
-    advice_from_model,
-    advice_from_plans,
-    choose_transfers,
-    fixture_run,
-    option_cost,
-    stored_advice_ok,
+    advise_transfers,
+    inputs_hash,
+    stored_is_current,
     transfer_cache_hash,
 )
 
-
-def _move(out_id: int, in_id: int, out_name: str = "Out", in_name: str = "In") -> TransferMove:
-    return TransferMove(out_id, in_id, out_name, in_name, 0, {})
-
-
-def _plan(
-    count: int,
-    objective: float,
-    moves: list[TransferMove] | None = None,
-    xi: list[int] | None = None,
-) -> SolvedPlan:
-    xi_ids = xi or list(range(1, 12))
-    return SolvedPlan(
-        transfers_in=count,
-        hits=0,
-        objective=objective,
-        projected_gw1=objective,
-        squad_ids=list(range(1, 16)),
-        xi_ids=xi_ids,
-        bench_ids=[12, 13, 14, 15],
-        captain_id=xi_ids[0],
-        vice_id=xi_ids[1],
-        bank_after=10,
-        moves=moves or [],
-    )
+NEXT_GW, WEEKS, CLUBS = 8, 3, 8
+STAR, DEAR = 101, 102
 
 
-def _advise(plans: dict[int, SolvedPlan], free_transfers: int, absent: set[int] | None = None, names: dict[int, str] | None = None):
-    return advice_from_plans(
-        plans,
-        free_transfers=free_transfers,
-        unavailable_ids=absent or set(),
-        names=names,
-    )
+def _rows() -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+    """Eight clubs, seven gameweeks played. The first squad player in each position is a regular."""
+    layout = [position for position, count in SQUAD_SELECT.items() for _ in range(count)]
+    people = [(at + 1, 1 + at % CLUBS, position) for at, position in enumerate(layout)]
+    people += [(STAR, 5, 3), (DEAR, 6, 3)]
+    players, history = [], []
+    for player_id, team_id, position in people:
+        goals = 0.7 if player_id in (STAR, DEAR) else 0.1
+        players.append(
+            {
+                "id": player_id, "team_id": team_id, "position_id": position, "minutes": 630, "starts": 7,
+                "expected_goals": 7 * goals, "expected_assists": 1.0, "assists": 1, "bonus": 2,
+                "penalties_order": 1 if player_id == STAR else None,
+            }
+        )
+        for gw in range(1, NEXT_GW):
+            history.append(
+                {
+                    "player_id": player_id, "round": gw, "opponent_team": _opponent(team_id, gw), "minutes": 90,
+                    "starts": 1, "expected_goals": goals, "expected_assists": 0.14, "bonus": 0, "saves": 3,
+                    "defensive_contribution": 5,
+                }
+            )
+    fixtures = []
+    for gw in range(1, NEXT_GW + WEEKS):
+        for home in range(1, CLUBS + 1):
+            away = _opponent(home, gw)
+            if home > away:
+                continue
+            fixtures.append(
+                {
+                    "id": len(fixtures) + 1, "event": gw, "team_h": home, "team_a": away,
+                    "team_h_score": 1 if gw < NEXT_GW else None, "team_a_score": 1 if gw < NEXT_GW else None,
+                    "finished": gw < NEXT_GW, "team_h_difficulty": 2, "team_a_difficulty": 4,
+                    "home_short": f"T{home}", "away_short": f"T{away}",
+                }
+            )
+    return players, history, fixtures
 
 
-def test_option_cost_is_highest_for_the_last_transfer() -> None:
-    assert option_cost(1, 1) == 2.5
-    assert option_cost(2, 1) == 1.5
-    assert option_cost(2, 2) == 4.0
-    assert option_cost(5, 1) == 0.0
-    assert option_cost(5, 3) == 2.0
-    assert option_cost(5, 5) == 6.0
-    assert option_cost(4, 1) == 1.0
+def _opponent(team: int, gw: int) -> int:
+    return ((team - 1) ^ (1 + (gw - 1) % (CLUBS - 1))) + 1
 
 
-def test_one_free_transfer_rolls_a_marginal_move() -> None:
-    advice = _advise({0: _plan(0, 10), 1: _plan(1, 12.4, [_move(1, 99)])}, 1)
-    assert advice.action == "roll"
-    assert advice.moves == []
-    assert advice.summary == (
-        "Roll the free transfer. No move is clear enough, and banking it leaves two next week."
-    )
+@pytest.fixture(scope="module")
+def data() -> ModelData:
+    players, history, fixtures = _rows()
+    return model_data(players, history, fixtures, next_gw=NEXT_GW, weeks=WEEKS)
 
 
-def test_one_free_transfer_is_spent_when_the_move_is_clear() -> None:
-    advice = _advise({0: _plan(0, 10), 1: _plan(1, 12.6, [_move(1, 99, "Watkins", "Haaland")])}, 1)
-    assert advice.action == "transfer"
-    assert [(move.out_id, move.in_id) for move in advice.moves] == [(1, 99)]
-    assert advice.summary == "Sell Watkins for Haaland. That uses the free transfer."
+def _options(data: ModelData, hurt: Sequence[int] = ()) -> list[SquadOption]:
+    options = []
+    for row in _rows()[0]:
+        player_id, team_id = int(row["id"]), int(row["team_id"])
+        fit = 0.0 if player_id in hurt else 1.0
+        points = [fit * data.model.expected(player_id, team_id, gw).total for gw in data.gameweeks]
+        name = {STAR: "Star", DEAR: "Dear"}.get(player_id, f"P{player_id}")
+        projection = PlayerProjection(
+            id=player_id, web_name=name, first_name="", second_name="", team_id=team_id, team_short=f"T{team_id}",
+            position_id=int(row["position_id"]), now_cost=50, selected_by_percent=0.0, form=0.0,
+            status="i" if player_id in hurt else "a", news="Knee injury - Unknown return date" if player_id in hurt else "",
+            chance_of_playing_next_round=0 if player_id in hurt else None, can_transact=True, removed=False,
+            proj=sum(points),
+            by_gw=tuple(
+                GameweekProjection(gw, value, 1, fit, 1.0, {})
+                for gw, value in zip(data.gameweeks, points, strict=True)
+            ),
+        )
+        options.append(
+            SquadOption(
+                id=player_id, web_name=name, team_id=team_id, position_id=projection.position_id,
+                cost=90 if player_id == DEAR else 55 if player_id == STAR else 50, sell=50,
+                in_squad=player_id < STAR, can_in=True, locked=False, proj=tuple(points), scores_gw1={},
+                projection=projection, appear=(0.97 * fit,) * WEEKS,
+            )
+        )
+    return options
 
 
-def test_a_tie_with_rolling_keeps_the_transfer() -> None:
-    advice = _advise({0: _plan(0, 10), 1: _plan(1, 12.5, [_move(1, 99)])}, 1)
-    assert advice.action == "roll"
+def _squad_players(options: Sequence[SquadOption]) -> list[dict[str, Any]]:
+    """A legal but poor lineup: 4-4-2 with the second goalkeeper on the bench."""
+    order = [1, 3, 4, 5, 6, 8, 9, 10, 11, 13, 14, 2, 7, 12, 15]
+    return [
+        {"element": i, "squad_position": at + 1, "is_captain": i == 1, "is_vice_captain": i == 3}
+        for at, i in enumerate(order)
+    ]
 
 
-def test_two_free_transfers_bank_the_second_when_it_is_not_clear() -> None:
-    plans = {
-        0: _plan(0, 10),
-        1: _plan(1, 12.0, [_move(1, 99, "Watkins", "Haaland")]),
-        2: _plan(2, 14.0, [_move(1, 99, "Watkins", "Haaland"), _move(2, 98, "Cash", "Gabriel")]),
-    }
-    advice = _advise(plans, 2)
-    assert advice.action == "transfer"
-    assert len(advice.moves) == 1
-    assert advice.summary == "Sell Watkins for Haaland. One free transfer stays in the bank."
+def test_the_sources_add_up_to_the_projection(data: ModelData) -> None:
+    options = _options(data)
+    book = CaseBook.of(data, options)
+    for option in options:
+        case = book[option.id]
+        assert sum(case.source(key, WEEKS) for key in SOURCES) == pytest.approx(sum(option.proj))
+        assert [week.gw for week in case.weeks] == [8, 9, 10]
+        assert all(len(week.fixtures) == 1 for week in case.weeks)
 
 
-def test_two_clear_moves_use_both_free_transfers() -> None:
-    plans = {
-        0: _plan(0, 10),
-        1: _plan(1, 12.0, [_move(1, 99, "Watkins", "Haaland")]),
-        2: _plan(2, 14.6, [_move(1, 99, "Watkins", "Haaland"), _move(2, 98, "Cash", "Gabriel")]),
-    }
-    advice = _advise(plans, 2)
-    assert len(advice.moves) == 2
-    assert advice.summary == "Use both free transfers: sell Watkins for Haaland and sell Cash for Gabriel."
+def test_a_clear_upgrade_comes_with_its_reasons(data: ModelData) -> None:
+    options = _options(data)
+    advice = advise_transfers(options, bank=5, free_transfers=1, book=CaseBook.of(data, options))
+    assert advice["action"] == "transfer"
+    assert advice["gameweeks"] == [8, 9, 10]
+    chosen = advice["options"][0]
+    assert chosen["chosen"] and [option["chosen"] for option in advice["options"]].count(True) == 1
+    (move,) = chosen["moves"]
+    assert move["in_name"] == "Star" and move["gain"] > 0
+    assert 0.5 < move["odds"] < 1
+    goals = next(reason for reason in move["reasons"] if reason["kind"] == "goals")
+    assert goals["versus"]["in_value"] > goals["versus"]["out_value"]
+    assert "first choice for penalties" in goals["detail"]
+    assert set(advice["players"]) >= {str(move["out_id"]), str(move["in_id"])}
+    assert len(chosen["starters"]) == 11 and STAR in chosen["starters"]
+    # The page draws both squads week by week, and the difference has to be the gain it states.
+    assert sum(w["points"] - w["roll"] for w in chosen["by_gw"]) == pytest.approx(chosen["gain"], abs=0.05)
+    assert any(option["action"] == "roll" for option in advice["options"])
 
 
-def test_a_spare_transfer_near_the_cap_is_cheaper_to_spend() -> None:
-    advice = _advise({0: _plan(0, 10), 1: _plan(1, 11.2, [_move(1, 99, "Cash", "Gabriel")])}, 4)
-    assert advice.action == "transfer"
-    assert advice.summary == "Sell Cash for Gabriel. Three free transfers stay in the bank."
+def test_a_better_player_out_of_reach_is_shown_with_the_reason(data: ModelData) -> None:
+    options = _options(data)
+    options = [
+        replace(option, proj=tuple(1.5 * points for points in option.proj)) if option.id == DEAR else option
+        for option in options
+    ]
+    advice = advise_transfers(options, bank=5, free_transfers=1, book=CaseBook.of(data, options))
+    rivals = advice["options"][0]["moves"][0]["rivals"]
+    assert ("Dear", "too_expensive", "£3.5m too expensive") in [(r["name"], r["kind"], r["note"]) for r in rivals]
 
 
-def test_five_free_transfers_spend_one_on_any_upgrade() -> None:
-    advice = _advise({0: _plan(0, 10), 1: _plan(1, 10.8, [_move(1, 99)])}, 5)
-    assert advice.action == "transfer"
-    assert len(advice.moves) == 1
+def test_an_injury_is_a_reason_with_the_news(data: ModelData) -> None:
+    options = _options(data, hurt=[8])
+    book = CaseBook.of(data, options)
+    first = reasons_for(book[8], book[STAR], WEEKS)
+    injury = next(reason for reason in first if reason.kind == "availability")
+    assert injury.title == "P8 is out"
+    assert injury.detail == "Knee injury - Unknown return date."
+    assert injury.versus is not None and (injury.versus.out_text, injury.versus.in_text) == ("0%", "100%")
+    against = warnings_for(book[STAR], book[8], WEEKS)
+    assert against[0].title == "P8 is 0% to play"
 
 
-def test_five_free_transfers_still_roll_when_nothing_improves() -> None:
-    advice = _advise({0: _plan(0, 10), 1: _plan(1, 9.5, [_move(1, 99)])}, 5)
-    assert advice.action == "roll"
-    assert "lost at the deadline" in advice.summary
+def test_no_free_transfer_and_no_better_player(data: ModelData) -> None:
+    options = _options(data)
+    none = advise_transfers(options, bank=5, free_transfers=0, book=CaseBook.of(data, options))
+    assert none["action"] == "roll"
+    assert none["headline"] == "No free transfer this week"
+    assert none["summary"] == "You start GW9 with 1 free transfer."
+    owned = [option for option in options if option.in_squad]
+    hold = advise_transfers(owned, bank=5, free_transfers=2, book=CaseBook.of(data, owned))
+    assert (hold["action"], hold["verdict"], len(hold["options"])) == ("roll", "hold", 1)
 
 
-def test_an_absent_starter_is_sold_even_when_the_gain_is_small() -> None:
-    roll = _plan(0, 10)
-    sale = _plan(1, 10.1, [_move(5, 99, "Saka", "Gordon")])
-    advice = _advise({0: roll, 1: sale}, 1, absent={5}, names={5: "Saka"})
-    assert advice.action == "transfer"
-    assert advice.moves[0].out_name == "Saka"
-    assert advice.summary == "Saka is out, so sell Saka for Gordon. That uses the free transfer."
+def test_payoff_odds_are_even_for_equal_players_and_grow_with_the_gap(data: ModelData) -> None:
+    options = _options(data)
+    book = CaseBook.of(data, options)
+    assert payoff_odds([book[8]], [book[8]], WEEKS) == pytest.approx(0.5)
+    ahead = payoff_odds([book[STAR]], [book[8]], WEEKS)
+    assert ahead > 0.55
+    assert payoff_odds([book[8]], [book[STAR]], WEEKS) == pytest.approx(1 - ahead)
 
 
-def test_an_absent_player_on_the_bench_does_not_force_a_transfer() -> None:
-    advice = _advise({0: _plan(0, 10), 1: _plan(1, 10.1, [_move(12, 99)])}, 1, absent={12})
-    assert advice.action == "roll"
-    assert "out" not in advice.summary
+def test_the_suggested_xi_explains_every_change(data: ModelData) -> None:
+    options = [option for option in _options(data, hurt=[3]) if option.in_squad]
+    squad = _squad_players(options)
+    advice = advise_lineup(options, squad, CaseBook.of(data, options))
+    assert advice["gain"] == pytest.approx(advice["points"] - advice["current_points"], abs=0.02)
+    assert advice["gain"] > 0 and not advice["matches_current"]
+    ins = {change["in_id"] for change in advice["changes"]}
+    assert ins == set(advice["starters"]) - {player["element"] for player in squad[:11]}
+    hurt = next(change for change in advice["changes"] if change["out_id"] == 3)
+    assert hurt["reasons"][0]["title"] == "P3 is out"
+    assert advice["captain"][0]["id"] == advice["captain_id"]
+    assert len(advice["bench_notes"]) == 4
+    assert [note["id"] for note in advice["bench_notes"]] == advice["bench"]
+
+    placed = {i: at + 1 for at, i in enumerate([*advice["starters"], *advice["bench"]])}
+    same = [
+        {
+            "element": i, "squad_position": at, "is_captain": i == advice["captain_id"],
+            "is_vice_captain": i == advice["vice_id"],
+        }
+        for i, at in placed.items()
+    ]
+    again = advise_lineup(options, same, CaseBook.of(data, options))
+    assert again["matches_current"] and again["changes"] == [] and again["gain"] == 0
+    assert again["summary"].startswith("Your 11 and captain are already the best")
 
 
-def test_roll_names_an_absent_starter_when_no_replacement_holds_up() -> None:
-    roll = _plan(0, 10)
-    sale = _plan(1, 7.0, [_move(5, 99, "Saka", "Gordon")])
-    advice = _advise({0: roll, 1: sale}, 1, absent={5, 6}, names={5: "Saka", 6: "White"})
-    assert advice.action == "roll"
-    assert advice.summary == "Roll. Saka and White are out, and no replacement is a clear upgrade."
-
-
-def test_hits_are_not_suggested() -> None:
-    hit = _plan(1, 40, [_move(1, 99)])
-    hit.hits = 1
-    advice = _advise({0: _plan(0, 10), 1: hit}, 1)
-    assert advice.action == "roll"
-
-
-def test_no_free_transfer_rolls() -> None:
-    advice = _advise({0: _plan(0, 10)}, 0)
-    assert advice.summary == "No free transfer this week, so roll."
+def test_stored_advice_is_dropped_when_news_or_prices_change(data: ModelData) -> None:
+    options = _options(data)
+    inputs = inputs_hash(options, NEXT_GW)
+    assert stored_is_current({"inputs": inputs}, inputs)
+    assert not stored_is_current(None, inputs)
+    assert not stored_is_current({"inputs": inputs}, inputs_hash(_options(data, hurt=[8]), NEXT_GW))
+    assert not stored_is_current({"inputs": inputs}, inputs_hash([replace(options[0], cost=51), *options[1:]], NEXT_GW))
+    assert inputs == inputs_hash(list(reversed(options)), NEXT_GW)
 
 
 def test_cache_hash_changes_with_bank_transfers_and_selling_price() -> None:
-    base = transfer_cache_hash([1, 2], {"form": 0.3}, 1, 5, {"1": 50})
-    assert base == transfer_cache_hash([2, 1], {"form": 0.3}, 1, 5, {1: 50})
-    assert base != transfer_cache_hash([1, 2], {"form": 0.3}, 2, 5, {"1": 50})
-    assert base != transfer_cache_hash([1, 2], {"form": 0.3}, 1, 15, {"1": 50})
-    assert base != transfer_cache_hash([1, 2], {"form": 0.3}, 1, 5, {"1": 45})
+    base = transfer_cache_hash([1, 2], {"form": 1}, 1, 10, {"1": 50})
+    assert base == transfer_cache_hash([2, 1], {"form": 1}, 1, 10, {1: 50})
+    assert base != transfer_cache_hash([1, 2], {"form": 1}, 2, 10, {"1": 50})
+    assert base != transfer_cache_hash([1, 2], {"form": 1}, 1, 11, {"1": 50})
+    assert base != transfer_cache_hash([1, 2], {"form": 1}, 1, 10, {"1": 51})
 
 
-def _names() -> dict[int, str]:
-    return {1: "Out", 99: "In"}
-
-
-def test_model_can_roll_a_move_the_rules_would_make() -> None:
-    plans = {0: _plan(0, 10), 1: _plan(1, 13, [_move(1, 99, "Out", "In")])}
-    policy = _advise(plans, 1, names=_names())
-    assert policy.action == "transfer"
-    advice = advice_from_model(
-        {"action": "roll", "moves": [], "summary": "Roll. The target is a doubt."},
-        plans,
-        policy=policy,
-        free_transfers=1,
-        unavailable_ids=set(),
-        names=_names(),
+def _rated(case: PlayerCase, fdr: int, effect: float) -> PlayerCase:
+    weeks = tuple(
+        replace(week, fixture_effect=effect, fixtures=tuple(replace(f, fdr=fdr) for f in week.fixtures))
+        for week in case.weeks
     )
-    assert advice.action == "roll"
-    assert advice.source == "llm"
-    assert advice.summary == "Roll. The target is a doubt."
-    chosen = next(option for option in advice.options if option["chosen"])
-    assert "doubt" in chosen["reason"]
-    assert any(option["action"] == "transfer" for option in advice.options)
+    return replace(case, weeks=weeks)
 
 
-def test_model_cannot_pick_a_move_that_is_not_an_alternative() -> None:
-    plans = {0: _plan(0, 10), 1: _plan(1, 13, [_move(1, 99, "Out", "In")])}
-    policy = _advise(plans, 1, names=_names())
-    with pytest.raises(Exception, match="alternatives"):
-        advice_from_model(
-            {"action": "transfer", "moves": [{"out_id": 2, "in_id": 50}], "summary": "Sell someone else."},
-            plans,
-            policy=policy,
-            free_transfers=1,
-            unavailable_ids=set(),
-            names=_names(),
-        )
+def test_fixtures_are_only_called_kinder_when_the_ratings_agree(data: ModelData) -> None:
+    options = _options(data)
+    book = CaseBook.of(data, options)
+    out, star = _rated(book[13], 3, 0.0), book[STAR]
+
+    def titles(fdr: int, effect: float) -> list[str]:
+        into = _rated(star, fdr, effect)
+        found = [*reasons_for(out, into, WEEKS), *warnings_for(out, into, WEEKS)]
+        return [reason.title for reason in found if reason.kind == "fixtures"]
+
+    assert titles(2, 0.6) == ["Kinder fixtures"]
+    assert "Kinder fixtures" not in titles(4, 0.6)
+    assert titles(4, -0.6) == [f"Harder fixtures than {out.name}"]
+    assert titles(2, -0.6) == []
 
 
-def _roll_payload(free_transfers: int) -> dict:
-    return {
-        "action": "roll",
-        "free_transfers": free_transfers,
-        "moves": [],
-        "incomings": [],
-        "summary": "Roll.",
-        "source": "policy",
-        "options": [
-            {
-                "action": "roll",
-                "moves": [],
-                "recommended_pct": 100,
-                "reason": "Bank the free transfer.",
-                "chosen": True,
-                "incomings": [],
-            }
-        ],
-    }
-
-
-def test_stored_roll_must_match_the_free_transfer_count() -> None:
-    squad = set(range(1, 16))
-    assert stored_advice_ok(_roll_payload(2), squad, 2)
-    assert not stored_advice_ok(_roll_payload(1), squad, 2)
-    bare = _roll_payload(2)
-    bare["options"] = []
-    assert not stored_advice_ok(bare, squad, 2)
-
-
-def test_options_show_every_move_with_a_share_of_the_recommendation() -> None:
-    advice = _advise({0: _plan(0, 10), 1: _plan(1, 12.4, [_move(1, 99, "Wright", "Kinsky")])}, 1)
-    roll = next(option for option in advice.options if option["action"] == "roll")
-    move = next(option for option in advice.options if option["action"] == "transfer")
-    assert roll["chosen"] is True
-    assert roll["recommended_pct"] > move["recommended_pct"]
-    assert sum(option["recommended_pct"] for option in advice.options) == 100
-    assert "Kinsky" in roll["reason"]
-    assert "Wright" in move["reason"]
-    assert "starting XI" in move["reason"]
-
-
-def test_a_wide_gap_still_shows_every_suggestion() -> None:
-    advice = _advise({0: _plan(0, 10), 1: _plan(1, 30, [_move(1, 99, "Wright", "Kinsky")])}, 1)
-    move = next(option for option in advice.options if option["action"] == "transfer")
-    roll = next(option for option in advice.options if option["action"] == "roll")
-    assert move["chosen"] is True
-    assert move["recommended_pct"] > roll["recommended_pct"]
-    assert roll["recommended_pct"] >= 8
-    assert sum(option["recommended_pct"] for option in advice.options) == 100
-    assert "Kinsky" in roll["reason"]
-
-
-def test_model_reasons_drop_citations() -> None:
-    plans = {0: _plan(0, 10), 1: _plan(1, 13, [_move(1, 99, "Wright", "Kinsky")])}
-    policy = _advise(plans, 1, names={1: "Wright", 99: "Kinsky"})
-    advice = advice_from_model(
-        {
-            "action": "transfer",
-            "moves": [{"out_id": 1, "in_id": 99}],
-            "summary": (
-                "Sell Wright for Kinsky. Wright has not played. "
-                "([site.app](https://example.com/wright?utm_source=openai))"
-            ),
-        },
-        plans,
-        policy=policy,
-        free_transfers=1,
-        unavailable_ids=set(),
-        names={1: "Wright", 99: "Kinsky"},
-    )
-    chosen = next(option for option in advice.options if option["chosen"])
-    assert "http" not in chosen["reason"]
-    assert "site.app" not in chosen["reason"]
-    assert "Wright has not played" in chosen["reason"]
-
-
-def test_one_free_transfer_shows_the_roll_and_two_moves() -> None:
-    plans = [
-        _plan(0, 10),
-        _plan(1, 14, [_move(1, 99, "Manzambi", "Ayari")]),
-        _plan(1, 13, [_move(1, 98, "Manzambi", "Rogers")]),
-        _plan(1, 11, [_move(2, 97, "Silva", "Mitchell")]),
-    ]
-    advice = _advise(plans, 1)
-    transfers = [option for option in advice.options if option["action"] == "transfer"]
-    rolls = [option for option in advice.options if option["action"] == "roll"]
-    assert len(rolls) == 1
-    assert len(transfers) == 2
-    assert sum(option["recommended_pct"] for option in advice.options) == 100
-    incoming = {move["in_id"] for option in transfers for move in option["moves"]}
-    assert incoming == {99, 98}
-
-
-def test_fixture_run_lists_three_gameweeks_and_a_leaky_opponent() -> None:
-    upcoming = [
-        {
-            "event": event,
-            "team_h": opponent,
-            "team_a": 1,
-            "team_h_difficulty": 3,
-            "team_a_difficulty": fdr,
-            "home_short": "OPP",
-            "away_short": "AVL",
-        }
-        for event, opponent, fdr in ((10, 2, 4), (11, 3, 2), (12, 4, 2))
-    ]
-    ratings = pd.DataFrame(
-        [
-            {"team_id": 2, "xg_for": 0.4, "xg_against": 2.0, "matches": 6},
-            {"team_id": 3, "xg_for": 1.2, "xg_against": 1.0, "matches": 6},
-            {"team_id": 4, "xg_for": 1.5, "xg_against": 0.8, "matches": 6},
-        ]
-    )
-    run = fixture_run(upcoming, ratings, [10, 11, 12])
-    assert [row["gameweek"] for row in run[1]] == [10, 11, 12]
-    assert run[1][0]["fdr"] == 4
-    assert run[1][0]["is_home"] is False
-    assert run[1][0]["opponent_defence"] == 1.0
-
-
-class _Model:
-    def __init__(self, first: dict | Exception, repair: dict | Exception | None = None) -> None:
-        self.first = first
-        self.repair = repair
-        self.user = ""
-        self.repairs = 0
-
-    async def chat_with_search(self, *, system: str, user: str) -> dict:
-        self.user = user
-        if isinstance(self.first, Exception):
-            raise self.first
-        return self.first
-
-    async def chat_json(self, *, system: str, user: str) -> dict:
-        self.repairs += 1
-        assert "Do not search" in user
-        if isinstance(self.repair, Exception):
-            raise self.repair
-        return self.repair or {}
-
-    async def aclose(self) -> None:
-        return None
-
-
-def _wire(monkeypatch: pytest.MonkeyPatch) -> dict[int, SolvedPlan]:
-    plans = {0: _plan(0, 10), 1: _plan(1, 13, [_move(1, 99, "Out", "In")])}
-
-    def solve(*args: object, **kwargs: object) -> dict:
-        assert kwargs["horizon"] == 3
-        assert kwargs["max_hits"] == 0
-        assert kwargs["free_transfers"] == 1
-        assert kwargs["alternatives_per_count"] == 3
-        return {"all": plans}
-
-    monkeypatch.setattr("fplcore.transfer_advice.optimise_horizon", solve)
-    return plans
-
-
-def _settings() -> Settings:
-    return Settings(llm_api_key="test-key", llm_model="test/model", llm_daily_call_cap=200)
-
-
-async def test_the_model_sees_the_next_three_fixtures(monkeypatch: pytest.MonkeyPatch) -> None:
-    def solve(*args: object, **kwargs: object) -> dict:
-        return {"all": {0: _plan(0, 10), 1: _plan(1, 13, [_move(1, 99, "Manzambi", "Ayari")])}}
-
-    monkeypatch.setattr("fplcore.transfer_advice.optimise_horizon", solve)
-    player = PlayerOpt(
-        id=1,
-        web_name="Manzambi",
-        team_id=1,
-        position_id=3,
-        cost=61,
-        sell=61,
-        in_squad=True,
-        can_in=False,
-        locked=False,
-        proj=[4.0, 4.0, 4.0],
-        scores_gw1={},
-    )
-    model = _Model({"action": "roll", "moves": [], "summary": "Roll."})
-    await choose_transfers(
-        [player],
-        bank=10,
-        free_transfers=1,
-        squad_notes=[{"id": 1, "status": "a", "chance_of_playing_next_round": 100, "news": "", "minutes": 400}],
-        team_names={1: "AVL"},
-        fixtures_by_team={
-            1: [
-                {"gameweek": 10, "opponent": "MUN", "fdr": 4, "is_home": False, "opponent_attack": 0.2, "opponent_defence": 0.9},
-                {"gameweek": 11, "opponent": "SUN", "fdr": 2, "is_home": True, "opponent_attack": 0.4, "opponent_defence": 0.5},
-                {"gameweek": 12, "opponent": "IPS", "fdr": 2, "is_home": False, "opponent_attack": 0.3, "opponent_defence": 0.7},
-            ]
-        },
-        settings=_settings(),
-        allow_llm=True,
-        client=model,
-    )
-    fixtures = json.loads(model.user)["squad"][0]["fixtures"]
-    assert [row["gameweek"] for row in fixtures] == [10, 11, 12]
-    assert fixtures[0]["opponent_defence"] == 0.9
-
-
-async def test_rules_decide_when_the_model_is_not_configured(monkeypatch: pytest.MonkeyPatch) -> None:
-    _wire(monkeypatch)
-    advice = await choose_transfers(
-        [],
-        bank=10,
-        free_transfers=1,
-        squad_notes=[],
-        team_names={},
-        fixtures_by_team={},
-        settings=Settings(llm_api_key="", llm_model=""),
-        allow_llm=True,
-    )
-    assert advice.source == "policy"
-    assert advice.action == "transfer"
-    assert advice.moves[0].in_name == "In"
-
-
-async def test_model_roll_is_kept_and_a_weak_alternative_is_hidden(monkeypatch: pytest.MonkeyPatch) -> None:
-    def solve(*args: object, **kwargs: object) -> dict:
-        return {
-            "all": {
-                0: _plan(0, 10),
-                1: _plan(1, 12.0, [_move(1, 99, "Watkins", "Haaland")]),
-                2: _plan(2, 13.0, [_move(1, 99, "Watkins", "Haaland"), _move(2, 98, "Cash", "Gabriel")]),
-            }
-        }
-
-    monkeypatch.setattr("fplcore.transfer_advice.optimise_horizon", solve)
-    model = _Model({"action": "roll", "moves": [], "summary": "Roll. Wait for the press conferences."})
-    advice = await choose_transfers(
-        [],
-        bank=10,
-        free_transfers=2,
-        squad_notes=[{"id": 1, "status": "a", "chance_of_playing_next_round": 100, "news": "", "minutes": 900}],
-        team_names={1: "AVL"},
-        fixtures_by_team={},
-        settings=_settings(),
-        allow_llm=True,
-        client=model,
-    )
-    counts = [item["transfers"] for item in json.loads(model.user)["alternatives"]]
-    assert 2 not in counts
-    assert advice.action == "roll"
-    assert advice.source == "llm"
-    assert "press conferences" in advice.summary
-
-
-async def test_rejected_model_plan_falls_back_to_the_rules(monkeypatch: pytest.MonkeyPatch) -> None:
-    _wire(monkeypatch)
-    model = _Model(
-        {"action": "transfer", "moves": [{"out_id": 4, "in_id": 70}], "summary": "No."},
-        {"action": "transfer", "moves": [{"out_id": 4, "in_id": 71}], "summary": "Still no."},
-    )
-    advice = await choose_transfers(
-        [],
-        bank=10,
-        free_transfers=1,
-        squad_notes=[],
-        team_names={},
-        fixtures_by_team={},
-        settings=_settings(),
-        allow_llm=True,
-        client=model,
-    )
-    assert advice.source == "policy"
-    assert advice.action == "transfer"
-    assert model.repairs == 1
-
-
-async def test_search_failure_uses_the_rules_without_a_repair(monkeypatch: pytest.MonkeyPatch) -> None:
-    _wire(monkeypatch)
-    model = _Model(LlmError("timeout"))
-    advice = await choose_transfers(
-        [],
-        bank=0,
-        free_transfers=1,
-        squad_notes=[],
-        team_names={},
-        fixtures_by_team={},
-        settings=_settings(),
-        allow_llm=True,
-        client=model,
-    )
-    assert advice.source == "policy"
-    assert model.repairs == 0
+def test_a_weaker_player_is_not_sold_as_level(data: ModelData) -> None:
+    options = _options(data)
+    book = CaseBook.of(data, options)
+    (reason, *_rest) = reasons_for(book[STAR], book[13], WEEKS)
+    assert reason.title == "Weaker on points alone"
+    assert "fewer points than Star" in reason.detail

@@ -1,23 +1,14 @@
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from api import services
-from fplcore.constants import DEFAULT_WEIGHTS
 from fplcore.db.repos import get_suggested_lineup
-from fplcore.lineup import SuggestedLineup, lineup_cache_hash
+from fplcore.lineup import lineup_cache_hash
 from fplcore.optimise import PlayerOpt
 from fplcore.settings import Settings
-
-LEGAL = {
-    "starters": [1, 3, 4, 5, 6, 8, 9, 10, 11, 13, 14],
-    "bench": [2, 7, 12, 15],
-    "captain_id": 13,
-    "vice_id": 8,
-    "summary": "Keep the penalty taker on the pitch.",
-    "source": "llm",
-}
 
 
 class _Result:
@@ -96,7 +87,7 @@ def _snapshot(squad: list[dict]) -> SimpleNamespace:
 
 def _wire(monkeypatch: pytest.MonkeyPatch, players: list[PlayerOpt], squad: list[dict]) -> dict:
     box: dict[tuple, dict] = {}
-    seen = {"choose": 0, "cap": 0, "allow": None, "get": None}
+    seen: dict[str, Any] = {"worked_out": 0, "get": None}
 
     async def load(db: object, client: object, entry_id: int) -> tuple[dict, SimpleNamespace]:
         assert entry_id == 42
@@ -109,103 +100,43 @@ def _wire(monkeypatch: pytest.MonkeyPatch, players: list[PlayerOpt], squad: list
     def save(conn: object, *, user_id: object, entry_id: int, gameweek: int, squad_hash: str, lineup: dict) -> None:
         box[(user_id, entry_id, gameweek, squad_hash)] = lineup
 
-    async def choose(
-        players_in: list[PlayerOpt],
-        dossier: list,
-        *,
-        settings: Settings,
-        allow_llm: bool,
-        client: object = None,
-    ) -> SuggestedLineup:
-        seen["choose"] += 1
-        seen["allow"] = allow_llm
-        return SuggestedLineup(**LEGAL)
-
-    def cap(conn: object, limit: int) -> bool:
-        seen["cap"] += 1
-        return True
+    def advise(players_in: list[PlayerOpt], squad_players: list[dict], book: object) -> dict[str, Any]:
+        seen["worked_out"] += 1
+        return {"summary": f"Answer {seen['worked_out']}"}
 
     monkeypatch.setattr(services, "fetch_merged_entry", load)
     monkeypatch.setattr(services, "snapshot_from_cache", lambda *args, **kwargs: _snapshot(squad))
     monkeypatch.setattr(services, "get_current_team", lambda *_args: None)
     monkeypatch.setattr(services, "current_season_id", lambda conn: "2026/27")
     monkeypatch.setattr(services, "_squad_opts", lambda conn, snapshot, weights: players)
+    monkeypatch.setattr(services, "load_model_data", lambda *args, **kwargs: None)
     monkeypatch.setattr(services.stats_repo, "next_gw_id", lambda conn, season_id: 12)
-    monkeypatch.setattr(services.stats_repo, "next_event_fixtures", lambda conn: {})
     monkeypatch.setattr(services, "get_suggested_lineup", get)
     monkeypatch.setattr(services, "save_suggested_lineup", save)
-    monkeypatch.setattr(services, "choose_lineup", choose)
-    monkeypatch.setattr(services, "try_llm_cap", cap)
+    monkeypatch.setattr(services, "advise_lineup", advise)
     return seen
 
 
-def _settings(**overrides: object) -> Settings:
-    values = {
-        "llm_api_key": "test-key",
-        "llm_model": "test/model",
-        "llm_daily_call_cap": 200,
-    }
-    values.update(overrides)
-    return Settings(**values)
-
-
-async def test_cached_lineup_skips_the_model(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_stored_lineup_is_returned_until_something_behind_it_changes(monkeypatch: pytest.MonkeyPatch) -> None:
     players, squad = _squad()
     seen = _wire(monkeypatch, players, squad)
     weights = {"form": 0.4, "fixture": 0.6}
     conn = _Conn(weights=weights)
-    first = await services.build_suggested_xi(_Db(conn), _settings(), "user-1")
-    second = await services.build_suggested_xi(_Db(conn), _settings(), "user-1")
-
-    assert first == LEGAL
-    assert second == LEGAL
-    assert seen["choose"] == 1
-    assert seen["cap"] == 1
-    assert seen["allow"] is True
-    assert conn.commits == 2
+    first = await services.build_suggested_xi(_Db(conn), Settings(), "user-1")
+    second = await services.build_suggested_xi(_Db(conn), Settings(), "user-1")
+    assert first == second
+    assert (first["summary"], seen["worked_out"], conn.commits) == ("Answer 1", 1, 1)
     user_id, entry_id, gameweek, squad_hash = seen["get"]
     assert (user_id, entry_id, gameweek) == ("user-1", 42, 12)
     assert squad_hash == lineup_cache_hash([player["element"] for player in squad], weights)
 
-
-async def test_daily_cap_stores_projected_xi(monkeypatch: pytest.MonkeyPatch) -> None:
-    players, squad = _squad()
-    original_choose = services.choose_lineup
-    _wire(monkeypatch, players, squad)
-    monkeypatch.setattr(services, "choose_lineup", original_choose)
-    monkeypatch.setattr(services, "try_llm_cap", lambda conn, limit: False)
-    seen: dict[str, str] = {}
-
-    def get(conn: object, user_id: object, entry_id: int, gameweek: int, squad_hash: str) -> None:
-        seen["hash"] = squad_hash
-        return None
-
-    stored: dict = {}
-
-    def save(conn: object, *, user_id: object, entry_id: int, gameweek: int, squad_hash: str, lineup: dict) -> None:
-        stored.update(lineup)
-
-    monkeypatch.setattr(services, "get_suggested_lineup", get)
-    monkeypatch.setattr(services, "save_suggested_lineup", save)
-    conn = _Conn(weights=None)
-    result = await services.build_suggested_xi(_Db(conn), _settings(), "user-1")
-    assert result["source"] == "optimiser"
-    assert "projected points" in result["summary"]
-    assert stored == result
-    assert result["captain_id"] in result["starters"]
-    assert result["captain_id"] != result["vice_id"]
-    assert seen["hash"] == lineup_cache_hash([player["element"] for player in squad], DEFAULT_WEIGHTS)
-    assert conn.commits == 1
-
-
-async def test_missing_model_does_not_spend_the_daily_cap(monkeypatch: pytest.MonkeyPatch) -> None:
-    players, squad = _squad()
-    seen = _wire(monkeypatch, players, squad)
-    conn = _Conn(weights={"form": 1})
-    await services.build_suggested_xi(_Db(conn), _settings(llm_api_key="", llm_model=""), "user-1")
-    assert seen["cap"] == 0
-    assert seen["allow"] is False
-    assert seen["choose"] == 1
+    # The manager moves the armband, so the comparison with their lineup has to be redone.
+    squad[0]["is_captain"] = True
+    third = await services.build_suggested_xi(_Db(conn), Settings(), "user-1")
+    # A projection moves.
+    players[0] = replace(players[0], proj=[9.0, 1.0])
+    fourth = await services.build_suggested_xi(_Db(conn), Settings(), "user-1")
+    assert [third["summary"], fourth["summary"]] == ["Answer 2", "Answer 3"]
 
 
 def test_non_object_lineup_is_a_miss() -> None:

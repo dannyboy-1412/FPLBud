@@ -142,3 +142,14 @@ export function lineupKey(players: SquadPlayer[]): string {
     .sort()
     .join(",");
 }
+
+/** Projected points of the starting 11 with the captain doubled, or null when a player has no projection. */
+export function lineupPoints(players: SquadPlayer[]): number | null {
+  let total = 0;
+  for (const player of players) {
+    if (player.squad_position > XI) continue;
+    if (player.proj == null) return null;
+    total += player.is_captain ? player.proj * 2 : player.proj;
+  }
+  return total;
+}

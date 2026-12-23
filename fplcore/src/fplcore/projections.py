@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
+from datetime import date, datetime
 from types import MappingProxyType
 from typing import Any
 
@@ -14,6 +15,7 @@ from fplcore.constants import METRIC_FORWARD_GWS
 from fplcore.db.repos import current_season_id
 from fplcore.db.stats_repo import next_gw_id
 from fplcore.metrics.combine import (
+    appear_odds,
     availability,
     playing_share,
     projected_points,
@@ -70,6 +72,8 @@ class SquadOption:
     proj: Sequence[float]
     scores_gw1: Mapping[str, float]
     projection: PlayerProjection | None = None
+    # Chance of getting on the pitch each gameweek. Empty means anyone with projected points plays.
+    appear: Sequence[float] = ()
 
 
 @dataclass(frozen=True)
@@ -78,6 +82,7 @@ class _RawMetric:
     expected_points: float
     expected_minutes: float
     scores: Mapping[str, float]
+    kickoff: date | None
 
 
 @dataclass(frozen=True)
@@ -193,6 +198,7 @@ def to_squad_options(
                 proj=tuple(gw.proj for gw in player.by_gw),
                 scores_gw1=player.by_gw[0].scores if player.by_gw else _EMPTY_SCORES,
                 projection=player,
+                appear=tuple(appear_odds(gw.playing_share, gw.availability) for gw in player.by_gw),
             )
         )
         seen.add(player.id)
@@ -293,7 +299,10 @@ def _fetch_rows(
                    p.can_transact, p.removed,
                    m.computed_for_gw, m.form_score, m.fixture_score, m.home_score,
                    m.xgi_score, m.minutes_score,
-                   m.fixture_count, m.expected_points, m.expected_minutes
+                   m.fixture_count, m.expected_points, m.expected_minutes,
+                   (select max(f.kickoff_time) from fixtures f
+                     where f.season_id = p.season_id and f.event = m.computed_for_gw
+                       and p.team_id in (f.team_h, f.team_a)) as kickoff_time
               from players p
               join teams t on t.season_id = p.season_id and t.id = p.team_id
               left join player_metrics m
@@ -307,6 +316,10 @@ def _fetch_rows(
             [next_gw, next_gw + window - 1, season_id],
         )
     )
+
+
+def _match_day(kickoff: Any) -> date | None:
+    return kickoff.date() if isinstance(kickoff, datetime) else None
 
 
 def _build_raw_field(
@@ -338,6 +351,7 @@ def _build_raw_field(
             expected_points=float(row.get("expected_points") or 0.0),
             expected_minutes=float(row.get("expected_minutes") or 0.0),
             scores=scores,
+            kickoff=_match_day(row.get("kickoff_time")),
         )
 
     raw_players: list[_RawPlayer] = []
@@ -390,12 +404,14 @@ def _fold_field(
         by_gw: list[GameweekProjection] = []
         for offset in range(horizon):
             gw = raw.next_gw + offset
+            metric = player.metrics.get(gw)
             avail = availability(
                 chance_of_playing_next_round=player.chance_of_playing_next_round,
                 status=player.status,
                 k=offset + 1,
+                news=player.news,
+                kickoff=metric.kickoff if metric is not None else None,
             )
-            metric = player.metrics.get(gw)
             if metric is None:
                 by_gw.append(
                     GameweekProjection(

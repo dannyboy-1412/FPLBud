@@ -1,11 +1,14 @@
+from datetime import date
 from decimal import Decimal
 
 import pandas as pd
 
 from fplcore.metrics.combine import (
+    appear_odds,
     availability,
     playing_share,
     projected_points,
+    return_date,
 )
 from fplcore.metrics.compute import (
     compute_minutes_raw,
@@ -23,6 +26,41 @@ def test_availability_and_projection() -> None:
     assert playing_share(90.0, 2) == 0.5
     assert playing_share(0.0, 1) == 0.0
     assert playing_share(0.0, 0) == 0.0
+
+
+def _out(status: str, news: str, k: int, kickoff: date) -> float:
+    return availability(chance_of_playing_next_round=0, status=status, k=k, news=news, kickoff=kickoff)
+
+
+def test_a_ruled_out_player_misses_every_match_before_the_return_date() -> None:
+    news = "Thigh injury - Expected back 27 Dec"
+    assert _out("i", news, 1, date(2026, 12, 28)) == 0.0
+    assert _out("i", news, 2, date(2026, 12, 26)) == 0.0
+    assert _out("i", news, 2, date(2026, 12, 30)) == 0.7
+    assert _out("i", news, 3, date(2027, 1, 20)) == 0.9
+    assert _out("s", "Suspended until 29 Dec", 2, date(2026, 12, 30)) == 1.0
+
+
+def test_an_injury_with_no_date_is_a_long_shot_for_next_week() -> None:
+    chances = [_out("i", "Knee injury - Unknown return date", k, date(2026, 12, 30)) for k in range(1, 5)]
+    assert chances == [0.0, 0.15, 0.25, 0.35]
+    # A doubt is short term, so it fades by half each week.
+    assert availability(chance_of_playing_next_round=50, status="d", k=2) == 0.75
+
+
+def test_return_dates_take_the_closest_year() -> None:
+    assert return_date("Knee injury - Expected back 02 Jan", date(2026, 12, 28)) == date(2027, 1, 2)
+    assert return_date("Suspended until 29 Dec", date(2027, 1, 3)) == date(2026, 12, 29)
+    assert return_date("Knock - 75% chance of playing", date(2026, 12, 28)) is None
+    assert return_date("Expected back 31 Feb", date(2026, 12, 28)) is None
+
+
+def test_appear_odds_rise_with_expected_minutes() -> None:
+    assert appear_odds(0.0, 1.0) == 0.0
+    assert appear_odds(0.96, 1.0) == 0.97
+    assert appear_odds(1.0, 0.5) == 0.49
+    odds = [appear_odds(share / 20, 1.0) for share in range(21)]
+    assert odds == sorted(odds)
 
 
 def test_compute_metrics_smoke() -> None:

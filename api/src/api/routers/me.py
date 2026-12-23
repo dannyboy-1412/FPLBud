@@ -133,7 +133,7 @@ def get_me(user: dict = Depends(current_user), conn: Connection = Depends(db_con
 
 
 @router.post("/me/suggested-xi")
-@limiter.limit("6/hour", exempt_when=is_super_request)
+@limiter.limit("30/hour", exempt_when=is_super_request)
 async def suggested_xi(
     request: Request,
     user: dict = Depends(current_user_short),
@@ -144,7 +144,7 @@ async def suggested_xi(
 
 
 @router.post("/me/suggested-transfers")
-@limiter.limit("6/hour", exempt_when=is_super_request)
+@limiter.limit("30/hour", exempt_when=is_super_request)
 async def suggested_transfers(
     request: Request,
     user: dict = Depends(current_user_short),

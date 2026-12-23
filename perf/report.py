@@ -26,10 +26,6 @@ SKIPPED = (
         "External LLM HTTP. Template text, JSON parsing and grounding checks are timed.",
     ),
     (
-        "fplcore.lineup.choose_lineup",
-        "Calls the optimiser or the LLM. Lineup validation and the solver are timed.",
-    ),
-    (
         "api routes, auth and the worker",
         "HTTP, JWT and Postgres around the shaping, weights and rate-limit functions that are timed.",
     ),

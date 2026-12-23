@@ -1,41 +1,33 @@
+"""The XI, armband and bench worth most this gameweek, and why it beats the lineup as it stands."""
+
 from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from math import exp
 from typing import Any
 
 from fplcore.constants import POSITION_SHORT, SQUAD_MAX_PLAY, SQUAD_MIN_PLAY, SQUAD_SELECT
 from fplcore.current_team import CurrentPick
-from fplcore.llm import LlmError, OpenRouterClient
 from fplcore.models import Element
-from fplcore.optimise import PlayerOpt, optimise_horizon, run_solver
-from fplcore.settings import Settings
+from fplcore.player_case import CaseBook, PlayerCase, clean_sheet_chance
+from fplcore.projections import SquadOption
+from fplcore.reasons import fixture_list, joined, points_text, reasons_for, warnings_for
+from fplcore.squad_value import best_lineup
 
-OPTIMISER_SUMMARY = "Starting XI from projected points for this gameweek."
+LINEUP_SUMMARY = "Starting 11 from projected points for this gameweek."
 SUMMARY_LIMIT = 400
-# Bumped when XI rules change, so a stored lineup is rebuilt.
-LINEUP_RULES_VERSION = 3
-
-LINEUP_SYSTEM = """You pick a Fantasy Premier League starting XI from the 15 players in the squad JSON. You do not recommend transfers.
-
-Rules:
-- Use each squad player once. starters has exactly 11 ids. bench has the other 4.
-- Formation: exactly 1 goalkeeper, 3 to 5 defenders, 2 to 5 midfielders, 1 to 3 forwards.
-- captain_id and vice_id are different starters. The captain scores double. The vice scores as captain only if the captain plays 0 minutes.
-- bench order is the autosub order: the goalkeeper first, then outfield players in the order they should come on. An autosub must leave a legal formation.
-- Do not start a player with 0 league minutes while another player in the same position has minutes and is available. An easier fixture does not override that.
-- Search for injuries, suspensions, press-conference minutes and rotation for these clubs. Do not invent team news. If search is thin, use projected_points, chance_of_playing_next_round, minutes and news.
-- Return only JSON: {"starters": [], "bench": [], "captain_id": 0, "vice_id": 0, "summary": "one or two sentences"}.
-- summary may only mention players from this squad."""
+# Bumped when XI rules or the stored shape change, so a stored lineup is rebuilt.
+LINEUP_RULES_VERSION = 4
+CAPTAINS_SHOWN = 3
+# A gap this small between a starter and a substitute could go either way.
+CLOSE_CALL = 0.4
 
 
 def lineup_cache_hash(player_ids: list[int], weights: dict[str, Any]) -> str:
-    """Identity of a stored XI: the 15 players and the saved weights.
-
-    News, availability and projected points are left out on purpose. A result
-    stays until the squad, the weights, the gameweek, or the XI rules change.
-    """
+    """Which question a stored XI answers. `inputs_hash` says whether the answer is still current."""
     body = {
         "players": sorted(int(player_id) for player_id in player_ids),
         "weights": weights or {},
@@ -46,7 +38,7 @@ def lineup_cache_hash(player_ids: list[int], weights: dict[str, Any]) -> str:
 
 
 class LineupRejected(ValueError):
-    """The model returned a lineup that breaks FPL squad rules."""
+    """A lineup that breaks FPL squad rules."""
 
     def __init__(self, reasons: list[str]) -> None:
         self.reasons = reasons
@@ -71,38 +63,6 @@ class SuggestedLineup:
             "summary": self.summary,
             "source": self.source,
         }
-
-
-def build_lineup_dossier(
-    squad_players: list[dict[str, Any]],
-    projections: dict[int, float],
-    team_names: dict[int, str],
-    fixtures_by_team: dict[int, list[dict[str, Any]]],
-) -> list[dict[str, Any]]:
-    dossier: list[dict[str, Any]] = []
-    ordered = sorted(squad_players, key=lambda player: int(player.get("squad_position") or 0))
-    for player in ordered:
-        element = int(player["element"])
-        team_id = int(player["team_id"])
-        position_id = int(player["position_id"])
-        chance = player.get("chance_of_playing_next_round")
-        dossier.append(
-            {
-                "id": element,
-                "name": player.get("web_name") or "",
-                "club": team_names.get(team_id, ""),
-                "position": POSITION_SHORT.get(position_id, ""),
-                "price": round(int(player.get("now_cost") or 0) / 10, 1),
-                "status": player.get("status") or "",
-                "chance_of_playing_next_round": None if chance is None else int(chance),
-                "news": player.get("news") or "",
-                "minutes": int(player.get("minutes") or 0),
-                "starts": int(player.get("starts") or 0),
-                "fixtures": fixtures_by_team.get(team_id, []),
-                "projected_points": round(float(projections.get(element, 0.0)), 2),
-            }
-        )
-    return dossier
 
 
 def _id_list(value: Any, label: str, reasons: list[str]) -> list[int]:
@@ -130,7 +90,7 @@ def validate_lineup(
     payload: dict[str, Any],
     positions: dict[int, int],
     *,
-    source: str = "llm",
+    source: str = "projection",
 ) -> SuggestedLineup:
     """Reject a lineup that is not a legal partition of this 15-man squad."""
     reasons: list[str] = []
@@ -182,7 +142,7 @@ def validate_lineup(
     if len(summary) > SUMMARY_LIMIT:
         summary = summary[:SUMMARY_LIMIT].rstrip()
     if not summary:
-        summary = "Suggested starting XI for the next gameweek."
+        summary = "Suggested starting 11 for the next gameweek."
     return SuggestedLineup(
         starters=starters,
         bench=bench,
@@ -193,140 +153,189 @@ def validate_lineup(
     )
 
 
-def _listed_minutes(player: dict[str, Any]) -> int | None:
-    if "minutes" not in player:
-        return None
-    try:
-        return int(player["minutes"])
-    except (TypeError, ValueError):
-        return None
-
-
-def _available(player: dict[str, Any]) -> bool:
-    status = str(player.get("status") or "a")
-    if status in {"i", "s", "u", "n"}:
-        return False
-    chance = player.get("chance_of_playing_next_round")
-    if chance is None:
-        return status == "a"
-    try:
-        return int(chance) > 0
-    except (TypeError, ValueError):
-        return False
-
-
-def unused_starter_reasons(starters: list[int], dossier: list[dict[str, Any]]) -> list[str]:
-    """A player with no league minutes does not start ahead of a fit regular."""
-    by_id = {int(player["id"]): player for player in dossier if "id" in player}
-    reasons: list[str] = []
-    for starter_id in starters:
-        player = by_id.get(starter_id)
-        if player is None:
-            continue
-        minutes = _listed_minutes(player)
-        if minutes is None or minutes > 0:
-            continue
-        position = player.get("position")
-        regular = next(
-            (
-                other
-                for other in dossier
-                if int(other.get("id") or 0) != starter_id
-                and other.get("position") == position
-                and (_listed_minutes(other) or 0) > 0
-                and _available(other)
-            ),
-            None,
-        )
-        if regular is None:
-            continue
-        name = player.get("name") or str(starter_id)
-        other_name = regular.get("name") or str(regular.get("id"))
-        reasons.append(f"{name} has not played; start {other_name} instead")
-    return reasons
-
-
-def lineup_from_optimiser(players: list[PlayerOpt]) -> SuggestedLineup:
-    """Pick the XI with the transfer solver locked to zero transfers."""
-    solved = optimise_horizon(players, bank=0, free_transfers=0, horizon=1, max_hits=0)
-    best = solved["best"]
-    positions = {player.id: player.position_id for player in players}
-    return validate_lineup(
-        {
-            "starters": best.xi_ids,
-            "bench": best.bench_ids,
-            "captain_id": best.captain_id,
-            "vice_id": best.vice_id,
-            "summary": OPTIMISER_SUMMARY,
-        },
-        positions,
-        source="optimiser",
+def lineup_from_projections(players: Sequence[SquadOption]) -> SuggestedLineup:
+    """The XI with the most projected points, with the captain and vice next in line."""
+    best = best_lineup(players)
+    return SuggestedLineup(
+        starters=list(best.starters),
+        bench=list(best.bench),
+        captain_id=best.captain_id,
+        vice_id=best.vice_id,
+        summary=LINEUP_SUMMARY,
+        source="projection",
     )
 
 
-async def choose_lineup(
-    players: list[PlayerOpt],
-    dossier: list[dict[str, Any]],
-    *,
-    settings: Settings,
-    allow_llm: bool,
-    client: OpenRouterClient | None = None,
-) -> SuggestedLineup:
-    """Ask the model for a searched XI, then keep a legal optimiser XI if that fails."""
-    if not allow_llm or not settings.llm_api_key or not settings.llm_model:
-        return await run_solver(lineup_from_optimiser, players)
-    llm = client or OpenRouterClient(settings)
-    close_client = client is None
-    try:
-        return await _lineup_from_model(llm, players, dossier)
-    finally:
-        if close_client:
-            await llm.aclose()
+@dataclass(frozen=True)
+class _Current:
+    starters: tuple[int, ...]
+    bench: tuple[int, ...]
+    captain_id: int | None
+    vice_id: int | None
 
 
-async def _lineup_from_model(
-    client: OpenRouterClient,
-    players: list[PlayerOpt],
-    dossier: list[dict[str, Any]],
-) -> SuggestedLineup:
-    positions = {player.id: player.position_id for player in players}
-    user = json.dumps({"squad": dossier}, default=str)
-    try:
-        raw = await client.chat_with_search(system=LINEUP_SYSTEM, user=user)
-    except LlmError:
-        return await run_solver(lineup_from_optimiser, players)
-    try:
-        return _accept_model_lineup(raw, positions, dossier)
-    except LineupRejected as exc:
-        repair = json.dumps(
-            {
-                "squad": dossier,
-                "rejected": raw,
-                "errors": exc.reasons,
-                "instruction": "Return corrected JSON for this same squad. Do not search.",
-            },
-            default=str,
-        )
-    try:
-        fixed = await client.chat_json(system=LINEUP_SYSTEM, user=repair)
-    except LlmError:
-        return await run_solver(lineup_from_optimiser, players)
-    try:
-        return _accept_model_lineup(fixed, positions, dossier)
-    except LineupRejected:
-        return await run_solver(lineup_from_optimiser, players)
+def _current(squad_players: Sequence[Mapping[str, Any]]) -> _Current:
+    ordered = sorted(squad_players, key=lambda player: int(player.get("squad_position") or 0))
+    ids = [int(player["element"]) for player in ordered]
+
+    def armband(key: str) -> int | None:
+        return next((int(player["element"]) for player in ordered if player.get(key)), None)
+
+    return _Current(tuple(ids[:11]), tuple(ids[11:]), armband("is_captain"), armband("is_vice_captain"))
 
 
-def _accept_model_lineup(
-    payload: dict[str, Any],
-    positions: dict[int, int],
-    dossier: list[dict[str, Any]],
-) -> SuggestedLineup:
-    lineup = validate_lineup(payload, positions)
-    reasons = unused_starter_reasons(lineup.starters, dossier)
-    if reasons:
-        raise LineupRejected(reasons)
-    return lineup
+def advise_lineup(
+    players: Sequence[SquadOption], squad_players: Sequence[Mapping[str, Any]], book: CaseBook
+) -> dict[str, Any]:
+    """The suggested XI as the page shows it, set against the lineup the manager has now."""
+    lineup = lineup_from_projections(players)
+    current = _current(squad_players)
+    points = {player.id: float(player.proj[0]) if player.proj else 0.0 for player in players}
+    best = sum(points[i] for i in lineup.starters) + points[lineup.captain_id]
+    now = sum(points.get(i, 0.0) for i in current.starters) + points.get(current.captain_id or 0, 0.0)
+    changes = _changes(lineup, current, points, book)
+    new_captain = lineup.captain_id != current.captain_id
+    return {
+        **lineup.to_dict(),
+        "gameweek": book.data.gameweeks[0],
+        "summary": _summary(changes, new_captain, best - now, book[lineup.captain_id].name),
+        "points": round(best, 2),
+        "current_points": round(now, 2),
+        "gain": round(best - now, 2),
+        "changes": changes,
+        "captain": _captain(lineup, current, points, book),
+        "close_calls": _close_calls(lineup, points, book),
+        "bench_notes": _bench_notes(lineup, players, points),
+        "matches_current": _same_team(lineup, current),
+        "players": {str(player.id): book[player.id].card() for player in players},
+    }
+
+
+def _same_team(lineup: SuggestedLineup, current: _Current) -> bool:
+    return (
+        set(lineup.starters) == set(current.starters)
+        and tuple(lineup.bench) == current.bench
+        and lineup.captain_id == current.captain_id
+        and lineup.vice_id == current.vice_id
+    )
+
+
+def _summary(changes: list[dict[str, Any]], new_captain: bool, gain: float, captain: str) -> str:
+    if not changes and not new_captain:
+        return "Your 11 and captain are already the best your squad has this week."
+    parts = []
+    if changes:
+        parts.append(f"start {joined([change['in_name'] for change in changes])}")
+    if new_captain:
+        parts.append(f"make {captain} your captain")
+    text = ", then ".join(parts)
+    return f"{text[0].upper()}{text[1:]}. That is worth {points_text(gain)} this week."
+
+
+def _changes(
+    lineup: SuggestedLineup, current: _Current, points: Mapping[int, float], book: CaseBook
+) -> list[dict[str, Any]]:
+    """Each bench player to start, paired with the starter who makes way."""
+    ins = sorted(set(lineup.starters) - set(current.starters), key=lambda i: (-points[i], i))
+    outs = sorted(set(current.starters) - set(lineup.starters), key=lambda i: (points[i], i))
+    pairs: list[tuple[int, int]] = []
+    for same_position in (True, False):
+        for into in list(ins):
+            position = book[into].option.position_id
+            out = next((i for i in outs if not same_position or book[i].option.position_id == position), None)
+            if out is not None:
+                pairs.append((out, into))
+                ins.remove(into)
+                outs.remove(out)
+    pairs.sort(key=lambda pair: points[pair[0]] - points[pair[1]])
+    return [
+        {
+            "out_id": out,
+            "in_id": into,
+            "out_name": book[out].name,
+            "in_name": book[into].name,
+            "gain": round(points[into] - points[out], 2),
+            "reasons": [reason.to_dict() for reason in reasons_for(book[out], book[into], 1)],
+            "warnings": [warning.to_dict() for warning in warnings_for(book[out], book[into], 1)],
+        }
+        for out, into in pairs
+    ]
+
+
+def _captain(
+    lineup: SuggestedLineup, current: _Current, points: Mapping[int, float], book: CaseBook
+) -> list[dict[str, Any]]:
+    ranked = sorted(lineup.starters, key=lambda i: (i != lineup.captain_id, i != lineup.vice_id, -points[i], i))
+    shown = ranked[:CAPTAINS_SHOWN]
+    if current.captain_id in lineup.starters and current.captain_id not in shown:
+        shown.append(current.captain_id)
+    return [
+        {
+            "id": player_id,
+            "name": book[player_id].name,
+            "points": round(points[player_id], 2),
+            "is_current": player_id == current.captain_id,
+            "note": _captain_note(book[player_id]),
+        }
+        for player_id in shown
+    ]
+
+
+def _captain_note(player: PlayerCase) -> str:
+    fixtures = player.matches(1)
+    parts = [f"Plays {fixture_list(fixtures)}."] if fixtures else ["No match this week."]
+    goals, assists = player.source("goals", 1), player.source("assists", 1)
+    if player.option.position_id > 2 and goals + assists > 0:
+        parts.append(f"{goals + assists:.1f} of the points come from goals and assists.")
+    elif fixtures:
+        parts.append(f"{round(100 * clean_sheet_chance(fixtures))}% chance of a clean sheet.")
+    if player.takes_penalties:
+        parts.append("Takes penalties.")
+    if player.chance is not None and player.chance < 100:
+        parts.append(f"Only {player.chance}% to play.")
+    return " ".join(parts)
+
+
+def _close_calls(lineup: SuggestedLineup, points: Mapping[int, float], book: CaseBook) -> list[dict[str, Any]]:
+    """Substitutes who would start on another day, against the weakest starter they could replace."""
+    counts: dict[int, int] = {}
+    for player_id in lineup.starters:
+        position = book[player_id].option.position_id
+        counts[position] = counts.get(position, 0) + 1
+    found: list[dict[str, Any]] = []
+    for sub in lineup.bench:
+        position = book[sub].option.position_id
+        replaceable = [
+            starter
+            for starter in lineup.starters
+            if (theirs := book[starter].option.position_id) == position
+            or (position != 1 and theirs != 1 and counts[theirs] > SQUAD_MIN_PLAY[theirs])
+        ]
+        starter = min(replaceable, key=lambda i: (points[i], i))
+        gap = points[starter] - points[sub]
+        if gap < CLOSE_CALL and points[sub] > 0:
+            found.append({"starter_id": starter, "bench_id": sub, "gap": round(gap, 2)})
+    return sorted(found, key=lambda call: call["gap"])[:2]
+
+
+def _bench_notes(
+    lineup: SuggestedLineup, players: Sequence[SquadOption], points: Mapping[int, float]
+) -> list[dict[str, Any]]:
+    """How likely each substitute is to be needed, in the order they come on."""
+    odds = {
+        player.id: (player.appear[0] if player.appear else float(points[player.id] > 0)) for player in players
+    }
+    outfield = [i for i in lineup.starters if next(p for p in players if p.id == i).position_id != 1]
+    keeper = next(i for i in lineup.starters if i not in outfield)
+    absent = sum(1.0 - odds[i] for i in outfield)
+    none = exp(-absent)
+    first = 1.0 - none
+    second = first - none * absent
+    needed = [1.0 - odds[keeper], first, second, second - none * absent**2 / 2.0]
+    return [
+        {"id": player_id, "points": round(points[player_id], 2), "needed": round(max(chance, 0.0), 2)}
+        for player_id, chance in zip(lineup.bench, needed, strict=True)
+    ]
 
 
 def check_picks(picks: list[CurrentPick], players: dict[int, Element]) -> None:

@@ -28,7 +28,7 @@ from fplcore.explain.factory import get_explainer
 from fplcore.explain.protocol import HorizonResult
 from fplcore.explain.template import TemplateExplainer
 from fplcore.gameweeks import pick_started_gameweek, pick_upcoming_gameweek
-from fplcore.lineup import build_lineup_dossier, lineup_cache_hash, validate_lineup
+from fplcore.lineup import lineup_cache_hash, lineup_from_projections, validate_lineup
 from fplcore.llm import _parse_json_content, grounding_ok
 from fplcore.metrics.combine import (
     availability,
@@ -91,7 +91,8 @@ from fplcore.team_import import (
     estimate_selling_price,
     merged_from_payloads,
 )
-from fplcore.transfer_advice import advice_from_plans
+from fplcore.transfer_advice import inputs_hash
+from fplcore.transfer_search import search_transfers
 from perf.harness import Job, ProfileEntry, Report, Result, format_seconds, measure, profile
 from perf.report import write_report
 from perf.workloads import World, load
@@ -188,7 +189,7 @@ def build_jobs(world: World, cleanups: list[Callable[[], None]]) -> list[Job]:
     jobs.extend(_stats_jobs(world))
     jobs.extend(_explain_jobs())
     jobs.extend(_lineup_jobs(world))
-    jobs.extend(_transfer_jobs())
+    jobs.extend(_transfer_jobs(world))
     jobs.extend(_gameweek_jobs(world))
     jobs.extend(_chip_jobs(world))
     jobs.extend(_llm_jobs())
@@ -752,91 +753,39 @@ def _explain_jobs() -> list[Job]:
 
 
 def _lineup_jobs(world: World) -> list[Job]:
-    payload = {
-        "starters": list(world.starters),
-        "bench": list(world.bench),
-        "captain_id": world.starters[0],
-        "vice_id": world.starters[1],
-        "summary": "Suggested starting XI for the next gameweek.",
-    }
-    squad_players = []
-    for position, player_id in enumerate(world.squad_ids, start=1):
-        element = world.elements_by_id[player_id]
-        squad_players.append(
-            {
-                "element": player_id,
-                "squad_position": position,
-                "team_id": element.team,
-                "position_id": element.element_type,
-                "web_name": element.web_name,
-                "now_cost": element.now_cost,
-                "status": element.status,
-                "chance_of_playing_next_round": element.chance_of_playing_next_round,
-                "news": element.news or "",
-            }
-        )
-    projections = {player_id: 4.5 for player_id in world.squad_ids}
+    squad = [player for player in world.opt_players if player.in_squad]
 
     def lineup() -> object:
-        validated = validate_lineup(payload, world.positions, source="optimiser")
-        dossier = build_lineup_dossier(
-            squad_players, projections, world.team_names, world.fixtures_by_team
-        )
-        digest = lineup_cache_hash(world.squad_ids, {"form": 0.3, "xgi": 0.35})
-        if len(dossier) != 15 or not digest or validated.captain_id != world.starters[0]:
-            raise RuntimeError("lineup helpers returned an incomplete result")
+        suggested = lineup_from_projections(squad)
+        validated = validate_lineup(suggested.to_dict(), world.positions)
+        if not lineup_cache_hash(world.squad_ids, {"form": 0.3, "xgi": 0.35}):
+            raise RuntimeError("the lineup has no cache key")
         return validated
 
     return [
         _job(
-            "validate_and_dossier",
+            "suggest_lineup",
             "fplcore.lineup",
-            "one 15-player squad: validate the XI, build the dossier, hash the weights",
+            "one 15-player squad: pick the XI, check it is legal, hash the weights",
             lineup,
         )
     ]
 
 
-def _transfer_jobs() -> list[Job]:
-    roll = SolvedPlan(
-        transfers_in=0,
-        hits=0,
-        objective=40,
-        projected_gw1=40,
-        squad_ids=list(range(1, 16)),
-        xi_ids=list(range(1, 12)),
-        bench_ids=[12, 13, 14, 15],
-        captain_id=1,
-        vice_id=2,
-        bank_after=5,
-    )
-    move = TransferMove(1, 99, "Out", "In", 0, {})
-    one = SolvedPlan(
-        transfers_in=1,
-        hits=0,
-        objective=44,
-        projected_gw1=44,
-        squad_ids=[99, *range(2, 16)],
-        xi_ids=[99, *range(2, 12)],
-        bench_ids=[12, 13, 14, 15],
-        captain_id=99,
-        vice_id=2,
-        bank_after=5,
-        moves=[move],
-    )
-
-    def advise() -> object:
-        advice = advice_from_plans({0: roll, 1: one}, free_transfers=1, unavailable_ids=set())
-        if advice.action != "transfer" or advice.moves[0].in_id != 99:
-            raise RuntimeError("transfer advice did not spend a clear free transfer")
-        return advice
+def _transfer_jobs(world: World) -> list[Job]:
+    def search() -> object:
+        result = search_transfers(world.opt_players, bank=200, free_transfers=2)
+        if len(result.roll.squad_ids) != 15 or not inputs_hash(world.opt_players):
+            raise RuntimeError("the transfer search lost the squad")
+        return result
 
     return [
-        _job(
-            "advise_one_free_transfer",
+        _heavy(
+            "search_two_free_transfers",
             "fplcore.transfer_advice",
-            "one clear move against a roll, using the banked-transfer threshold",
-            advise,
+            f"{len(world.opt_players)} players, 2 free transfers, 3 gameweeks and next week's follow-up",
+            search,
+            "Scores thousands of squads in numpy. Runs off the event loop.",
         )
     ]
 

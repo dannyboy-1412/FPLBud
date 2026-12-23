@@ -181,7 +181,30 @@ def minutes_outlooks(
     next_gw: int,
     tuning: Tuning = TUNING,
 ) -> dict[int, MinutesOutlook]:
-    """Chance of starting and minutes, from each club's recent matches.
+    """Chance of starting and minutes, from each club's recent matches."""
+    recent = recent_matches(players, history, fixtures, next_gw, tuning)
+    found: dict[int, MinutesOutlook] = {}
+    for player_id, season, starts in zip(
+        players["id"], _number(players, "minutes"), _number(players, "starts"), strict=True
+    ):
+        played, matches = recent[int(player_id)]
+        if season <= 0:
+            found[int(player_id)] = MinutesOutlook(0.0, 0.0, 0.0, 0.0)
+            continue
+        found[int(player_id)] = _outlook_from_matches(
+            matches, season_share=min(starts / max(played, 1), 1.0), tuning=tuning
+        )
+    return found
+
+
+def recent_matches(
+    players: pd.DataFrame,
+    history: pd.DataFrame,
+    fixtures: pd.DataFrame,
+    next_gw: int,
+    tuning: Tuning = TUNING,
+) -> dict[int, tuple[int, list[tuple[float, float]]]]:
+    """Matches the club has played, and (started, minutes) for the player in the last few, newest last.
 
     A finished match with no row for the player counts as not playing. Match
     rows are only refetched when a player's minutes change, so a long absence
@@ -203,20 +226,10 @@ def minutes_outlooks(
         ):
             rows.setdefault(int(player_id), {}).setdefault(int(event), []).append((started, minutes))
 
-    found: dict[int, MinutesOutlook] = {}
-    for player_id, team_id, season, starts in zip(
-        players["id"], players["team_id"], _number(players, "minutes"), _number(players, "starts"),
-        strict=True,
-    ):
-        if season <= 0:
-            found[int(player_id)] = MinutesOutlook(0.0, 0.0, 0.0, 0.0)
-            continue
+    found: dict[int, tuple[int, list[tuple[float, float]]]] = {}
+    for player_id, team_id in zip(players["id"], players["team_id"], strict=True):
         club = played.get(int(team_id), [])
-        found[int(player_id)] = _outlook_from_matches(
-            _recent_matches(club, rows.get(int(player_id), {}), tuning),
-            season_share=min(starts / max(len(club), 1), 1.0),
-            tuning=tuning,
-        )
+        found[int(player_id)] = (len(club), _recent_matches(club, rows.get(int(player_id), {}), tuning))
     return found
 
 
@@ -390,6 +403,58 @@ def fixture_outlook(
     )
 
 
+@dataclass(frozen=True)
+class PointsModel:
+    """The fitted pieces behind every projection, kept so that one can be explained."""
+
+    outlooks: dict[int, MinutesOutlook]
+    rates: dict[int, PlayerRates]
+    # Fixtures ahead by (club, gameweek), in the order they were given.
+    ahead: dict[tuple[int, int], list[FixtureOutlook]]
+    recent: dict[int, tuple[int, list[tuple[float, float]]]]
+
+    def expected(self, player_id: int, team_id: int, gw: int) -> ExpectedPoints:
+        outlook, matches = self.outlooks[player_id], self.ahead.get((team_id, gw), [])
+        parts = [fixture_points(self.rates[player_id], outlook, match) for match in matches]
+        return ExpectedPoints(
+            player_id=player_id,
+            gw=gw,
+            fixture_count=len(matches),
+            minutes=outlook.minutes * len(matches),
+            **{key: sum(part[key] for part in parts) for key in _PARTS},
+        )
+
+
+def fit_points_model(
+    *,
+    players: pd.DataFrame,
+    history: pd.DataFrame,
+    fixtures: pd.DataFrame,
+    next_gw: int,
+    weeks: int = 6,
+    tuning: Tuning = TUNING,
+) -> PointsModel:
+    past = history
+    if not history.empty:
+        past = history[history["round"] < next_gw]
+        if "position_id" not in past.columns:
+            past = past.assign(
+                position_id=past["player_id"].map(players.set_index("id")["position_id"]).fillna(0)
+            )
+    strength = team_strengths(past, fixtures, players, next_gw, tuning)
+    ahead: dict[tuple[int, int], list[FixtureOutlook]] = {}
+    wanted = fixtures[fixtures["event"].between(next_gw, next_gw + weeks - 1)]
+    for gw, home, away in _event_rows(wanted):
+        ahead.setdefault((home, gw), []).append(fixture_outlook(home, away, True, strength, tuning))
+        ahead.setdefault((away, gw), []).append(fixture_outlook(away, home, False, strength, tuning))
+    return PointsModel(
+        outlooks=minutes_outlooks(players, past, fixtures, next_gw, tuning),
+        rates=player_rates(players, past, tuning),
+        ahead=ahead,
+        recent=recent_matches(players, past, fixtures, next_gw, tuning),
+    )
+
+
 def compute_expected_points(
     *,
     players: pd.DataFrame,
@@ -400,37 +465,14 @@ def compute_expected_points(
     tuning: Tuning = TUNING,
 ) -> dict[tuple[int, int], ExpectedPoints]:
     """Expected points keyed by (player id, gameweek). A blank is zero, a double is two fixtures."""
-    past = history
-    if not history.empty:
-        past = history[history["round"] < next_gw]
-        if "position_id" not in past.columns:
-            past = past.assign(
-                position_id=past["player_id"].map(players.set_index("id")["position_id"]).fillna(0)
-            )
-    outlooks = minutes_outlooks(players, past, fixtures, next_gw, tuning)
-    rates = player_rates(players, past, tuning)
-    strength = team_strengths(past, fixtures, players, next_gw, tuning)
-
-    ahead: dict[tuple[int, int], list[FixtureOutlook]] = {}
-    wanted = fixtures[fixtures["event"].between(next_gw, next_gw + weeks - 1)]
-    for gw, home, away in _event_rows(wanted):
-        ahead.setdefault((home, gw), []).append(fixture_outlook(home, away, True, strength, tuning))
-        ahead.setdefault((away, gw), []).append(fixture_outlook(away, home, False, strength, tuning))
-
-    result: dict[tuple[int, int], ExpectedPoints] = {}
-    for player_id, team_id in zip(players["id"].astype(int), players["team_id"].astype(int), strict=True):
-        outlook, rate = outlooks[player_id], rates[player_id]
-        for gw in range(next_gw, next_gw + weeks):
-            matches = ahead.get((team_id, gw), [])
-            parts = [fixture_points(rate, outlook, match) for match in matches]
-            result[player_id, gw] = ExpectedPoints(
-                player_id=player_id,
-                gw=gw,
-                fixture_count=len(matches),
-                minutes=outlook.minutes * len(matches),
-                **{key: sum(part[key] for part in parts) for key in _PARTS},
-            )
-    return result
+    model = fit_points_model(
+        players=players, history=history, fixtures=fixtures, next_gw=next_gw, weeks=weeks, tuning=tuning
+    )
+    return {
+        (player_id, gw): model.expected(player_id, team_id, gw)
+        for player_id, team_id in zip(players["id"].astype(int), players["team_id"].astype(int), strict=True)
+        for gw in range(next_gw, next_gw + weeks)
+    }
 
 
 _PARTS = (

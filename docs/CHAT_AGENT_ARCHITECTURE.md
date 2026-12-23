@@ -237,8 +237,16 @@ waits up to 30 seconds, first come first served, and at most 12 wait at once (`C
 waiting to be refused. A wait that runs out ends with `BUSY` and gives the daily question
 back. Rows carry an expiry that the owning server renews, so a dead server's slots free themselves.
 
-**A reader who leaves.** The server cancels a dropped connection's task over and over until it ends, which
-kills any ordinary `await` before its work starts. Every write that closes a turn therefore goes through
+**A reader who leaves.** Leaving a chat does not stop its answer. The web app sends `X-FPLBud-Background: 1`,
+and the turn then runs in its own task (`api/chat/live.py`), which keeps its events until it ends. Readers
+follow it and can come back: `GET /chat/threads/{id}` names the `running_turn`, or says why the last question
+is `unanswered`, and `GET /chat/turns/{id}/stream` plays the turn from its start, or its saved answer.
+Only `POST /chat/stop` ends it early. A server that does not hold the turn takes its slot away, and the one
+that does notices at its next renewal, up to 20 seconds later. A deploy waits for unwatched answers too.
+Clients that do not send the header, such as the terminal app, still stop an answer by disconnecting.
+
+**Closing a turn.** The server cancels a dropped connection's task over and over until it ends, which kills
+any ordinary `await` before its work starts. Every write that closes a turn therefore goes through
 `ChatRuntime._settle`, which runs it as its own task. Do not close a turn with a plain `to_thread`.
 
 **Hard stop.** At 180 seconds a turn stops looking things up. At 225 whatever is still running is cut. The

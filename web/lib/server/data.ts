@@ -144,7 +144,13 @@ export type ChatListResult =
   | { status: "error"; message: string };
 
 export type ChatThreadResult =
-  | { status: "ok"; thread: StoredThread; messages: StoredMessage[] }
+  | {
+      status: "ok";
+      thread: StoredThread;
+      messages: StoredMessage[];
+      runningTurn: number | null;
+      unanswered: string | null;
+    }
   | { status: "missing" }
   | { status: "disabled" }
   | { status: "error"; message: string };
@@ -169,7 +175,7 @@ export async function getChatThread(id: string): Promise<ChatThreadResult> {
   const token = await getAccessToken();
   if (!token) return { status: "error", message: "Sign in required." };
   try {
-    const body = await api<{ thread: unknown; messages: unknown }>(
+    const body = await api<{ thread: unknown; messages: unknown; running_turn?: unknown; unanswered?: unknown }>(
       `/chat/threads/${encodeURIComponent(id)}`,
       { token },
     );
@@ -181,7 +187,13 @@ export async function getChatThread(id: string): Promise<ChatThreadResult> {
           return message ? [message] : [];
         })
       : [];
-    return { status: "ok", thread, messages };
+    return {
+      status: "ok",
+      thread,
+      messages,
+      runningTurn: typeof body.running_turn === "number" ? body.running_turn : null,
+      unanswered: typeof body.unanswered === "string" ? body.unanswered : null,
+    };
   } catch (err) {
     if (err instanceof ApiError && err.status === 404) return { status: "missing" };
     const failed = chatFailure(err, "That conversation could not be loaded.");

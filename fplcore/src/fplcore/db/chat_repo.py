@@ -153,6 +153,31 @@ def visible_messages(conn: Connection, thread_id: str) -> list[dict[str, Any]]:
     return [_mapped(row) for row in rows]
 
 
+def latest_turn(conn: Connection, thread_id: str) -> dict[str, Any] | None:
+    return _one(
+        conn,
+        "select id, status, error_code from chat_turns where thread_id = %s order by id desc limit 1",
+        [thread_id],
+    )
+
+
+def turn_with_answer(conn: Connection, turn_id: int, user_id: str) -> dict[str, Any] | None:
+    """A user's own turn, with its final answer if it has one."""
+    turn = _one(
+        conn,
+        """
+        select t.id, t.thread_id, t.status, t.error_code, t.repaired
+          from chat_turns t join chat_threads c on c.id = t.thread_id
+         where t.id = %s and t.user_id = %s and c.archived_at is null
+        """,
+        [turn_id, user_id],
+    )
+    if turn is None:
+        return None
+    answer = _final_answer(conn, turn_id) if turn["status"] in {"ok", "fallback"} else None
+    return {**turn, "answer": answer, "grounding": _grounding(turn)}
+
+
 def model_messages(conn: Connection, thread_id: str) -> list[dict[str, Any]]:
     rows = conn.execute(
         """
@@ -1292,6 +1317,22 @@ def renew_slot(conn: Connection, turn_id: int) -> bool:
          where turn_id = %s
         """,
         [SLOT_LEASE_SECONDS, turn_id],
+    )
+    return cur.rowcount > 0
+
+
+def release_slot(conn: Connection, user_id: str, *, turn_id: int | None, client_msg_id: str | None) -> bool:
+    """Take the slot from a user's running answer. The server running it stops when it notices."""
+    cur = conn.execute(
+        """
+        delete from chat_slots s
+         using chat_turns t
+         where s.turn_id = t.id and t.user_id = %s and t.status = 'running'
+           and (t.id = %s or t.id = (
+             select m.turn_id from chat_messages m
+              where m.thread_id = t.thread_id and m.turn_id = t.id and m.client_msg_id = %s))
+        """,
+        [user_id, turn_id, client_msg_id],
     )
     return cur.rowcount > 0
 

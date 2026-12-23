@@ -2,16 +2,18 @@
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from typing import Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from api.chat.auth_dep import chat_user
-from api.chat.runtime import ChatRuntime, Prepared, Refuse
+from api.chat.runtime import ChatRuntime, Prepared, Refuse, unanswered
 from api.chat.sse import frames
 from api.limiter import is_super_request, limiter
 from fplcore.db import chat_repo, stats_repo
@@ -27,6 +29,11 @@ class ThreadBody(BaseModel):
 class SendBody(BaseModel):
     text: str
     client_msg_id: str | None = Field(default=None, max_length=80)
+
+
+class StopBody(BaseModel):
+    client_msg_id: str | None = Field(default=None, max_length=80)
+    turn_id: int | None = None
 
 
 class FeedbackBody(BaseModel):
@@ -123,30 +130,50 @@ def get_thread(request: Request, thread_id: str, user: dict[str, Any] = Depends(
         thread = chat_repo.get_thread(conn, _thread_id(thread_id), user_id)
         if thread is None:
             raise HTTPException(status_code=404, detail="Thread not found.")
+        # The turn first: if it ends in between, its answer is in the messages.
+        turn = chat_repo.latest_turn(conn, str(thread["id"]))
         messages = chat_repo.visible_messages(conn, str(thread["id"]))
-    return {"thread": _thread(thread), "messages": [_message(row) for row in messages]}
+    running = turn is not None and turn["status"] == "running"
+    # A question left at the end with nothing after it needs an explanation.
+    open_ended = turn is not None and bool(messages) and messages[-1]["role"] == "user"
+    return {
+        "thread": _thread(thread),
+        "messages": [_message(row) for row in messages],
+        "running_turn": int(turn["id"]) if running and open_ended else None,
+        "unanswered": unanswered(turn) if open_ended and not running else None,
+    }
 
 
 @router.delete("/chat/threads/{thread_id}")
-def delete_thread(request: Request, thread_id: str, user: dict[str, Any] = Depends(chat_user)) -> Response:
+async def delete_thread(request: Request, thread_id: str, user: dict[str, Any] = Depends(chat_user)) -> Response:
     runtime = _runtime(request)
     user_id = _user_id(user)
     _enabled(runtime, user_id)
-    with runtime.open_conn() as conn:
-        found = chat_repo.delete_thread(conn, _thread_id(thread_id), user_id)
+    wanted = _thread_id(thread_id)
+    await runtime.stop(user_id, thread_id=wanted)
+
+    def delete() -> bool:
+        with runtime.open_conn() as conn:
+            return chat_repo.delete_thread(conn, wanted, user_id)
+
+    found = await run_in_threadpool(delete)
     if not found:
         raise HTTPException(status_code=404, detail="Thread not found.")
     return Response(status_code=204)
 
 
 @router.delete("/chat/threads")
-def delete_all_threads(request: Request, user: dict[str, Any] = Depends(chat_user)) -> dict[str, int]:
+async def delete_all_threads(request: Request, user: dict[str, Any] = Depends(chat_user)) -> dict[str, int]:
     runtime = _runtime(request)
     user_id = _user_id(user)
     _enabled(runtime, user_id)
-    with runtime.open_conn() as conn:
-        deleted = chat_repo.delete_all_threads(conn, user_id)
-    return {"deleted": deleted}
+    await runtime.stop(user_id)
+
+    def delete() -> int:
+        with runtime.open_conn() as conn:
+            return chat_repo.delete_all_threads(conn, user_id)
+
+    return {"deleted": await run_in_threadpool(delete)}
 
 
 @router.post("/chat/threads/{thread_id}/messages")
@@ -159,6 +186,7 @@ async def send_message(
     body: SendBody,
     user: dict[str, Any] = Depends(chat_user),
     x_fplbud_client: str | None = Header(default=None, alias="X-FPLBud-Client"),
+    x_fplbud_background: str | None = Header(default=None, alias="X-FPLBud-Background"),
 ) -> StreamingResponse:
     runtime = _runtime(request)
     user_id = _user_id(user)
@@ -173,7 +201,33 @@ async def send_message(
     )
     if isinstance(prepared, Refuse):
         raise _refuse(prepared)
+    # A client that asks for this can leave and come back, and has to call /chat/stop to stop an answer.
+    # For one that does not, such as the terminal app, dropping the connection is how it stops.
+    if x_fplbud_background == "1":
+        return _sse(runtime.start(prepared, body.client_msg_id))
     return ChatStream(runtime, prepared)
+
+
+@router.get("/chat/turns/{turn_id}/stream")
+async def follow_turn(request: Request, turn_id: int, user: dict[str, Any] = Depends(chat_user)) -> StreamingResponse:
+    """An answer from its start: live while it runs, then as saved."""
+    runtime = _runtime(request)
+    user_id = _user_id(user)
+    _enabled(runtime, user_id)
+    events = await runtime.follow(turn_id, user_id, super_user=_is_super(user))
+    if events is None:
+        raise HTTPException(status_code=404, detail="Answer not found.")
+    return _sse(events)
+
+
+@router.post("/chat/stop")
+async def stop_answer(request: Request, body: StopBody, user: dict[str, Any] = Depends(chat_user)) -> dict[str, bool]:
+    runtime = _runtime(request)
+    user_id = _user_id(user)
+    _enabled(runtime, user_id)
+    if body.turn_id is None and not body.client_msg_id:
+        raise HTTPException(status_code=422, detail="Say which answer to stop.")
+    return {"stopped": await runtime.stop(user_id, turn_id=body.turn_id, client_msg_id=body.client_msg_id or None)}
 
 
 @router.post("/chat/messages/{message_id}/feedback")
@@ -263,6 +317,13 @@ def delete_memory(
     return {"deleted": deleted}
 
 
+SSE_HEADERS = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
+
+
+def _sse(events: AsyncIterator[BaseModel]) -> StreamingResponse:
+    return StreamingResponse(frames(events), media_type="text/event-stream", headers=SSE_HEADERS)
+
+
 class ChatStream(StreamingResponse):
     """One turn as SSE. If the reader left before the first event, the turn is still closed."""
 
@@ -270,7 +331,7 @@ class ChatStream(StreamingResponse):
         super().__init__(
             frames(runtime.events(prepared)),
             media_type="text/event-stream",
-            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+            headers=SSE_HEADERS,
         )
         self._runtime = runtime
         self._prepared = prepared

@@ -12,6 +12,8 @@ export type ParsedEvent = { name: string; data: Record<string, unknown> };
 export type WorkStep = { label: string; done: boolean };
 
 export type LiveTurn = {
+  /** Set once the server has started on the question. It is what a dropped reader reconnects to. */
+  turnId: number | null;
   draft: string;
   finalText: string | null;
   round: number | null;
@@ -81,6 +83,7 @@ const CHECKING_LABEL = "Checking the answer";
 
 export function emptyTurn(): LiveTurn {
   return {
+    turnId: null,
     draft: "",
     finalText: null,
     round: null,
@@ -135,6 +138,9 @@ export function parseBlock(block: string): ParsedEvent | null {
 
 export function reduceTurn(state: LiveTurn, event: ParsedEvent): LiveTurn {
   const data = event.data;
+  if (event.name === "turn.start") {
+    return { ...state, turnId: numberOf(data.turn_id) };
+  }
   if (event.name === "status") {
     const phase = stringOf(data.phase);
     const position = phase === "queued" ? numberOf(data.position) : null;

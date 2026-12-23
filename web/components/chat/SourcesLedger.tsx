@@ -11,8 +11,8 @@ export function SourcesLedger({ tools }: { tools: ToolUse[] }) {
   return (
     <div className="chat-ledger">
       <ul>
-        {tools.map((tool) => (
-          <li key={`${tool.name}-${tool.args_brief}`}>
+        {tools.map((tool, index) => (
+          <li key={`${tool.name}-${index}`}>
             <span className="chat-ledger-name">{humanToolName(tool.name)}</span>
             {tool.args_brief ? <span className="chat-ledger-args">{tool.args_brief}</span> : null}
           </li>

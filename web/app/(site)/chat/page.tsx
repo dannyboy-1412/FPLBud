@@ -46,6 +46,8 @@ async function ChatLoader({ searchParams }: { searchParams: PageProps<"/chat">["
       gameweek={threadsResult.gameweek}
       thread={active?.thread ?? null}
       messages={active?.messages ?? []}
+      runningTurn={active?.runningTurn ?? null}
+      unanswered={active?.unanswered ?? null}
       usage={usage}
       event={event}
       missing={threadResult?.status === "missing"}

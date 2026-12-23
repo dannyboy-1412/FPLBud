@@ -567,3 +567,146 @@ async def test_web_searches_do_not_hold_up_quick_tools() -> None:
     assert done.ok and registry._web_slots.locked()
     gate.set()
     assert all(result.ok for result in await asyncio.gather(*searches))
+
+
+# ---------- answers that carry on without a reader ----------
+
+
+async def _until(check: Any, seconds: float = 5) -> None:
+    for _ in range(int(seconds / 0.02)):
+        if check():
+            return
+        await asyncio.sleep(0.02)
+    raise AssertionError("it never happened")
+
+
+async def _read(events: Any, into: list[Any]) -> None:
+    async for event in events:
+        into.append(event)
+
+
+@pytest.mark.asyncio
+async def test_an_answer_carries_on_when_its_reader_leaves_and_can_be_read_again(
+    conn: Any, world_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    llm = SlowLlm()
+    runtime = _runtime(world_url, monkeypatch, llm)
+    prepared = await _ask(runtime, conn, USER_ID)
+    first: list[Any] = []
+    reader = asyncio.create_task(_read(runtime.start(prepared, "m1"), first))
+    await _until(lambda: llm.running == 1)
+    reader.cancel()
+    await asyncio.sleep(0.1)
+    assert llm.running == 1
+    # Back again, then in a second tab. Someone else gets nothing.
+    assert await runtime.follow(prepared.turn_id, OTHERS[0]) is None
+    logs: list[list[Any]] = [[], []]
+    back = [asyncio.create_task(_read(await runtime.follow(prepared.turn_id, USER_ID), log)) for log in logs]
+    await asyncio.sleep(0.05)
+    llm.release.set()
+    await asyncio.wait_for(asyncio.gather(*back), 10)
+    assert logs[0] == logs[1] and type(logs[0][0]).__name__ == "TurnStart" and logs[0][-1].status == "ok"
+    # Finished long ago: the saved answer.
+    later: list[Any] = []
+    await _read(await runtime.follow(prepared.turn_id, USER_ID), later)
+    assert [e.text for e in later if type(e).__name__ == "MessageFinal"] == ["Roll the transfer."]
+    assert runtime.live.get(prepared.turn_id, USER_ID) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("by", ["turn", "message", "thread"])
+async def test_stopping_an_answer_frees_the_user_before_it_returns(
+    conn: Any, world_url: str, monkeypatch: pytest.MonkeyPatch, by: str
+) -> None:
+    llm = SlowLlm()
+    runtime = _runtime(world_url, monkeypatch, llm)
+    prepared = await _ask(runtime, conn, USER_ID)
+    log: list[Any] = []
+    reader = asyncio.create_task(_read(runtime.start(prepared, "m1"), log))
+    await _until(lambda: llm.running == 1)
+    assert not await runtime.stop(OTHERS[0], turn_id=prepared.turn_id)
+    assert llm.running == 1
+    which = {"turn": {"turn_id": prepared.turn_id}, "message": {"client_msg_id": "m1"}, "thread": {"thread_id": prepared.thread_id}}
+    assert await runtime.stop(USER_ID, **which[by])
+    assert _status(conn, {"turn_id": prepared.turn_id}) == "abandoned"
+    assert conn.execute("select count(*) as n from chat_slots").fetchone()["n"] == 0
+    conn.commit()
+    await asyncio.wait_for(reader, 5)
+    assert log[-2].code == "STOPPED" and log[-1].status == "error"
+    assert isinstance(await _ask(runtime, conn, USER_ID), Prepared)
+
+
+@pytest.mark.asyncio
+async def test_stop_pressed_before_the_question_was_saved(
+    conn: Any, world_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    llm = SlowLlm()
+    runtime = _runtime(world_url, monkeypatch, llm)
+    assert not await runtime.stop(USER_ID, client_msg_id="m1")
+    prepared = await _ask(runtime, conn, USER_ID)
+    await asyncio.wait_for(_read(runtime.start(prepared, "m1"), []), 5)
+    await asyncio.wait_for(runtime.aclose(), 10)
+    assert llm.most == 0 and chat_repo.usage_today(conn, USER_ID)["turns"] == 0
+    assert _status(conn, {"turn_id": prepared.turn_id}) == "capped"
+
+
+@pytest.mark.asyncio
+async def test_another_server_can_stop_and_follow_an_answer(
+    conn: Any, world_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(runtime_mod, "SLOT_RENEW_SECONDS", 0.1)
+    monkeypatch.setattr(runtime_mod, "FOLLOW_POLL_SECONDS", 0.05)
+    llm = SlowLlm()
+    mine, other = _runtime(world_url, monkeypatch, llm), _runtime(world_url, monkeypatch, llm)
+    prepared = await _ask(mine, conn, USER_ID)
+    reader = asyncio.create_task(_read(mine.start(prepared, "m1"), []))
+    await _until(lambda: llm.running == 1)
+    seen: list[Any] = []
+    following = asyncio.create_task(_read(await other.follow(prepared.turn_id, USER_ID), seen))
+    assert not await other.stop(OTHERS[0], turn_id=prepared.turn_id)
+    assert await other.stop(USER_ID, turn_id=prepared.turn_id)
+    await asyncio.wait_for(asyncio.gather(reader, following), 5)
+    assert _status(conn, {"turn_id": prepared.turn_id}) == "abandoned"
+    assert seen[0].phase == "thinking" and seen[-2].message == "This answer was stopped before it finished."
+
+
+@pytest.mark.asyncio
+async def test_a_deploy_lets_an_unwatched_answer_finish(
+    conn: Any, world_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    llm = SlowLlm()
+    runtime = _runtime(world_url, monkeypatch, llm, app_env="production")
+    prepared = await _ask(runtime, conn, USER_ID)
+    runtime.start(prepared, "m1")
+    await _until(lambda: llm.running == 1)
+    closing = asyncio.create_task(runtime.aclose())
+    await asyncio.sleep(0.3)
+    assert not closing.done()
+    llm.release.set()
+    await asyncio.wait_for(closing, 10)
+    assert _status(conn, {"turn_id": prepared.turn_id}) == "ok"
+
+
+def test_the_chat_page_is_told_what_became_of_the_last_question(conn: Any, world_url: str, monkeypatch: Any) -> None:
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from api.chat.auth_dep import chat_user
+    from api.routers import chat as chat_routes
+
+    app = FastAPI()
+    app.state.chat_runtime = _runtime(world_url, monkeypatch, SlowLlm())
+    app.include_router(chat_routes.router)
+    app.dependency_overrides[chat_user] = lambda: {"id": USER_ID}
+    claim = _claim(conn)
+    path = f"/chat/threads/{claim['thread_id']}"
+    with TestClient(app) as client:
+        body = client.get(path).json()
+        assert (body["running_turn"], body["unanswered"]) == (claim["turn_id"], None)
+        chat_repo.abandon_turn(conn, claim["turn_id"], user_id=USER_ID)
+        conn.commit()
+        body = client.get(path).json()
+        assert (body["running_turn"], body["unanswered"]) == (None, "This answer was stopped before it finished.")
+        assert client.get("/chat/turns/999999/stream").status_code == 404
+        assert client.post("/chat/stop", json={}).status_code == 422
+        assert client.delete(path).status_code == 204

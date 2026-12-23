@@ -88,3 +88,35 @@ it("still reports an API failure nobody cancelled", async () => {
   const post = await routeFor((req) => req.socket.destroy());
   await expect(post(ask(new AbortController().signal, "thread"))).rejects.toThrow();
 });
+
+it("does not leave an empty chat behind a refused question", async () => {
+  const calls: string[] = [];
+  const post = await routeFor((req, res) => {
+    calls.push(`${req.method} ${req.url}`);
+    if (req.method === "DELETE") return res.writeHead(204).end();
+    const made = req.url === "/chat/threads";
+    res.writeHead(made ? 200 : 409, { "Content-Type": "application/json" });
+    res.end(JSON.stringify(made ? { id: "new" } : { detail: { code: "USER_BUSY", message: "Busy." } }));
+  });
+  const response = await post(ask(new AbortController().signal));
+  expect(response.status).toBe(409);
+  expect(response.headers.get("X-FPLBud-Thread")).toBeNull();
+  expect(calls).toEqual(["POST /chat/threads", "POST /chat/threads/new/messages", "DELETE /chat/threads/new"]);
+});
+
+it("asks for an answer that carries on, and can pick one up again", async () => {
+  const seen: [string | undefined, unknown][] = [];
+  const post = await routeFor((req, res) => {
+    seen.push([req.url, req.headers["x-fplbud-background"]]);
+    res.writeHead(200, { "Content-Type": "text/event-stream" });
+    res.end(": ping\n\n");
+  });
+  await (await post(ask(new AbortController().signal, "thread"))).text();
+  const { GET } = await import("./route");
+  await (await GET(new Request("http://localhost/api/chat/stream?turn=7"))).text();
+  expect((await GET(new Request("http://localhost/api/chat/stream?turn=../me"))).status).toBe(404);
+  expect(seen).toEqual([
+    ["/chat/threads/thread/messages", "1"],
+    ["/chat/turns/7/stream", undefined],
+  ]);
+});

@@ -37,6 +37,8 @@ export function ChatWorkspace({
   gameweek,
   thread,
   messages,
+  runningTurn,
+  unanswered,
   usage,
   event,
   missing,
@@ -46,6 +48,10 @@ export function ChatWorkspace({
   gameweek: number | null;
   thread: StoredThread | null;
   messages: StoredMessage[];
+  /** The answer to the last question, when it is still being written. */
+  runningTurn: number | null;
+  /** Why the last question has no answer, when it has none. */
+  unanswered: string | null;
   usage: ChatUsage | null;
   event: BriefingEvent | null;
   missing: boolean;
@@ -55,9 +61,9 @@ export function ChatWorkspace({
   const [notebook, setNotebook] = useState(threads);
   const [threadId, setThreadId] = useState<string | null>(thread?.id ?? null);
   const [bubbles, setBubbles] = useState<ChatBubble[]>(() => messages.map(bubbleFromStored));
-  const [live, setLive] = useState<LiveTurn>(emptyTurn);
+  const [live, setLive] = useState<LiveTurn>(() => ({ ...emptyTurn(), turnId: runningTurn, error: unanswered }));
   const [draft, setDraft] = useState("");
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState(runningTurn != null);
   const [drawer, setDrawer] = useState(false);
   const [narrow, setNarrow] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
@@ -66,7 +72,10 @@ export function ChatWorkspace({
   const abortRef = useRef<AbortController | null>(null);
   const genRef = useRef(0);
   const liveRef = useRef(live);
-  const busyRef = useRef(false);
+  const busyRef = useRef(runningTurn != null);
+  const askedRef = useRef<string | null>(null);
+  const leftEarlyRef = useRef(false);
+  const stoppingRef = useRef<Promise<unknown> | null>(null);
   const drawerRef = useRef(false);
   const stopRef = useRef<() => void>(() => {});
   const startRef = useRef<() => void>(() => {});
@@ -122,7 +131,6 @@ export function ChatWorkspace({
 
   useEffect(
     () => () => {
-      abortRef.current?.abort();
       for (const stop of titleWatch.current.values()) stop();
     },
     [],
@@ -149,24 +157,54 @@ export function ChatWorkspace({
     }
   }, [requestedId]);
 
+  // Leaving an answer only stops watching it. It carries on, and coming back picks it up. Next keeps a page
+  // it navigates away from and runs this again when it returns, so what to pick up is whatever is on screen
+  // now, not what was running when the page was first loaded.
+  useEffect(() => {
+    if (leftEarlyRef.current) {
+      // Left before the server had named the answer. Only the server knows what became of the question.
+      window.location.reload();
+      return;
+    }
+    const { turnId, done } = liveRef.current;
+    if (turnId != null && !done) {
+      const watching = watch();
+      void settle(watching, (onTurn) => resume(turnId, watching.controller.signal, onTurn));
+    }
+    return () => {
+      leftEarlyRef.current = abortRef.current != null && liveRef.current.turnId == null;
+      abortRef.current?.abort();
+    };
+  }, []);
+
   function stop() {
     if (!busyRef.current) return;
-    genRef.current += 1;
     const current = liveRef.current;
-    abortRef.current?.abort();
+    stoppingRef.current = stopAnswer(current.turnId, askedRef.current);
+    leave();
     if (current.draft) {
       setBubbles((existing) => [...existing, answerFromTurn(current, true)]);
     }
-    const cleared = { ...emptyTurn(), turnsLeft: current.turnsLeft, done: true };
+    const cleared = {
+      ...emptyTurn(),
+      turnsLeft: current.turnsLeft,
+      error: current.draft ? null : "You stopped this answer before it finished.",
+      done: true,
+    };
     liveRef.current = cleared;
     setLive(cleared);
+  }
+
+  function leave() {
+    genRef.current += 1;
+    abortRef.current?.abort();
     setAnnouncement("");
     busyRef.current = false;
     setBusy(false);
   }
 
   function startFresh() {
-    if (busyRef.current) stop();
+    if (busyRef.current) leave();
     setFresh(true);
     setDrawer(false);
     setThreadId(null);
@@ -191,58 +229,79 @@ export function ChatWorkspace({
   async function ask(text: string) {
     const question = text.trim();
     if (!question || busyRef.current) return;
-    const gen = genRef.current + 1;
-    genRef.current = gen;
     const startedWithoutThread = threadId == null;
-    busyRef.current = true;
-    setBusy(true);
+    const clientMsgId = crypto.randomUUID();
+    askedRef.current = clientMsgId;
     setDraft("");
     setAnnouncement("");
     setBubbles((existing) => [...existing, userBubble(question)]);
     const cleared = emptyTurn();
     liveRef.current = cleared;
     setLive(cleared);
-    const controller = new AbortController();
-    abortRef.current = controller;
-    const current = () => genRef.current === gen && !controller.signal.aborted;
-    try {
+    const watching = watch();
+    await settle(watching, async (onTurn) => {
+      // The one before may still be closing, and only then is there room for this one.
+      await stoppingRef.current;
       const response = await fetch("/api/chat/stream", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           text: question,
           thread_id: threadId,
-          client_msg_id: crypto.randomUUID(),
+          client_msg_id: clientMsgId,
         }),
-        signal: controller.signal,
+        signal: watching.controller.signal,
       });
-      if (!current()) return;
+      if (!watching.current()) return null;
       const nextThread = response.headers.get("X-FPLBud-Thread");
       if (nextThread) touchThread(nextThread, question, startedWithoutThread);
       if (response.status === 429) {
-        const refused = await readRefusal(response, "You're asking too quickly. Wait a minute and try again.");
-        if (!current()) return;
-        const limited = { ...emptyTurn(), error: refused.message, turnsLeft: refused.turnsLeft, done: true };
-        liveRef.current = limited;
-        setLive(limited);
-        return;
+        return refusedTurn(await readRefusal(response, "You're asking too quickly. Wait a minute and try again."));
       }
-      if (!response.ok || !response.body) {
-        const refused = await readRefusal(response);
-        if (!current()) return;
-        const failed = { ...emptyTurn(), error: refused.message, turnsLeft: refused.turnsLeft, done: true };
-        liveRef.current = failed;
-        setLive(failed);
-        return;
-      }
-      const finished = await readStream(response.body, (turn) => {
-        if (!current()) return;
-        liveRef.current = turn;
-        setLive(turn);
-        // Read out only when the wording changes, so a repeated place stays quiet.
-        setAnnouncement(queueLabel(turn) ?? "");
-      });
+      if (!response.ok || !response.body) return refusedTurn(await readRefusal(response));
+      return readStream(response.body, onTurn);
+    });
+  }
+
+  /** Take over the screen for one answer. Anything watched before is dropped. */
+  function watch(): Watching {
+    const gen = genRef.current + 1;
+    genRef.current = gen;
+    const controller = new AbortController();
+    abortRef.current = controller;
+    busyRef.current = true;
+    setBusy(true);
+    return { gen, controller, current: () => genRef.current === gen && !controller.signal.aborted };
+  }
+
+  /** Show an answer as it arrives, and what it ended as. A lost connection is picked up where it can be. */
+  async function settle(
+    watching: Watching,
+    read: (onTurn: (turn: LiveTurn) => void) => Promise<LiveTurn | null>,
+  ): Promise<void> {
+    const { gen, controller, current } = watching;
+    const onTurn = (turn: LiveTurn) => {
       if (!current()) return;
+      liveRef.current = turn;
+      setLive(turn);
+      // Read out only when the wording changes, so a repeated place stays quiet.
+      setAnnouncement(queueLabel(turn) ?? "");
+    };
+    try {
+      let finished: LiveTurn | null = null;
+      for (let attempt = 0; ; attempt += 1) {
+        const turnId = liveRef.current.turnId;
+        try {
+          finished = attempt === 0 || turnId == null ? await read(onTurn) : await resume(turnId, controller.signal, onTurn);
+          if (!finished || finished.done || finished.turnId == null) break;
+        } catch (err) {
+          if (isAbort(err) || liveRef.current.turnId == null || attempt >= RECONNECT_MS.length) throw err;
+        }
+        if (!current() || attempt >= RECONNECT_MS.length) break;
+        await new Promise((resolve) => setTimeout(resolve, RECONNECT_MS[attempt]));
+        if (!current()) return;
+      }
+      if (!finished || !current()) return;
       if (finished.finalText) {
         setBubbles((existing) => [...existing, answerFromTurn(finished, false)]);
         setAnnouncement(plainChatText(finished.finalText));
@@ -446,6 +505,35 @@ function rememberThread(id: string) {
   url.searchParams.set("t", id);
   // Next only learns about the new address when the state passed in is not its own.
   window.history.replaceState(null, "", `${url.pathname}${url.search}`);
+}
+
+type Watching = { gen: number; controller: AbortController; current: () => boolean };
+
+const RECONNECT_MS = [500, 2_000, 5_000];
+
+async function resume(
+  turnId: number,
+  signal: AbortSignal,
+  onTurn: (turn: LiveTurn) => void,
+): Promise<LiveTurn> {
+  const response = await fetch(`/api/chat/stream?turn=${turnId}`, { signal });
+  if (!response.ok || !response.body) throw new Error("answer not available");
+  return readStream(response.body, onTurn);
+}
+
+/** Resolves once the server has let go of the answer, or after a few seconds if it does not say. */
+function stopAnswer(turnId: number | null, clientMsgId: string | null): Promise<unknown> {
+  return fetch("/api/chat/stop", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ turn_id: turnId, client_msg_id: clientMsgId }),
+    keepalive: true,
+    signal: AbortSignal.timeout(6_000),
+  }).catch(() => null);
+}
+
+function refusedTurn(refused: { message: string; turnsLeft: number | null }): LiveTurn {
+  return { ...emptyTurn(), error: refused.message, turnsLeft: refused.turnsLeft, done: true };
 }
 
 function isAbort(err: unknown): boolean {

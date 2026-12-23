@@ -1,4 +1,4 @@
-"""Suggested XI from the stored lineup or a zero-transfer solve. No web search."""
+"""Suggested XI from projected points, picked the same way as the Team page. No web search."""
 
 from __future__ import annotations
 
@@ -12,15 +12,7 @@ from fplcore.chat.cache import current_cache
 from fplcore.chat.registry import BoundTool
 from fplcore.chat.types import ToolContext, ToolResult, failure
 from fplcore.constants import DEFAULT_WEIGHTS
-from fplcore.db.repos import get_suggested_lineup
-from fplcore.db.stats_repo import next_gw_id
-from fplcore.lineup import (
-    LineupRejected,
-    SuggestedLineup,
-    lineup_cache_hash,
-    lineup_from_optimiser,
-    validate_lineup,
-)
+from fplcore.lineup import SuggestedLineup, lineup_from_projections
 from fplcore.optimise import PlayerOpt
 from fplcore.projections import project_players, to_squad_options
 
@@ -60,44 +52,16 @@ def _compute(ctx: ToolContext, conn: Any) -> dict[str, Any] | ToolResult:
     squad = [player for player in to_squad_options(projections, snapshot) if player.in_squad]
     if len(squad) != 15:
         return failure("NO_SOLUTION", "The squad is not 15 players.", hint="Import the team again.")
-    positions = {player.id: player.position_id for player in squad}
-    lineup = _cached(conn, ctx, snapshot, weights, positions) or _solved(squad)
+    lineup = _solved(squad)
     if lineup is None:
         return failure("NO_SOLUTION", "The lineup could not be built.", hint="Use get_my_team.")
     return _body(lineup, squad, snapshot.picks)
 
 
-def _cached(
-    conn: Any,
-    ctx: ToolContext,
-    snapshot: Any,
-    weights: dict[str, float],
-    positions: dict[int, int],
-) -> SuggestedLineup | None:
-    try:
-        gameweek = next_gw_id(conn, snapshot.season_id)
-    except RuntimeError:
-        return None
-    player_ids = [int(pick["element"]) for pick in snapshot.picks]
-    stored = get_suggested_lineup(
-        conn,
-        ctx.user_id,
-        int(snapshot.entry_id),
-        gameweek,
-        lineup_cache_hash(player_ids, weights),
-    )
-    if not stored:
-        return None
-    try:
-        return validate_lineup(stored, positions, source=str(stored.get("source") or "cache"))
-    except LineupRejected:
-        return None
-
-
 def _solved(squad: list[PlayerOpt]) -> SuggestedLineup | None:
     try:
-        return lineup_from_optimiser(squad)
-    except (LineupRejected, ValueError, RuntimeError):
+        return lineup_from_projections(squad)
+    except ValueError:
         return None
 
 

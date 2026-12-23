@@ -3,14 +3,11 @@ import pytest
 from fplcore.constants import SQUAD_MAX_PLAY, SQUAD_MIN_PLAY
 from fplcore.lineup import (
     LineupRejected,
-    choose_lineup,
     lineup_cache_hash,
-    lineup_from_optimiser,
+    lineup_from_projections,
     validate_lineup,
 )
-from fplcore.llm import LlmError
 from fplcore.optimise import PlayerOpt
-from fplcore.settings import Settings
 
 
 def _positions() -> dict[int, int]:
@@ -35,7 +32,7 @@ def _legal() -> dict:
 
 def test_legal_lineup_passes() -> None:
     lineup = validate_lineup(_legal(), _positions())
-    assert lineup.source == "llm"
+    assert lineup.source == "projection"
     assert len(lineup.starters) == 11
     assert lineup.captain_id == 13
     assert lineup.vice_id == 8
@@ -96,11 +93,11 @@ def _fifteen() -> list[PlayerOpt]:
     return players
 
 
-def test_optimiser_fallback_is_a_legal_xi() -> None:
+def test_projected_xi_is_legal() -> None:
     players = _fifteen()
-    lineup = lineup_from_optimiser(players)
+    lineup = lineup_from_projections(players)
     positions = {player.id: player.position_id for player in players}
-    assert lineup.source == "optimiser"
+    assert lineup.source == "projection"
     assert len(lineup.starters) == 11
     assert lineup.captain_id in lineup.starters
     assert lineup.vice_id in lineup.starters
@@ -122,115 +119,3 @@ def test_lineup_cache_hash_tracks_squad_and_weights_only() -> None:
     assert lineup_cache_hash([3, 1, 2], weights) == lineup_cache_hash([1, 2, 3], reordered)
     assert lineup_cache_hash([1, 2, 3], weights) != lineup_cache_hash([1, 2, 4], weights)
     assert lineup_cache_hash([1, 2, 3], weights) != lineup_cache_hash([1, 2, 3], {**weights, "form": 0.4})
-
-
-class _Model:
-    def __init__(self, first: dict | Exception, repair: dict | Exception | None = None) -> None:
-        self.first = first
-        self.repair = repair
-        self.searches = 0
-        self.repairs = 0
-
-    async def chat_with_search(self, *, system: str, user: str) -> dict:
-        self.searches += 1
-        if isinstance(self.first, Exception):
-            raise self.first
-        return self.first
-
-    async def chat_json(self, *, system: str, user: str) -> dict:
-        self.repairs += 1
-        assert "Do not search" in user
-        if isinstance(self.repair, Exception):
-            raise self.repair
-        return self.repair or {}
-
-
-def _settings(*, key: str = "test-key", model: str = "test/model") -> Settings:
-    return Settings(llm_api_key=key, llm_model=model, llm_daily_call_cap=200)
-
-
-async def test_model_lineup_is_kept_when_it_is_legal() -> None:
-    model = _Model(_legal())
-    lineup = await choose_lineup(_fifteen(), [], settings=_settings(), allow_llm=True, client=model)
-    assert lineup.source == "llm"
-    assert lineup.captain_id == 13
-    assert model.searches == 1
-    assert model.repairs == 0
-
-
-async def test_repair_is_accepted_when_legal() -> None:
-    model = _Model({"starters": [99], "bench": [], "captain_id": 1, "vice_id": 2, "summary": "no"}, _legal())
-    lineup = await choose_lineup(_fifteen(), [], settings=_settings(), allow_llm=True, client=model)
-    assert lineup.source == "llm"
-    assert lineup.captain_id == 13
-    assert model.searches == 1
-    assert model.repairs == 1
-
-
-async def test_one_repair_then_projected_xi() -> None:
-    model = _Model({"starters": [99], "bench": [], "captain_id": 1, "vice_id": 2, "summary": "no"}, {"starters": []})
-    lineup = await choose_lineup(_fifteen(), [], settings=_settings(), allow_llm=True, client=model)
-    assert lineup.source == "optimiser"
-    assert "projected points" in lineup.summary
-    assert model.searches == 1
-    assert model.repairs == 1
-
-
-async def test_search_failure_skips_repair() -> None:
-    model = _Model(LlmError("timeout"))
-    lineup = await choose_lineup(_fifteen(), [], settings=_settings(), allow_llm=True, client=model)
-    assert lineup.source == "optimiser"
-    assert model.searches == 1
-    assert model.repairs == 0
-
-
-def _keepers() -> list[dict]:
-    return [
-        {
-            "id": 1,
-            "name": "Wright",
-            "position": "GKP",
-            "minutes": 0,
-            "status": "a",
-            "chance_of_playing_next_round": 100,
-        },
-        {
-            "id": 2,
-            "name": "Raya",
-            "position": "GKP",
-            "minutes": 720,
-            "status": "a",
-            "chance_of_playing_next_round": 100,
-        },
-    ]
-
-
-async def test_model_that_starts_an_unused_goalkeeper_is_replaced() -> None:
-    played = _legal()
-    played["starters"] = [2, 3, 4, 5, 6, 8, 9, 10, 11, 13, 14]
-    played["bench"] = [1, 7, 12, 15]
-    model = _Model(_legal(), played)
-    lineup = await choose_lineup(
-        _fifteen(), _keepers(), settings=_settings(), allow_llm=True, client=model
-    )
-    assert lineup.source == "llm"
-    assert 2 in lineup.starters
-    assert 1 in lineup.bench
-    assert model.repairs == 1
-
-
-async def test_repeated_unused_goalkeeper_falls_back_to_projection() -> None:
-    model = _Model(_legal(), _legal())
-    lineup = await choose_lineup(
-        _fifteen(), _keepers(), settings=_settings(), allow_llm=True, client=model
-    )
-    assert lineup.source == "optimiser"
-    assert 2 in lineup.starters
-    assert 1 in lineup.bench
-
-
-async def test_missing_model_config_uses_projected_xi() -> None:
-    model = _Model(_legal())
-    lineup = await choose_lineup(_fifteen(), [], settings=_settings(key="", model=""), allow_llm=True, client=model)
-    assert lineup.source == "optimiser"
-    assert model.searches == 0

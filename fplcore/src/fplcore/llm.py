@@ -32,16 +32,6 @@ class OpenRouterClient:
             "X-Title": "FPLBud",
         }
 
-    def _search_tool(self) -> dict[str, Any]:
-        return {
-            "type": "openrouter:web_search",
-            "parameters": {
-                "max_results": 5,
-                "max_uses": self.settings.llm_lineup_max_searches,
-                "search_context_size": "low",
-            },
-        }
-
     async def _complete(self, payload: dict[str, Any], *, timeout: float) -> dict[str, Any]:
         if not self.settings.llm_api_key:
             raise LlmError("missing LLM API key")
@@ -74,23 +64,6 @@ class OpenRouterClient:
                 "temperature": 0.2,
             },
             timeout=self.settings.llm_timeout_seconds,
-        )
-
-    async def chat_with_search(self, *, system: str, user: str) -> dict[str, Any]:
-        """One completion where the model may call OpenRouter web search before answering."""
-        if not self.settings.llm_model:
-            raise LlmError("missing LLM model")
-        return await self._complete(
-            {
-                "model": self.settings.llm_model,
-                "messages": [
-                    {"role": "system", "content": system},
-                    {"role": "user", "content": user},
-                ],
-                "tools": [self._search_tool()],
-                "temperature": 0.2,
-            },
-            timeout=self.settings.llm_lineup_timeout_seconds,
         )
 
 

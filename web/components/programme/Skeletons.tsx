@@ -60,6 +60,29 @@ export function PitchSkeleton() {
   );
 }
 
+export function DeskSkeleton({ label }: { label: string }) {
+  return (
+    <div className="desk">
+      <p className="kicker" role="status">
+        {label}…
+      </p>
+      <div className="verdict" aria-hidden>
+        <div className="verdict-copy">
+          <div className="skeleton h-3 w-48" />
+          <div className="skeleton h-10 w-full" />
+          <div className="skeleton h-3 w-3/4" />
+        </div>
+        <div className="verdict-figures">
+          <div className="skeleton h-14 w-32" />
+          <div className="skeleton h-3 w-full" />
+          <div className="skeleton h-3 w-full" />
+        </div>
+      </div>
+      <PitchSkeleton />
+    </div>
+  );
+}
+
 export function TeamViewSkeleton() {
   return (
     <div aria-hidden>

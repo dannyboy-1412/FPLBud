@@ -2,10 +2,10 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from fastapi import HTTPException
 
 from api import services
 from fplcore.settings import Settings
-from fplcore.transfer_advice import TransferSuggestion
 
 
 class _Result:
@@ -71,7 +71,7 @@ def _snapshot(squad: list[dict], *, free_transfers: int = 2) -> SimpleNamespace:
 
 def _wire(monkeypatch: pytest.MonkeyPatch, squad: list[dict]) -> dict:
     box: dict[tuple, dict] = {}
-    seen = {"choose": 0, "cap": 0, "allow": None, "ft": None}
+    seen: dict[str, Any] = {"worked_out": 0, "inputs": "today", "ft": None}
 
     async def load(db: object, client: object, entry_id: int) -> tuple[dict, SimpleNamespace]:
         assert entry_id == 42
@@ -83,74 +83,41 @@ def _wire(monkeypatch: pytest.MonkeyPatch, squad: list[dict]) -> dict:
     def save(conn: object, *, user_id: object, entry_id: int, gameweek: int, squad_hash: str, advice: dict) -> None:
         box[(user_id, entry_id, gameweek, squad_hash)] = advice
 
-    async def choose(
-        players: list,
-        *,
-        bank: int,
-        free_transfers: int,
-        squad_notes: list,
-        team_names: dict,
-        fixtures_by_team: dict,
-        settings: Settings,
-        allow_llm: bool,
-        client: object = None,
-    ) -> TransferSuggestion:
-        seen["choose"] += 1
-        seen["allow"] = allow_llm
+    def advise(players: list, *, bank: int, free_transfers: int, book: object) -> dict[str, Any]:
+        seen["worked_out"] += 1
         seen["ft"] = free_transfers
-        return TransferSuggestion(
-            action="roll",
-            free_transfers=free_transfers,
-            moves=[],
-            summary="Roll both free transfers. No move is a clear upgrade.",
-            source="policy" if not allow_llm else "llm",
-        )
-
-    def cap(conn: object, limit: int) -> bool:
-        seen["cap"] += 1
-        return True
+        return {"action": "roll", "summary": f"Answer {seen['worked_out']}"}
 
     monkeypatch.setattr(services, "fetch_merged_entry", load)
     monkeypatch.setattr(services, "snapshot_from_cache", lambda *args, **kwargs: _snapshot(squad))
     monkeypatch.setattr(services, "get_current_team", lambda *_args: None)
     monkeypatch.setattr(services, "current_season_id", lambda conn: "2026/27")
-    monkeypatch.setattr(services, "_transfer_opts", lambda conn, snapshot, weights: [object()])
+    monkeypatch.setattr(services, "_transfer_opts", lambda conn, snapshot, weights: [SimpleNamespace(id=1)])
     monkeypatch.setattr(services.stats_repo, "next_gw_id", lambda conn, season_id: 12)
-    monkeypatch.setattr(services, "_transfer_fixtures", lambda conn, season_id, next_gw: {})
+    monkeypatch.setattr(services, "load_model_data", lambda *args, **kwargs: None)
+    monkeypatch.setattr(services, "inputs_hash", lambda *args: seen["inputs"])
     monkeypatch.setattr(services, "get_suggested_transfers", get)
     monkeypatch.setattr(services, "save_suggested_transfers", save)
-    monkeypatch.setattr(services, "choose_transfers", choose)
-    monkeypatch.setattr(services, "try_llm_cap", cap)
+    monkeypatch.setattr(services, "advise_transfers", advise)
     return seen
 
 
-def _settings(**overrides: object) -> Settings:
-    values = {"llm_api_key": "test-key", "llm_model": "test/model", "llm_daily_call_cap": 200}
-    values.update(overrides)
-    return Settings(**values)
-
-
-async def test_cached_transfer_plan_skips_the_model(monkeypatch: pytest.MonkeyPatch) -> None:
-    squad = _squad()
-    seen = _wire(monkeypatch, squad)
+async def test_stored_advice_is_returned_until_something_behind_it_changes(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen = _wire(monkeypatch, _squad())
     conn = _Conn(weights={"form": 0.4})
-    first = await services.build_suggested_transfers(_Db(conn), _settings(), "user-1")
-    second = await services.build_suggested_transfers(_Db(conn), _settings(), "user-1")
+    first = await services.build_suggested_transfers(_Db(conn), Settings(), "user-1")
+    second = await services.build_suggested_transfers(_Db(conn), Settings(), "user-1")
+    assert first == second == {"action": "roll", "summary": "Answer 1", "inputs": "today"}
+    assert (seen["worked_out"], seen["ft"], conn.commits) == (1, 2, 1)
 
-    assert first["action"] == "roll"
-    assert second == first
-    assert seen["choose"] == 1
-    assert seen["cap"] == 1
-    assert seen["ft"] == 2
-    assert conn.commits == 2
+    seen["inputs"] = "after an injury"
+    third = await services.build_suggested_transfers(_Db(conn), Settings(), "user-1")
+    assert third["summary"] == "Answer 2"
 
 
-async def test_missing_model_does_not_spend_the_daily_cap(monkeypatch: pytest.MonkeyPatch) -> None:
-    squad = _squad()
-    seen = _wire(monkeypatch, squad)
-    conn = _Conn(weights={"form": 1})
-    result = await services.build_suggested_transfers(_Db(conn), _settings(llm_api_key="", llm_model=""), "user-1")
-    assert seen["cap"] == 0
-    assert seen["allow"] is False
-    assert result["source"] == "policy"
-    assert result["incomings"] == []
+async def test_missing_metrics_say_so(monkeypatch: pytest.MonkeyPatch) -> None:
+    _wire(monkeypatch, _squad())
+    monkeypatch.setattr(services, "_transfer_opts", lambda conn, snapshot, weights: [])
+    with pytest.raises(HTTPException) as failure:
+        await services.build_suggested_transfers(_Db(_Conn(weights=None)), Settings(), "user-1")
+    assert failure.value.status_code == 503

@@ -31,7 +31,6 @@ from fplcore.agent import runner
 from fplcore.agent.queue import RunTakenOver, claim_run, enqueue_run, finish_run, update_progress
 from fplcore.db import set_search_path
 from fplcore.db.repos import save_snapshot
-from fplcore.lineup import SuggestedLineup
 from fplcore.models import PicksPayload
 from fplcore.optimise import run_solver
 from fplcore.settings import Settings
@@ -425,29 +424,28 @@ async def test_agent_runs_ask_the_model_at_the_same_time(monkeypatch: pytest.Mon
 
 
 @pytest.mark.db
-async def test_suggestions_hold_no_connection_while_the_model_answers(
+async def test_suggestions_hold_no_connection_while_the_lineup_is_worked_out(
     monkeypatch: pytest.MonkeyPatch, pool: ConnectionPool
 ) -> None:
     with pool.connection() as conn:
         snapshot = _snapshot(conn)
-    waiting = asyncio.Event()
-    answer = asyncio.Event()
+    waiting = threading.Event()
+    answer = threading.Event()
 
     async def fetch(*_args: Any) -> tuple[dict[str, Any], Any]:
         return {}, SimpleNamespace(teams=[])
 
-    async def choose(players: list[Any], dossier: list[Any], **_kwargs: Any) -> SuggestedLineup:
+    def advise(players: list[Any], squad_players: list[Any], book: Any) -> dict[str, Any]:
         waiting.set()
-        await asyncio.wait_for(answer.wait(), 10)
-        ids = [player.id for player in players]
-        return SuggestedLineup(ids[:11], ids[11:], ids[0], ids[1], "Summary.", "llm")
+        assert answer.wait(10)
+        return {"starters": [player.id for player in players][:11]}
 
     monkeypatch.setattr(services, "fetch_entry_or_404", fetch)
     monkeypatch.setattr(services, "snapshot_from_cache", lambda *_args: snapshot)
-    monkeypatch.setattr(services, "choose_lineup", choose)
+    monkeypatch.setattr(services, "advise_lineup", advise)
     async with _client(_app(pool)) as client:
         asked = asyncio.create_task(client.post("/me/suggested-xi", headers=_token(USER_ID)))
-        await asyncio.wait_for(waiting.wait(), 10)
+        assert await asyncio.to_thread(waiting.wait, 10)
         usage = pool.get_stats()
         assert usage["pool_available"] == usage["pool_size"]
         answer.set()

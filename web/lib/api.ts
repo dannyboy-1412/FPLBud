@@ -263,47 +263,104 @@ export type PlayerRow = {
 
 export type HorizonTab = "1" | "3" | "5";
 
+/** One measure for both players, drawn as a pair of bars. */
+export type Versus = {
+  label: string;
+  out_value: number;
+  in_value: number;
+  out_text: string;
+  in_text: string;
+};
+
+export type AdviceReason = { kind: string; title: string; detail: string; versus: Versus | null };
+
+export type PointsSource = "goals" | "assists" | "clean_sheets" | "saves" | "defensive" | "bonus" | "minutes";
+
+/** A player with the working behind their projection. */
+export type AdvicePlayer = PublicTeam["squad_players"][number] & {
+  weeks: Array<{ gw: number; points: number; fit: number; fixtures: FixtureChip[] }>;
+  sources: Record<PointsSource, number>;
+  start_pct: number;
+  recent_starts: number;
+  recent_matches: number;
+  takes_penalties: boolean;
+};
+
+export type LineupChange = {
+  out_id: number;
+  in_id: number;
+  out_name: string;
+  in_name: string;
+  gain: number;
+  reasons: AdviceReason[];
+  warnings: AdviceReason[];
+};
+
 export type SuggestedXi = {
+  gameweek: number;
   starters: number[];
   bench: number[];
   captain_id: number;
   vice_id: number;
   summary: string;
-  source: "llm" | "optimiser";
+  points: number;
+  current_points: number;
+  gain: number;
+  matches_current: boolean;
+  changes: LineupChange[];
+  captain: Array<{ id: number; name: string; points: number; is_current: boolean; note: string }>;
+  close_calls: Array<{ starter_id: number; bench_id: number; gap: number }>;
+  bench_notes: Array<{ id: number; points: number; needed: number }>;
+  players: Record<string, AdvicePlayer>;
 };
 
-export type SuggestedTransferMove = {
-  out_id: number;
-  in_id: number;
-  out_name: string;
-  in_name: string;
+export type TransferMove = LineupChange & {
+  /** Chance the player bought outscores the one sold. */
+  odds: number;
+  freed: number;
+  out_starts: number;
+  in_starts: number;
+  in_captain: number;
+  rivals: Array<{
+    id: number;
+    name: string;
+    points: number;
+    kind: "in_budget" | "too_expensive" | "club_limit";
+    note: string;
+  }>;
 };
 
 export type TransferOption = {
   action: "roll" | "transfer";
-  moves: SuggestedTransferMove[];
-  recommended_pct: number;
-  reason: string;
   chosen: boolean;
+  summary: string;
+  /** Extra points for the whole team over the gameweeks shown. */
+  gain: number;
+  /** Points better than waiting a week and moving then. */
+  edge: number;
+  odds: number | null;
+  by_gw: Array<{ gw: number; points: number; roll: number }>;
+  bank_after: number;
+  free_next: number;
+  next_moves: Array<{ out_name: string; in_name: string }>;
+  moves: TransferMove[];
+  warnings: AdviceReason[];
   starters: number[];
   bench: number[];
-  captain_id: number | null;
-  vice_id: number | null;
-  incomings: PublicTeam["squad_players"];
+  captain_id: number;
+  vice_id: number;
 };
 
 export type SuggestedTransfers = {
   action: "roll" | "transfer";
   free_transfers: number;
-  moves: SuggestedTransferMove[];
-  starters: number[];
-  bench: number[];
-  captain_id: number | null;
-  vice_id: number | null;
-  incomings: PublicTeam["squad_players"];
+  bank: number;
+  gameweeks: number[];
+  verdict: "strong" | "good" | "close" | "hold";
+  headline: string;
   summary: string;
-  source: "llm" | "policy";
   options: TransferOption[];
+  players: Record<string, AdvicePlayer>;
 };
 
 export type StatPlayer = {

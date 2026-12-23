@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { bookmarkHref } from "./fpl-bookmark";
-import { lineupKey, parseSyncHash, setArmband, swapPlayers, toPicks, type SquadPlayer } from "./lineup";
+import { lineupKey, lineupPoints, parseSyncHash, setArmband, swapPlayers, toPicks, type SquadPlayer } from "./lineup";
 
 const NOW = Date.UTC(2026, 11, 23, 5);
 
@@ -26,6 +26,16 @@ function squad(): SquadPlayer[] {
 const starting = (players: SquadPlayer[]) => players.filter((p) => p.squad_position <= 11).map((p) => p.element);
 const captain = (players: SquadPlayer[]) => players.find((p) => p.is_captain)?.element;
 const vice = (players: SquadPlayer[]) => players.find((p) => p.is_vice_captain)?.element;
+
+describe("projected points", () => {
+  it("adds up the starters and doubles the captain", () => {
+    expect(lineupPoints(squad().map((player) => ({ ...player, proj: 2 })))).toBe(24);
+  });
+
+  it("gives no total when a starter has no projection", () => {
+    expect(lineupPoints(squad())).toBeNull();
+  });
+});
 
 describe("editing the lineup", () => {
   it("turns a 4-4-2 into a 4-3-3 by swapping a midfielder for a forward", () => {

@@ -529,7 +529,7 @@ async def test_stats_and_transfers_work_on_short_connections(
     assert asked == [7, 8]
     assert len(seasons[0].json()["rows"]) == 2
     assert seasons[0].json() == seasons[1].json()
-    assert advice[0].json()["source"] == "policy"
+    assert advice[0].json()["source"] == "projection"
     assert advice[0].json() == advice[1].json()
 
 

@@ -18,9 +18,11 @@ from fplcore.constants import (
     METRIC_LABELS,
     PRICE_PRESSURE_CAVEAT,
 )
+from fplcore.current_team import CURRENT_TEAM_KEY, CurrentTeam
 from fplcore.db import chat_repo, stats_repo
 from fplcore.db.repos import (
     current_season_id,
+    get_current_team,
     get_entry_cache,
     get_squad_score_reason,
     get_suggested_lineup,
@@ -169,7 +171,7 @@ async def refresh_published_squad(conn: Connection, settings: Settings, user_id:
         logger.warning("published squad missing for saved entry")
         return None
     overrides = latest.get("overrides") if latest and isinstance(latest.get("overrides"), dict) else None
-    snapshot = snapshot_from_cache(payload, bootstrap, current_season_id(conn), overrides)
+    snapshot = my_snapshot(conn, user_id, entry_id, payload, bootstrap, overrides)
     stored = save_snapshot(conn, snapshot, user_id)
     new_id = int(stored["id"])
     previous_id = int(latest["id"]) if latest else None
@@ -194,6 +196,7 @@ def snapshot_from_cache(
     bootstrap: BootstrapStatic,
     season_id: str,
     overrides: dict[str, Any] | None = None,
+    current: CurrentTeam | None = None,
 ) -> TeamSnapshot:
     players = {el.id: el for el in bootstrap.elements}
     merged = merged_from_payloads(
@@ -209,7 +212,22 @@ def snapshot_from_cache(
         season_id=season_id,
         max_extra_free_transfers=bootstrap.game_settings.max_extra_free_transfers,
         overrides=overrides,
+        current=current,
     )
+
+
+def my_snapshot(
+    conn: Connection,
+    user_id: Any,
+    entry_id: int,
+    payload: dict[str, Any],
+    bootstrap: BootstrapStatic,
+    overrides: dict[str, Any] | None = None,
+) -> TeamSnapshot:
+    """The user's own team: the current lineup they saved, or the published one without it."""
+    plain = {key: value for key, value in (overrides or {}).items() if key != CURRENT_TEAM_KEY}
+    current = get_current_team(conn, user_id, entry_id)
+    return snapshot_from_cache(payload, bootstrap, current_season_id(conn), plain or None, current)
 
 
 def public_team_view(
@@ -238,11 +256,18 @@ def public_team_view(
         "flags": snapshot.flags,
         "estimated": True,
         "caveat": "Transfers already made for the next gameweek are hidden until the deadline.",
+        "lineup_source": lineup_source(snapshot),
         "squad_score": squad_score,
         "squad_score_reason": squad_score_reason,
         "squad_score_notes": squad_score_notes or {"added": [], "short_of_10": []},
         "projected_points": projected_points,
     }
+
+
+def lineup_source(snapshot: TeamSnapshot) -> str:
+    """`published` at the last deadline, `fpl` sent from the manager's FPL page, or `manual`."""
+    marker = (snapshot.overrides or {}).get(CURRENT_TEAM_KEY)
+    return str(marker["source"]) if marker else "published"
 
 
 def squad_score_projections(conn: Connection, snapshot: TeamSnapshot) -> list[PlayerProjection]:
@@ -343,12 +368,22 @@ class _PublicTeam:
 
 
 def _score_public_team(
-    conn: Connection, payload: dict[str, Any], bootstrap: BootstrapStatic, settings: Settings
+    conn: Connection,
+    payload: dict[str, Any],
+    bootstrap: BootstrapStatic,
+    settings: Settings,
+    user_id: Any = None,
 ) -> _PublicTeam:
     """Score the squad, reusing its stored OpenRouter sentence. A new squad asks again."""
-    snapshot = snapshot_from_cache(payload, bootstrap, current_season_id(conn))
+    if user_id is None:
+        snapshot = snapshot_from_cache(payload, bootstrap, current_season_id(conn))
+    else:
+        snapshot = my_snapshot(conn, user_id, int(payload["entry"]["id"]), payload, bootstrap)
     projections = squad_score_projections(conn, snapshot)
     scored = compute_squad_score(conn, snapshot, projections)
+    if lineup_source(snapshot) != "published":
+        # Stored sentences are shared with everyone who views this squad, and a manager can send any lineup.
+        return _PublicTeam(snapshot, projections, scored, ask_model=False)
     stored = get_squad_score_reason(conn, squad_team_hash(snapshot.squad_players))
     if stored:
         return _PublicTeam(snapshot, projections, replace(scored, reason=stored), ask_model=False)
@@ -369,8 +404,10 @@ async def public_team_with_reason(
     payload: dict[str, Any],
     bootstrap: BootstrapStatic,
     settings: Settings,
+    user_id: Any = None,
 ) -> dict[str, Any]:
-    team = await db.run(_score_public_team, payload, bootstrap, settings)
+    """The team report. With `user_id`, that user's own team, including a lineup FPL has not published."""
+    team = await db.run(_score_public_team, payload, bootstrap, settings, user_id)
     scored = team.scored
     if team.ask_model:
         written = await request_squad_score_reason(scored, settings=settings)
@@ -461,11 +498,16 @@ async def suggest_plan(
     max_hits: int | None,
     lock_ids: list[int],
     exclude_ids: list[int],
+    user_id: Any = None,
 ) -> dict[str, Any] | None:
     """`build_horizon_plan` for a route: no connection held for the solve, and the solve off the loop."""
 
     def load(conn: Connection) -> tuple[TeamSnapshot, list[PlayerOpt]]:
-        snapshot = snapshot_from_cache(payload, bootstrap, current_season_id(conn), overrides)
+        if user_id is None:
+            snapshot = snapshot_from_cache(payload, bootstrap, current_season_id(conn), overrides)
+        else:
+            entry_id = int(payload["entry"]["id"])
+            snapshot = my_snapshot(conn, user_id, entry_id, payload, bootstrap, overrides)
         options = horizon_options(
             conn, snapshot, weights=weights, horizon=horizon, lock_ids=lock_ids, exclude_ids=exclude_ids
         )
@@ -852,7 +894,7 @@ def _prepare_lineup(
     bootstrap: BootstrapStatic,
 ) -> dict[str, Any] | _LineupJob:
     """The stored lineup, or what is needed to choose one."""
-    snapshot = snapshot_from_cache(payload, bootstrap, current_season_id(conn))
+    snapshot = my_snapshot(conn, user_id, entry_id, payload, bootstrap)
     opts = _squad_opts(conn, snapshot, weights)
     if len(opts) != 15:
         raise HTTPException(status_code=422, detail="squad is incomplete")
@@ -1031,7 +1073,7 @@ def _prepare_transfers(
     bootstrap: BootstrapStatic,
 ) -> dict[str, Any] | _TransferJob:
     """The stored advice, or what is needed to choose some."""
-    snapshot = snapshot_from_cache(payload, bootstrap, current_season_id(conn))
+    snapshot = my_snapshot(conn, user_id, entry_id, payload, bootstrap)
     if len(snapshot.squad_players) != 15:
         raise HTTPException(status_code=422, detail="squad is incomplete")
     player_ids = [int(player["element"]) for player in snapshot.squad_players]

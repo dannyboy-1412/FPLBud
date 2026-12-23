@@ -12,6 +12,7 @@ from api.services import (
     fetch_entry_or_404,
     insights_payload,
     market_payload,
+    my_snapshot,
     season_stats_payload,
     squad_stats_payload,
 )
@@ -64,8 +65,14 @@ async def my_squad(
     settings: Settings = Depends(get_settings_dep),
 ) -> dict:
     profile = await db.run(_saved_profile, user["id"])
-    payload, _bootstrap = await fetch_entry_or_404(db, settings, int(profile["fpl_entry_id"]))
-    return await db.run(squad_stats_payload, {"picks": payload["picks"]["picks"]}, dict(profile["weights"]))
+    entry_id = int(profile["fpl_entry_id"])
+    payload, bootstrap = await fetch_entry_or_404(db, settings, entry_id)
+
+    def read(conn: Connection) -> dict[str, Any]:
+        snapshot = my_snapshot(conn, user["id"], entry_id, payload, bootstrap)
+        return squad_stats_payload(conn, {"picks": snapshot.picks}, dict(profile["weights"]))
+
+    return await db.run(read)
 
 
 @router.get("/me/stats/season")

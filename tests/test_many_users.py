@@ -553,7 +553,7 @@ async def test_importing_a_team_twice_at_once_queues_one_run(
         return None
 
     monkeypatch.setattr(me, "fetch_entry_or_404", fetch)
-    monkeypatch.setattr(me, "snapshot_from_cache", lambda *_args: snapshot)
+    monkeypatch.setattr(services, "snapshot_from_cache", lambda *_args: snapshot)
     monkeypatch.setattr(me, "kickoff", kickoff)
     async with _client(_app(pool)) as client:
         for path, method, body in (("/me/team", "PUT", {"entry_id": ENTRY_ID}), ("/me/team/import", "POST", {})):

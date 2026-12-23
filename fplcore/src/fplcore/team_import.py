@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
+from fplcore.current_team import CURRENT_TEAM_KEY, CurrentTeam
 from fplcore.models import (
     ChipUsed,
     ChipWindow,
@@ -219,9 +220,16 @@ def build_snapshot(
     season_id: str,
     max_extra_free_transfers: int = 4,
     overrides: dict[str, Any] | None = None,
+    current: CurrentTeam | None = None,
 ) -> TeamSnapshot:
     entry: Entry = merged.entry
     picks_payload: PicksPayload = merged.picks
+    if current is not None and not current.applies_to(
+        season_id=season_id, entry_id=entry.id, current_event=entry.current_event
+    ):
+        current = None
+    if current is not None:
+        picks_payload = current.published_shape(picks_payload)
     history: EntryHistory = merged.history
     transfers: list[TransferRow] = merged.transfers
 
@@ -245,6 +253,11 @@ def build_snapshot(
     bank = picks_payload.entry_history.bank or entry.last_deadline_bank or 0
     value = picks_payload.entry_history.value or entry.last_deadline_value or 0
     available = chips_available_this_half(chip_windows, history.chips, entry.current_event)
+    if current is not None:
+        selling |= {str(p.element): p.selling_price for p in current.picks if p.selling_price is not None}
+        bank = bank if current.bank is None else current.bank
+        ft = ft if current.free_transfers is None else current.free_transfers
+        available = [chip for chip in available if chip["name"] != current.active_chip]
     used = [{"name": CHIP_CANONICAL.get(c.name.lower(), c.name.lower()), "event": c.event} for c in history.chips]
     flags = player_flags(players, pick_ids)
     squad_players = []
@@ -289,6 +302,8 @@ def build_snapshot(
         squad_players=squad_players,
     )
     snapshot = apply_overrides(snapshot, overrides)
+    if current is not None:
+        snapshot.overrides = {**(snapshot.overrides or {}), CURRENT_TEAM_KEY: current.marker()}
     payload = snapshot.to_payload()
     payload.pop("content_hash", None)
     snapshot.content_hash = hashlib.sha256(

@@ -1,7 +1,7 @@
 # FPLBud: Architecture (v1)
 
 **Goal of v1:** FPLBud imports an FPL squad (picks, bank, chips, free transfers) by public team ID. **Guests** get an instant next-GW suggestion using the default metrics. **Signed-in users** (Google via Supabase Auth) save their team once, and a background **team agent** straight away produces three plans: next GW, next 3 GWs and next 5 GWs. Each plan covers transfers or a roll, hits, captain and vice, XI and bench, chip advice, and reasoning. Plans are scored by custom metrics, and users can change how much each metric counts.
-**Not in v1:** squad builder, FPL account login (the official "my team" endpoint), paid tier (§2A).
+**Not in v1:** squad builder, FPL account login (FPLBud never holds FPL credentials, see §6 step 5), paid tier (§2A).
 **Stack:** Next.js (Vercel), Python FastAPI with pandas and PuLP (Render or Fly.io), Supabase Postgres and Auth (Google OAuth), and a GitHub Actions cron for ingestion.
 **Core principle:** the heavy work happens offline. A scheduled job ingests FPL data and precomputes each player's metric components. Each request only applies live availability and runs a small MILP, so it should take well under 1 second. The agent's maths is deterministic; an LLM is only an optional writer of explanations, planned for the future paid tier.
 
@@ -217,7 +217,11 @@ Suggested transfers (`POST /me/suggested-transfers`) call the same solver with `
    `free_used = event_transfers − event_transfers_cost/4`, then `FT = clamp(FT − free_used + 1, 1, 1 + max_extra_free_transfers)`.
    This checked out on a real entry (gave 1 FT for GW7). How FTs carry over when a WC or FH is played should be confirmed against the official rules. The UI always lets the user override FT.
 4. **Selling price estimate.** The purchase price is the most recent `element_in_cost` from `entry/{id}/transfers/`. If the player was held since GW1, use `now_cost − cost_change_start`. Then `sell = buy + floor((now − buy)/2)` if now > buy, else `now`. Mark this as an estimate, since the bank can also be overridden.
-5. **Caveat shown in the UI:** transfers already made for the *next* GW aren't visible until its deadline (picks return 404, my-team returns 403). The squad can be edited by hand before generating suggestions.
+5. **The current lineup.** FPL publishes picks only at a deadline. Lineup, captain and transfer changes for the *next* GW are hidden until then (picks return 404, and my-team returns 403 to anyone but the signed-in manager). So a signed-in user gives us their current lineup, in one of two ways:
+   - **From FPL.** A bookmark (`web/lib/fpl-bookmark.ts`) runs on fantasy.premierleague.com, reads `my-team/{id}/` with the manager's own session and opens `/sync#<lineup>`. It sends picks, selling prices, bank, free transfers and the active chip. The FPL token never leaves the FPL page. `/sync` saves at once when the visitor came from FPL and asks first otherwise.
+   - **By hand.** Edit lineup on the Team page swaps players and armbands. Bank and transfers keep their last synced value.
+
+   `PUT /me/team/current` stores it as `current_team` in `tracked_entries.overrides`, writes a snapshot and queues a run. `my_snapshot` in `api/services.py` applies it everywhere the user's own team is read. It holds for one gameweek: once `entry.current_event` reaches that gameweek, the published picks are used again, and the scheduled rerun replaces the snapshot. `/public/team` never shows it.
 
 ## 6A. Team agent (signed-in users; runs in the background after import)
 
@@ -302,6 +306,9 @@ Auth: **Public** = anyone, rate-limited by IP. **Optional** = guest behaviour un
 | `GET /me` | User | profile (entry ID, weights, defaults) plus latest snapshot and `latest_run_id` |
 | `PUT /me` | User | update horizon and hit defaults. Saving enqueues a `user_rerun` |
 | `PUT /me/team` | User | body `{entry_id}`. Validates against FPL `entry/{id}`, saves it to the profile, upserts `tracked_entries`, then imports as below |
+| `GET /me/team` | User | the team report for the user's own team, with their current lineup when they saved one |
+| `PUT /me/team/current` | User | body `{entry_id, source: fpl or manual, picks[15], bank?, free_transfers?, active_chip?}`. Saves the lineup for the next deadline. 409 for another team, 422 for an illegal lineup |
+| `DELETE /me/team/current` | User | goes back to the published lineup |
 | `POST /me/team/import` | User | body `{overrides?:{free_transfers, bank, squad[15]}}`. Fetches from FPL (5-minute cache), stores a `team_snapshot`, and enqueues an agent run. **Returns `202 {snapshot, run_id, status}`** |
 | `POST /me/agent/rerun` | User | returns `202 {run_id}` (capped by `AGENT_RERUN_LIMIT_PER_HOUR`) |
 | `GET /me/agent/latest` | User | latest successful run with all three horizon results |

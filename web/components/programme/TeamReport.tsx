@@ -3,6 +3,7 @@ import { POSITIONS } from "@/components/dashboard/stats/format";
 import { StatTable } from "@/components/dashboard/stats/StatTable";
 import { PitchSwitcher, type PitchLineup } from "@/components/programme/PitchSwitcher";
 import type { PlayerRow, PublicTeam, SquadScoreNotes } from "@/lib/api";
+import { lineupKey } from "@/lib/lineup";
 
 function scoreLabel(value: number | undefined) {
   if (value == null || Number.isNaN(value)) return "—";
@@ -145,7 +146,8 @@ export function TeamView({
         projected={team.projected_points}
       />
       <div className="mt-8">
-        <PitchSwitcher team={team} lineup={lineup} />
+        {/* A new lineup starts over: suggestions and edits belong to the one they were made for. */}
+        <PitchSwitcher key={lineupKey(team.squad_players)} team={team} lineup={lineup} />
       </div>
       {showStats ? <TeamStats team={team} leaders={leaders} /> : null}
     </>

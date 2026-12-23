@@ -1057,6 +1057,25 @@ a.section-tab:hover { color: var(--ink); }
   .pitch-shirt { width: 30px; height: 26px; }
 }
 
+.pitch-card.is-blocked { opacity: 0.4; cursor: not-allowed; }
+.pitch-card.is-blocked:hover { transform: none; }
+
+.lineup-status { max-width: 40rem; }
+.lineup-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin-top: 8px; }
+.lineup-sync { margin-top: 8px; }
+.lineup-sync summary { cursor: pointer; font-size: 0.875rem; font-weight: 600; }
+.lineup-sync ol { list-style: decimal; margin: 10px 0; padding-left: 20px; display: grid; gap: 8px; }
+.lineup-bookmark {
+  display: inline-block;
+  padding: 4px 12px;
+  border: 1px dashed var(--ink-faint);
+  border-radius: 999px;
+  color: var(--ink);
+  font-weight: 600;
+  text-decoration: none;
+  cursor: grab;
+}
+
 /* Hidden route cache keeps .chat-workspace mounted with display:none. */
 .page:has(.chat-workspace:not([style*="display: none"])),
 .page--app {

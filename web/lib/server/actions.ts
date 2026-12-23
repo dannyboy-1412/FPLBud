@@ -11,6 +11,7 @@ import {
   type SuggestedTransfers,
   type SuggestedXi,
 } from "@/lib/api";
+import type { CurrentLineup } from "@/lib/lineup";
 import { getPublicTeam } from "@/lib/server/data";
 import { getAccessToken } from "@/lib/server/session";
 import { createClient } from "@/lib/supabase/server";
@@ -133,6 +134,27 @@ export async function saveSettings(input: {
     });
     refresh();
     return { saved: true };
+  } catch (err) {
+    if (err instanceof ApiError) return { error: err.message };
+    return { error: "We can't reach the press room right now." };
+  }
+}
+
+export async function saveCurrentLineup(lineup: CurrentLineup): Promise<{ error?: string }> {
+  return changeLineup({ method: "PUT", body: JSON.stringify(lineup) });
+}
+
+export async function resetCurrentLineup(): Promise<{ error?: string }> {
+  return changeLineup({ method: "DELETE" });
+}
+
+async function changeLineup(init: RequestInit): Promise<{ error?: string }> {
+  const token = await getAccessToken();
+  if (!token) return { error: "Sign in to FPLBud, then try again." };
+  try {
+    await api("/me/team/current", { ...init, token });
+    refresh();
+    return {};
   } catch (err) {
     if (err instanceof ApiError) return { error: err.message };
     return { error: "We can't reach the press room right now." };

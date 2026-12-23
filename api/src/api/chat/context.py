@@ -15,6 +15,7 @@ from api.services import ranked_players
 from fplcore.chat.cache import current_cache
 from fplcore.chat.prompt import ContextView, SquadRow
 from fplcore.constants import DEFAULT_WEIGHTS, POSITION_SHORT
+from fplcore.current_team import CURRENT_TEAM_KEY
 from fplcore.db import chat_repo
 from fplcore.db.repos import current_season_id
 from fplcore.db.stats_repo import started_gameweek, upcoming_gameweek
@@ -136,6 +137,10 @@ def _apply_snapshot(
 ) -> None:
     view.snapshot_id = int(snapshot["id"])
     view.snapshot_gw = int(snapshot["event"])
+    marker = (snapshot.get("overrides") or {}).get(CURRENT_TEAM_KEY)
+    if marker:
+        view.lineup_source = str(marker["source"])
+        view.lineup_gw = int(marker["for_event"])
     fetched = snapshot.get("fetched_at")
     view.snapshot_fetched_at = _iso(fetched) if isinstance(fetched, datetime) else None
     view.bank_m = pounds(snapshot.get("bank"))

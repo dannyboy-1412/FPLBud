@@ -127,6 +127,7 @@ def _wire(monkeypatch: pytest.MonkeyPatch, players: list[PlayerOpt], squad: list
 
     monkeypatch.setattr(services, "fetch_merged_entry", load)
     monkeypatch.setattr(services, "snapshot_from_cache", lambda *args, **kwargs: _snapshot(squad))
+    monkeypatch.setattr(services, "get_current_team", lambda *_args: None)
     monkeypatch.setattr(services, "current_season_id", lambda conn: "2026/27")
     monkeypatch.setattr(services, "_squad_opts", lambda conn, snapshot, weights: players)
     monkeypatch.setattr(services.stats_repo, "next_gw_id", lambda conn, season_id: 12)

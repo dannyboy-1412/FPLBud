@@ -399,6 +399,12 @@ button.masthead-account { padding: 0; border: 0; background: none; font: inherit
 .btn-destructive { background: var(--claret); color: var(--paper-bright); }
 .btn-destructive:hover:not(:disabled) { background: color-mix(in srgb, var(--claret) 88%, var(--ink)); }
 .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+/* Fading a filled button leaves its label unreadable on dark paper, so it goes neutral instead. */
+.btn-primary:disabled, .btn-destructive:disabled {
+  opacity: 1;
+  background: color-mix(in srgb, var(--ink) 7%, var(--paper-deep));
+  color: var(--ink-faint);
+}
 
 /* Same shape as the chat composer: one field with its action inside. */
 .id-label { display: block; margin-bottom: 8px; font-size: 0.875rem; font-weight: 600; }

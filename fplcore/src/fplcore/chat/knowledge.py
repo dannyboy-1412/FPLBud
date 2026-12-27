@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-RULES_VERSION = "2026-27-f"
+RULES_VERSION = "2026-27-g"
 LAST_VERIFIED = "2026-12-27"
 
 TOPICS: dict[str, str] = {
@@ -72,8 +72,8 @@ TOPICS: dict[str, str] = {
         "the linked FPL team, sign out and delete account. It also lists the preferences saved from chat, each with a "
         "Remove button, and has Clear chat history. One chat can be deleted from the list of chats. "
         "To link a team, enter the public FPL team ID, the number in the address of the Points page on the FPL site. "
-        "Settings has no button to change a team that is already linked. Opening the /onboarding page of FPLBud lets the "
-        "user enter another team ID and replaces it. "
+        "To change a team that is already linked, use Change team under Account in Settings, enter the other team ID and "
+        "confirm it. The new team replaces the old one. "
         "FPLBud reads the lineup FPL published at the last deadline. For changes made since, use Edit lineup on the Team page, "
         "or the Send to FPLBud bookmark under Update from FPL in one click. "
         "FPLBud never asks for the FPL password and cannot change anything on the FPL site: the user makes transfers, "

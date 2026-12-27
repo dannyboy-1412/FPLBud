@@ -312,6 +312,9 @@ export function SettingsForm({
                   <span className="nums">(#{profile.fpl_entry_id})</span>{" "}
                   <Link href="/dashboard" className="settings-inline-link">
                     Open team
+                  </Link>{" "}
+                  <Link href="/onboarding" className="settings-inline-link">
+                    Change team
                   </Link>
                 </p>
               ) : (

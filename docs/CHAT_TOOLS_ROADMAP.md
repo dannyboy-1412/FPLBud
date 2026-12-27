@@ -25,7 +25,7 @@ Five reads for questions that need more than a projection. Each returns figures 
 | `get_head_to_head(opponent, player_id \| team)` | "How does X do against Arsenal?", "Liverpool's record against United" | this season plus the archive. Clubs relegated since are still found by name |
 | `analyse_matchup(team, opponent)` | "Preview City v Arsenal", "which side should I target?" | both clubs' table position, attack and defence ranks, season and last-5 form, record at the venue, xG and xGA per game, top projected players, recent meetings |
 | `get_team_stats(sort, venue, last_n)` | "Leakiest defences", "best attacks", "form table" | finished fixtures and summed player xG |
-| `rank_players(stat, ...)` | "Most xG among midfielders under £7m", "best value defenders", "top differentials by xGI in the last 4" | players row for the season, `player_gameweek_stats` for the last 1 to 8 gameweeks |
+| `rank_players(stat, ...)` | "Most xG among midfielders under £7m", "best value defenders", "top differentials by xGI in the last 4" | players row for the season, or FPL's own totals while a gameweek is on, `player_gameweek_stats` for the last 1 to 8 gameweeks |
 
 `BoundTool.result_token_cap` lets a tool return more than the default cap; the scouting report and matchup use it. Answers to a full analysis may run to about 350 words (`MAX_ANSWER_CHARS` 2600, `chat_max_output_tokens` 1200).
 

@@ -11,6 +11,7 @@ from api.chat.tools.captain import get_captain_options
 from api.chat.tools.chart import show_chart
 from api.chat.tools.common import limit_queries
 from api.chat.tools.compare import compare_players
+from api.chat.tools.draft import draft_full_squad
 from api.chat.tools.fixtures import get_fixtures
 from api.chat.tools.gameweek import get_gameweek_context
 from api.chat.tools.head_to_head import get_head_to_head
@@ -48,6 +49,7 @@ def tool_set() -> list[BoundTool]:
     return [
         scout_my_squad,
         scout_targets,
+        draft_full_squad,
         get_gameweek_context,
         get_my_team,
         search_players,

@@ -128,6 +128,7 @@ def tool_label(name: str, arguments: dict[str, Any] | None) -> str:
         "show_chart": "Drawing a chart",
         "scout_my_squad": "Scouting your squad",
         "scout_targets": "Scouting targets",
+        "draft_full_squad": "Building your squad",
     }
     label = labels.get(name, "Looking that up")
     if name == "get_player" and arguments:

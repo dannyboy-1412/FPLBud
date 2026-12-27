@@ -15,14 +15,15 @@ from typing import Literal
 from fplcore.chat.types import ToolCall, ToolResult
 from fplcore.constants import MAX_FREE_TRANSFERS
 
-Decision = Literal["transfers", "captain", "chips", "squad", "player"]
-Lens = Literal["minutes", "chances", "opponents", "calendar", "news"]
+Decision = Literal["draft", "transfers", "captain", "chips", "squad", "player"]
+Lens = Literal["whole_team", "minutes", "chances", "opponents", "calendar", "news"]
 
 REVIEW_MARK = "[REVIEW BEFORE SENDING]"
 
 # When a turn touches more than one kind, the first one here decides the questions it must survive.
-_PRIORITY: tuple[Decision, ...] = ("chips", "transfers", "captain", "squad", "player")
+_PRIORITY: tuple[Decision, ...] = ("draft", "chips", "transfers", "captain", "squad", "player")
 _DECISION_TOOLS: dict[str, Decision] = {
+    "draft_full_squad": "draft",
     "evaluate_transfers": "transfers",
     "scout_targets": "transfers",
     "get_captain_options": "captain",
@@ -44,6 +45,7 @@ _PLAYING = frozenset[Lens]({"minutes", "chances", "opponents"})
 _LENSES: dict[str, frozenset[Lens]] = {
     "scout_my_squad": _PLAYING,
     "scout_targets": _PLAYING,
+    "draft_full_squad": _PLAYING | {"whole_team", "calendar"},
     "get_captain_options": _PLAYING,
     "analyse_player": _PLAYING,
     "compare_players": _PLAYING,
@@ -57,6 +59,7 @@ _LENSES: dict[str, frozenset[Lens]] = {
     "search_news": frozenset({"news"}),
 }
 _NEEDED: dict[Decision, tuple[Lens, ...]] = {
+    "draft": ("whole_team", "news"),
     "transfers": ("minutes", "chances", "opponents", "news"),
     "captain": ("minutes", "chances", "opponents", "news"),
     "chips": ("minutes", "chances", "opponents", "calendar", "news"),
@@ -64,6 +67,7 @@ _NEEDED: dict[Decision, tuple[Lens, ...]] = {
     "player": ("minutes", "chances", "opponents", "news"),
 }
 _SOURCE: dict[Decision, str] = {
+    "draft": "Use draft_full_squad.",
     "transfers": "Use scout_my_squad for the squad and scout_targets for who could come in.",
     "captain": "Use get_captain_options.",
     "chips": "Use scout_my_squad.",
@@ -71,6 +75,7 @@ _SOURCE: dict[Decision, str] = {
     "player": "Use analyse_player for one player or compare_players for several.",
 }
 _GAPS: dict[Lens, str] = {
+    "whole_team": "The team: you have not built the 15 they asked for. Use draft_full_squad.",
     "minutes": "Minutes and role: you have not checked who is nailed and who is being rotated.",
     "chances": "Chances: you have not checked xG, xA, set pieces or finishing against xG.",
     "opponents": "Opponents: you have not checked how good the next opponents really are.",
@@ -95,6 +100,15 @@ _KEEPERS = (
     "the kinder match starts. Being busy is not a reason to pick a goalkeeper."
 )
 _CHALLENGES: dict[Decision, tuple[str, ...]] = {
+    "draft": (
+        "They asked for a team. Is the whole team there: all 15 names with prices, the eleven, the bench in order, the "
+        "captain, the vice, the total cost and the money left?",
+        "Does the answer open with the team? If you would play the chip another week or use transfers, that is one "
+        "sentence after the team. It never replaces the team, and it is never the opening line.",
+        "Does the squad match the last draft_full_squad result exactly? If you want a different player, call it again.",
+        "Is anyone in it injured, suspended or about to lose his place? Call it again without him.",
+        "Have you said why the four or five most important picks are in, on minutes, chances and opponents?",
+    ),
     "transfers": (
         _REASON,
         "Take each move alone. Drop any you could not defend to a rival manager.",
@@ -173,6 +187,29 @@ _FPL_DECISION: tuple[tuple[Decision, re.Pattern[str]], ...] = (
 )
 
 
+# "Build me a wildcard team". Asking whether to play the chip, or for a view on a draft, is something else.
+_CHIP = r"(?:wild\s?cards?|wc|free\s?hit|fh)"
+_TEAM = r"(?:team|squad|draft|side|eleven|xi|15|fifteen)"
+_BUILD = (
+    r"(?:build|make|give|draft|create|pick|choose|select|show|suggest|recommend|design|put together|need|want|what|who|best"
+    r"|complete|full|whole|entire)"
+)
+_WANTS_TEAM = re.compile(
+    rf"\b{_BUILD}\b[^.?!]{{0,60}}(?:\b{_CHIP}\b[^.?!]{{0,30}}\b{_TEAM}\b|\b{_TEAM}\b[^.?!]{{0,30}}\b(?:{_CHIP}|from scratch)\b)"
+    rf"|^\W*(?:my )?{_CHIP} {_TEAM}\W*(?:please\W*)?$",
+    re.IGNORECASE,
+)
+_ABOUT_A_TEAM = re.compile(
+    r"^\W*(?:should i|would you|do you|does|did|is|are|was|rate|review|when|do i|will|why|how|which week|what (?:week|gameweek|makes))\b",
+    re.IGNORECASE,
+)
+
+
+def asks_for_a_team(question: str) -> bool:
+    """Whether the words ask for a whole Wildcard or Free Hit team to be built."""
+    return bool(_WANTS_TEAM.search(question)) and not _ABOUT_A_TEAM.match(question)
+
+
 def asks_for_advice(question: str) -> bool:
     """Whether the words ask for a judgement and not a fact."""
     return bool(_STRONG.search(question)) or (bool(_ADVICE.search(question)) and not _FACT.match(question))
@@ -192,6 +229,8 @@ def decision_kind(
     reads is left alone when earlier lookups are still in the thread.
     """
     calls = list(ran)
+    if asks_for_a_team(question):
+        return "draft"
     advice = asks_for_advice(question)
     fact = not advice and bool(_FACT.match(question))
     found: set[Decision] = set()

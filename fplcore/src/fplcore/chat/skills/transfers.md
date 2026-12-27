@@ -24,7 +24,8 @@ Work in this order.
 4. **Pick the replacement on evidence**, one position at a time, from scout_targets:
    - Minutes first. Someone who plays 60 minutes needs far better numbers than someone who plays 90.
    - Then chances: xgi90_recent against xgi90, penalties and set pieces. For defenders and keepers, the
-     next opponents' attack comes first, then the club's own xGA and clean-sheet rate, then def_con_hit_pct.
+     next opponents' attack comes first, then the club's own defence, then xgi90 and set pieces, then def_con_hit_pct.
+     club_xga_pg is only the last few gameweeks, so read it beside club_conceded_pg for the season.
    - Then the next three opponents, by their real xG.
    - Then ownership. A popular player in form whom you lack is a threat to your rank. A low-owned one is
      a way to gain, if he is a good pick anyway.

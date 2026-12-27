@@ -261,6 +261,17 @@ pass as FPL data.
 - OpenRouter, Web fetch: https://openrouter.ai/docs/guides/features/server-tools/web-fetch
 - OpenRouter, Reasoning tokens: https://openrouter.ai/docs/guides/best-practices/reasoning-tokens
 
+### From the manager's own review (28 Dec 2026)
+
+| Change | Where | Why |
+|---|---|---|
+| `draft_full_squad(chip, gameweek, budget_m, keep_ids, exclude_ids)` | `api/chat/tools/draft.py`, `fplcore/squad_draft.py` | Asked for a Wildcard team, the chat advised against the chip instead. This builds a legal 15 inside the budget from every player, with the eleven, bench and captain. A used chip is planned for the next set |
+| `draft` as a kind of decision | `fplcore/chat/evidence.py` | "Build me a Wildcard team" is not "should I play it?". An answer without the team is sent back once |
+| News reads respected sites only | `api/chat/tools/sources.py` | An unknown blog once decided a Free Hit answer. The list goes to the search as `allowed_domains`, and a digest built only on other sites is dropped. Update `CLUBS` every summer |
+| `club_conceded_pg` beside `club_xga_pg` | `fplcore/stats/scouting.py` | The xG figure covers the last 8 gameweeks only, and was read as the season. A defender's own goal threat now counts for him too |
+
+`tests/test_chat_answer_feedback.py` holds a test for each.
+
 ## 6. Many users at once (22 Dec 2026)
 
 Until now one busy user could use up what everyone shared. Limits now come in two layers: what one

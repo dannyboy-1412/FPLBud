@@ -1262,6 +1262,14 @@ a.section-tab:hover { color: var(--ink); }
 @media (max-width: 374px) {
   .page:has(.chat-workspace:not([style*="display: none"])) > .masthead,
   .page--app > .masthead { padding: 0 12px; }
+  .page:has(.chat-workspace:not([style*="display: none"])) .masthead-link,
+  .page--app .masthead-link { padding: 0 7px; }
+  .page:has(.chat-workspace:not([style*="display: none"])) .masthead-clock,
+  .page--app .masthead-clock { padding: 3px 7px; }
+}
+
+/* No room left for the countdown. The new chat screen still shows it. */
+@media (max-width: 349px) {
   .page:has(.chat-workspace:not([style*="display: none"])) .masthead-edition,
   .page--app .masthead-edition { visibility: hidden; }
 }

@@ -29,6 +29,7 @@ export function AccountMenu({ initial }: { initial: string }) {
     };
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
+      event.preventDefault();
       setOpen(false);
       triggerRef.current?.focus();
     };

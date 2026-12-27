@@ -5,6 +5,7 @@ import { useSearchParams } from "next/navigation";
 import { Composer } from "@/components/chat/Composer";
 import { Conversation } from "@/components/chat/Conversation";
 import { PromptChips } from "@/components/chat/EmptyBriefing";
+import { RailResizer } from "@/components/chat/RailResizer";
 import { ThreadRail } from "@/components/chat/ThreadRail";
 import { threadTitle } from "@/components/chat/stamps";
 import type { BriefingSquad } from "@/components/chat/briefing";
@@ -26,9 +27,12 @@ import {
   type StoredMessage,
   type StoredThread,
 } from "@/lib/chat";
+import { applyRail, currentRail, saveRail, type Rail } from "@/lib/chat-rail";
 import { readChatThreadTitle } from "@/lib/server/actions";
 
-const RAIL_KEY = "fplbud.chat.rail";
+/** Questions typed but not sent, by chat. Opening another chat builds this screen again. */
+const drafts = new Map<string, string>();
+const NEW_CHAT = "new";
 
 type BriefingEvent = { id: number; name: string; deadline_time: string };
 
@@ -62,7 +66,7 @@ export function ChatWorkspace({
   const [threadId, setThreadId] = useState<string | null>(thread?.id ?? null);
   const [bubbles, setBubbles] = useState<ChatBubble[]>(() => messages.map(bubbleFromStored));
   const [live, setLive] = useState<LiveTurn>(() => ({ ...emptyTurn(), turnId: runningTurn, error: unanswered }));
-  const [draft, setDraft] = useState("");
+  const [draft, setDraft] = useState(() => drafts.get(thread?.id ?? NEW_CHAT) ?? "");
   const [busy, setBusy] = useState(runningTurn != null);
   const [drawer, setDrawer] = useState(false);
   const [narrow, setNarrow] = useState(false);
@@ -80,6 +84,7 @@ export function ChatWorkspace({
   const stopRef = useRef<() => void>(() => {});
   const startRef = useRef<() => void>(() => {});
   const closeRef = useRef<() => void>(() => {});
+  const chatsRef = useRef<() => void>(() => {});
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const titleWatch = useRef(new Map<string, () => void>());
   const titled = useRef(new Set<string>());
@@ -91,7 +96,7 @@ export function ChatWorkspace({
   }, []);
 
   useLayoutEffect(() => {
-    setCollapsed(window.localStorage.getItem(RAIL_KEY) === "collapsed");
+    setCollapsed(currentRail().collapsed);
   }, []);
 
   useEffect(() => {
@@ -105,18 +110,26 @@ export function ChatWorkspace({
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
       if (event.key === "Escape") {
+        if (event.defaultPrevented) return;
+        if (drawerRef.current) {
+          closeRef.current();
+          return;
+        }
         if (busyRef.current) {
           event.preventDefault();
           stopRef.current();
-          return;
         }
-        if (drawerRef.current) closeRef.current();
         return;
       }
       const command = event.metaKey || event.ctrlKey;
       if (command && event.shiftKey && event.key.toLowerCase() === "o") {
         event.preventDefault();
         startRef.current();
+        return;
+      }
+      if (command && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "b") {
+        event.preventDefault();
+        chatsRef.current();
         return;
       }
       if (event.key !== "/" || command || event.altKey) return;
@@ -127,6 +140,12 @@ export function ChatWorkspace({
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  // A new chat is ready to type in. On a touch screen this would open the keyboard over the page.
+  useEffect(() => {
+    if (thread || !window.matchMedia("(hover: hover)").matches) return;
+    composerRef.current?.focus({ preventScroll: true });
   }, []);
 
   useEffect(
@@ -209,7 +228,7 @@ export function ChatWorkspace({
     setDrawer(false);
     setThreadId(null);
     setBubbles([]);
-    setDraft("");
+    setDraft(drafts.get(NEW_CHAT) ?? "");
     setAnnouncement("");
     const cleared = emptyTurn();
     liveRef.current = cleared;
@@ -224,7 +243,18 @@ export function ChatWorkspace({
     stopRef.current = stop;
     startRef.current = startFresh;
     closeRef.current = closeDrawer;
+    chatsRef.current = () => {
+      if (!showRail) return;
+      if (!narrow) toggleRail();
+      else if (drawer) closeDrawer();
+      else setDrawer(true);
+    };
   });
+
+  function changeDraft(value: string) {
+    setDraft(value);
+    drafts.set(threadId ?? NEW_CHAT, value);
+  }
 
   async function ask(text: string) {
     const question = text.trim();
@@ -232,7 +262,7 @@ export function ChatWorkspace({
     const startedWithoutThread = threadId == null;
     const clientMsgId = crypto.randomUUID();
     askedRef.current = clientMsgId;
-    setDraft("");
+    changeDraft("");
     setAnnouncement("");
     setBubbles((existing) => [...existing, userBubble(question)]);
     const cleared = emptyTurn();
@@ -332,7 +362,12 @@ export function ChatWorkspace({
 
   function touchThread(id: string, question: string, startedWithoutThread: boolean) {
     setThreadId(id);
-    if (startedWithoutThread) rememberThread(id);
+    if (startedWithoutThread) {
+      rememberThread(id);
+      // Anything typed since the question was sent belongs to the chat it started.
+      drafts.set(id, drafts.get(NEW_CHAT) ?? "");
+      drafts.delete(NEW_CHAT);
+    }
     const existing = notebook.find((item) => item.id === id);
     const seed = question.slice(0, 60);
     const provisional = existing?.title?.trim() || seed;
@@ -385,17 +420,22 @@ export function ChatWorkspace({
   }
 
   function toggleRail() {
-    setCollapsed((current) => {
-      const next = !current;
-      window.localStorage.setItem(RAIL_KEY, next ? "collapsed" : "open");
-      return next;
-    });
+    const rail = currentRail();
+    changeRail({ ...rail, collapsed: !rail.collapsed }, true);
+  }
+
+  function changeRail(rail: Rail, done: boolean) {
+    applyRail(rail);
+    setCollapsed(rail.collapsed);
+    if (done) saveRail(rail);
   }
 
   function onDeleted(id: string) {
+    drafts.delete(id);
     setNotebook((current) => current.filter((item) => item.id !== id));
     if (id === threadId) startFresh();
-    else setDrawer(false);
+    else if (drawer) closeDrawer();
+    else composerRef.current?.focus();
   }
 
   const asked = bubbles.find((message) => message.role === "user")?.text.trim().slice(0, 60);
@@ -404,13 +444,10 @@ export function ChatWorkspace({
   const showLive = busy || Boolean(live.draft) || Boolean(live.error);
   const empty = bubbles.length === 0 && !showLive;
   const showRail = notebook.length > 0;
-  const railCollapsed = showRail && collapsed && !narrow;
-  const workspaceClass = ["chat-workspace", showRail ? "has-rail" : "", railCollapsed ? "is-collapsed" : ""]
-    .filter(Boolean)
-    .join(" ");
+  const canStart = threadId != null || bubbles.length > 0;
 
   return (
-    <div className={workspaceClass}>
+    <div className={showRail ? "chat-workspace has-rail" : "chat-workspace"}>
       {narrow && drawer ? (
         <button type="button" className="chat-backdrop" aria-label="Close chats" onClick={() => setDrawer(false)} />
       ) : null}
@@ -426,13 +463,14 @@ export function ChatWorkspace({
             activeId={threadId}
             open={drawer}
             drawer={narrow}
-            collapsed={railCollapsed}
-            canStart={threadId != null || bubbles.length > 0}
+            collapsed={collapsed && !narrow}
+            canStart={canStart}
             onClose={closeDrawer}
             onToggle={toggleRail}
             onNew={startFresh}
             onDeleted={onDeleted}
           />
+          {narrow ? null : <RailResizer onChange={changeRail} />}
         </div>
       ) : null}
       <div className={empty ? "chat-stage is-empty" : "chat-stage"} inert={narrow && drawer ? true : undefined}>
@@ -446,6 +484,7 @@ export function ChatWorkspace({
           teamPromise={teamPromise}
           onRetry={retry}
           onOpenNotebook={narrow && showRail ? () => setDrawer(true) : null}
+          onNew={narrow && canStart ? startFresh : null}
         />
         <Composer
           inputRef={composerRef}
@@ -454,7 +493,7 @@ export function ChatWorkspace({
           turnsLeft={turnsLeft}
           event={event}
           teamPromise={teamPromise}
-          onChange={setDraft}
+          onChange={changeDraft}
           onSend={() => void ask(draft)}
           onStop={stop}
         />

@@ -1,11 +1,14 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
-import Link from "next/link";
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import Link, { useLinkStatus } from "next/link";
 import { NotePencil, SidebarSimple, Trash, X } from "@phosphor-icons/react";
 import { groupByGameweek, threadTitle } from "@/components/chat/stamps";
 import type { StoredThread } from "@/lib/chat";
 import { deleteChatThread } from "@/lib/server/actions";
+
+/** Opening a chat builds this list again, so where it was scrolled to is kept here. */
+let listTop = 0;
 
 export function ThreadRail({
   threads,
@@ -33,7 +36,8 @@ export function ThreadRail({
   onDeleted: (id: string) => void;
 }) {
   const newRef = useRef<HTMLButtonElement>(null);
-  const [shortcut, setShortcut] = useState("Ctrl+Shift+O");
+  const listRef = useRef<HTMLDivElement>(null);
+  const [apple, setApple] = useState(false);
   const grouped = groupByGameweek(threads, gameweek);
 
   useEffect(() => {
@@ -41,16 +45,28 @@ export function ThreadRail({
   }, [open]);
 
   useEffect(() => {
-    const apple = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
-    setShortcut(apple ? "⌘⇧O" : "Ctrl+Shift+O");
+    setApple(/Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent));
   }, []);
 
-  const className = ["chat-rail", open ? "is-open" : "", collapsed ? "is-collapsed" : ""].filter(Boolean).join(" ");
+  useLayoutEffect(() => {
+    const list = listRef.current;
+    if (!list) return;
+    list.scrollTop = listTop;
+    const row = list.querySelector(".chat-thread.is-active");
+    if (!row) return;
+    const view = list.getBoundingClientRect();
+    const at = row.getBoundingClientRect();
+    if (at.top < view.top || at.bottom > view.bottom) {
+      list.scrollTop += at.top - view.top - (view.height - at.height) / 2;
+    }
+  }, [activeId]);
+
+  const toggleLabel = collapsed ? "Expand chats" : "Collapse chats";
 
   return (
-    <aside id="chat-notebook" className={className} aria-label="Chats">
+    <aside id="chat-notebook" className={open ? "chat-rail is-open" : "chat-rail"} aria-label="Chats">
       <div className="chat-rail-head">
-        {collapsed ? null : <p className="chat-rail-label">Chats</p>}
+        <p className="chat-rail-label">Chats</p>
         {drawer ? (
           <button type="button" className="chat-rail-close" onClick={onClose}>
             <X size={16} weight="bold" />
@@ -60,7 +76,9 @@ export function ThreadRail({
           <button
             type="button"
             className="chat-rail-toggle"
-            aria-label={collapsed ? "Expand chats" : "Collapse chats"}
+            aria-label={toggleLabel}
+            aria-expanded={!collapsed}
+            title={`${toggleLabel} (${apple ? "⌘B" : "Ctrl+B"})`}
             onClick={onToggle}
           >
             <SidebarSimple size={18} />
@@ -77,35 +95,41 @@ export function ThreadRail({
         title="New chat"
       >
         <NotePencil size={18} weight="bold" />
-        {collapsed ? null : (
-          <>
-            <span>New chat</span>
-            <kbd>{shortcut}</kbd>
-          </>
-        )}
+        <span>New chat</span>
+        <kbd>{apple ? "⌘⇧O" : "Ctrl+Shift+O"}</kbd>
       </button>
-      {collapsed ? null : (
-        <div className="chat-rail-list">
-          {grouped.map((group) => (
-            <section key={group.id} aria-label={group.label}>
-              <h2 className="chat-group-label">{group.label}</h2>
-              <ul>
-                {group.threads.map((thread) => (
-                  <ThreadRow
-                    key={thread.id}
-                    thread={thread}
-                    active={thread.id === activeId}
-                    onClose={onClose}
-                    onDeleted={onDeleted}
-                  />
-                ))}
-              </ul>
-            </section>
-          ))}
-        </div>
-      )}
+      <div
+        className="chat-rail-list"
+        ref={listRef}
+        onScroll={(event) => {
+          listTop = event.currentTarget.scrollTop;
+        }}
+      >
+        {grouped.map((group) => (
+          <section key={group.id} aria-label={group.label}>
+            <h2 className="chat-group-label">{group.label}</h2>
+            <ul>
+              {group.threads.map((thread) => (
+                <ThreadRow
+                  key={thread.id}
+                  thread={thread}
+                  active={thread.id === activeId}
+                  onClose={onClose}
+                  onDeleted={onDeleted}
+                />
+              ))}
+            </ul>
+          </section>
+        ))}
+      </div>
     </aside>
   );
+}
+
+/** Shows that a chat is on its way while the server fetches it. */
+function OpeningDot() {
+  const { pending } = useLinkStatus();
+  return <span className="chat-thread-opening" data-pending={pending ? "true" : undefined} aria-hidden />;
 }
 
 function ThreadRow({
@@ -122,14 +146,28 @@ function ThreadRow({
   const [confirming, setConfirming] = useState(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const deleteRef = useRef<HTMLButtonElement>(null);
+  const askedRef = useRef(false);
   const title = threadTitle(thread.title);
+
+  // The row and its confirmation replace each other, so focus has to be carried across.
+  useEffect(() => {
+    if (confirming) askedRef.current = true;
+    else if (askedRef.current) deleteRef.current?.focus();
+  }, [confirming]);
+
+  function onConfirmKey(event: KeyboardEvent) {
+    if (event.key !== "Escape" || pending) return;
+    event.stopPropagation();
+    setConfirming(false);
+  }
 
   if (confirming) {
     return (
-      <li className="chat-thread is-confirm">
+      <li className="chat-thread is-confirm" onKeyDown={onConfirmKey}>
         <p>Delete this chat?</p>
         <div className="chat-confirm-actions">
-          <button type="button" className="chat-quiet" onClick={() => setConfirming(false)} disabled={pending}>
+          <button type="button" className="chat-quiet" autoFocus onClick={() => setConfirming(false)} disabled={pending}>
             Keep
           </button>
           <button type="button" className="chat-retry is-danger" onClick={() => void remove()} disabled={pending}>
@@ -148,15 +186,17 @@ function ThreadRow({
   return (
     <li className={active ? "chat-thread is-active" : "chat-thread"}>
       {active ? (
-        <span className="chat-thread-link" aria-current="page">
+        <span className="chat-thread-link" aria-current="page" title={title}>
           <span className="chat-thread-title">{title}</span>
         </span>
       ) : (
-        <Link href={`/chat?t=${thread.id}`} className="chat-thread-link" onClick={onClose}>
+        <Link href={`/chat?t=${thread.id}`} className="chat-thread-link" title={title} onClick={onClose}>
           <span className="chat-thread-title">{title}</span>
+          <OpeningDot />
         </Link>
       )}
       <button
+        ref={deleteRef}
         type="button"
         className="chat-thread-delete"
         aria-label={`Delete ${title}`}

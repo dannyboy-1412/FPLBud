@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { Fraunces, Instrument_Sans } from "next/font/google";
 import { EditionPreference } from "@/components/EditionPreference";
+import { RAIL_BOOT_SCRIPT } from "@/lib/chat-rail";
 import { EDITION_BOOT_SCRIPT } from "@/lib/edition";
 import "./globals.css";
 
@@ -29,7 +30,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
       className={`${fraunces.variable} ${instrument.variable} h-full`}
     >
       <head>
-        <script dangerouslySetInnerHTML={{ __html: EDITION_BOOT_SCRIPT }} />
+        <script dangerouslySetInnerHTML={{ __html: EDITION_BOOT_SCRIPT + RAIL_BOOT_SCRIPT }} />
       </head>
       <body className="min-h-full bg-paper text-ink">
         <EditionPreference />

@@ -16,7 +16,12 @@ from api.chat.tools.common import NoArgs, ok
 from api.chat.tools.reading import lookup_as_of, no_team, user_snapshot
 from fplcore.chat.registry import BoundTool
 from fplcore.chat.types import ToolContext, ToolResult, failure
-from fplcore.constants import MAX_FREE_TRANSFERS, POSITION_IDS, SECOND_HALF_START
+from fplcore.constants import (
+    MATCH_STATS_RETENTION_ROUNDS,
+    MAX_FREE_TRANSFERS,
+    POSITION_IDS,
+    SECOND_HALF_START,
+)
 from fplcore.db.repos import current_season_id
 from fplcore.db.stats_repo import (
     current_player_rows,
@@ -45,7 +50,9 @@ from fplcore.team_import import TeamSnapshot
 FIXTURE_WINDOW = 4
 CARD_NOTE = (
     "last_mins and last_pts are newest first. xgi90 is the season rate, xgi90_recent the last "
-    f"{RECENT_ROUNDS} gameweeks. hauls_season counts matches with 10 or more points. fixtures.read rates the opponent for that position from its recent xG, not the FDR."
+    f"{RECENT_ROUNDS} gameweeks. hauls_season counts matches with 10 or more points. fixtures.read rates the opponent for that position from its recent xG, not the FDR. "
+    f"club_xga_pg is expected goals allowed per match in the last {MATCH_STATS_RETENTION_ROUNDS} gameweeks only. "
+    "club_conceded_pg and club_clean_sheet_pct are goals let in and clean sheets over the whole season."
 )
 
 
@@ -78,13 +85,17 @@ def load_board(conn: Any, season: str) -> ScoutBoard:
             continue
         for team in (int(row["team_h"]), int(row["team_a"])):
             club_rounds.setdefault(team, set()).add(int(row["event"]))
-    clean_sheets = {team: form_line(team_matches(finished, team))["clean_sheet_pct"] for team in club_rounds}
+    season_form = {team: form_line(team_matches(finished, team)) for team in club_rounds}
     return ScoutBoard(
         season=season,
         gws=gws,
         players=players,
         fixtures=[row for row in fixtures_for(conn, season, gws) if row.get("event") is not None],
-        clubs=club_strengths(xg_lines(team_xg_by_fixture(conn, season)), clean_sheets),
+        clubs=club_strengths(
+            xg_lines(team_xg_by_fixture(conn, season)),
+            {team: form["clean_sheet_pct"] for team, form in season_form.items()},
+            {team: form["goals_against_pg"] for team, form in season_form.items()},
+        ),
         rounds=recent_rounds(conn, season, RECENT_ROUNDS),
         club_rounds=club_rounds,
     )

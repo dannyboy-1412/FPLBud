@@ -39,11 +39,14 @@ class ClubStrength:
     clean_sheet_pct: int | None
     attack_rank: int
     defence_rank: int
+    # Goals let in per match over the whole season. The xG figures cover recent matches only.
+    conceded_pg: float | None = None
 
 
 def club_strengths(
     xg: dict[int, dict[str, Any]],
     clean_sheets: dict[int, int | None],
+    conceded: dict[int, float] | None = None,
 ) -> dict[int, ClubStrength]:
     """Rank clubs on xG created and xG allowed over the recent matches kept in detail."""
     attack = sorted(xg, key=lambda team: -float(xg[team]["xg_pg"]))
@@ -55,6 +58,7 @@ def club_strengths(
             clean_sheet_pct=clean_sheets.get(team),
             attack_rank=attack.index(team) + 1,
             defence_rank=defence.index(team) + 1,
+            conceded_pg=(conceded or {}).get(team),
         )
         for team, line in xg.items()
     }
@@ -160,6 +164,7 @@ def evidence_card(
             card["set_pieces"] = set_pieces
     if is_defensive(position) and club is not None:
         card["club_xga_pg"] = club.xga_pg
+        card["club_conceded_pg"] = club.conceded_pg
         card["club_clean_sheet_pct"] = club.clean_sheet_pct
     if position == 1:
         card["saves_per_app"] = _saves(recent_rows)

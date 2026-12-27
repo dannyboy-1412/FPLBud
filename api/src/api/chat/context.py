@@ -139,8 +139,8 @@ def _apply_snapshot(
     view.snapshot_fetched_at = _iso(fetched) if isinstance(fetched, datetime) else None
     view.bank_m = pounds(snapshot.get("bank"))
     view.free_transfers = int(snapshot["free_transfers"])
-    view.chips_available = _chip_names(snapshot.get("chips_available"))
-    view.chips_used = _chip_names(snapshot.get("chips_used"))
+    view.chips_available = chip_names(snapshot.get("chips_available"))
+    view.chips_used = chip_names(snapshot.get("chips_used"))
     picks = list(snapshot.get("picks") or [])
     players = _players(conn, view.season_id, [int(pick["element"]) for pick in picks])
     starters: list[SquadRow] = []
@@ -204,7 +204,7 @@ def _weights(raw: object) -> dict[str, float]:
     return weights or dict(DEFAULT_WEIGHTS)
 
 
-def _chip_names(raw: object) -> list[str]:
+def chip_names(raw: object) -> list[str]:
     if not isinstance(raw, list):
         return []
     names: list[str] = []

@@ -1,8 +1,16 @@
 ---
 name: chips
-description: Wildcard, Free Hit, Bench Boost and Triple Captain timing, and blank or double gameweek planning.
+description: Wildcard, Free Hit, Bench Boost and Triple Captain timing, Wildcard and Free Hit teams, and blank or double gameweek planning.
 ---
 # Chips
+
+## Asked for a team
+"Build me a wildcard team", "give me a free hit squad": they have decided to look at the chip. Build it.
+- draft_full_squad(chip) returns a legal 15 inside the budget, picked from every player and not only the ones they own.
+- Give the whole team first. If you would wait a week, or use transfers instead, say so in one sentence at the end.
+- Read what it returned as a manager would. Drop anyone with a doubt over his minutes by calling it again with
+  exclude_ids, and use keep_ids for a player they said they want.
+- The rest of this playbook is for whether and when to play a chip.
 
 ## Method
 Each half of the season has its own Wildcard, Free Hit, Bench Boost and Triple Captain. A chip that
@@ -33,5 +41,5 @@ is not used in its half is lost, so late in a half the question becomes "which w
 - review_my_squad shows blank and double exposure for the current squad.
 
 ## Answer
-Name the chip and the week, or "Hold it" and the week you would use it instead. Give the one
+For a team: all 15, the eleven, bench, captain, vice and cost, then the reasons. For timing: name the chip and the week, or "Hold it" and the week you would use it instead. Give the one
 reason (blank count, double count, bench strength) and what would change the call.

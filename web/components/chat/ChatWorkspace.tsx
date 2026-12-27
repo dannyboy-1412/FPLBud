@@ -101,7 +101,10 @@ export function ChatWorkspace({
 
   useEffect(() => {
     const query = window.matchMedia("(max-width: 1023px)");
-    const sync = () => setNarrow(query.matches);
+    const sync = () => {
+      setNarrow(query.matches);
+      if (!query.matches) setDrawer(false);
+    };
     sync();
     query.addEventListener("change", sync);
     return () => query.removeEventListener("change", sync);

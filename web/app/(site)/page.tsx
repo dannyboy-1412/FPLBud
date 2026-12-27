@@ -13,12 +13,12 @@ import { getSignedIn } from "@/lib/server/session";
 import { parseTeamId } from "@/lib/team-id";
 
 const PLAIN_HEADLINE = "Your XI, captain and transfer, worked out";
-const guestLede = "Paste your public team ID to see your projected points and why. No sign-in needed.";
+const guestLede = "Paste your public team ID to see how good your squad is and why. No sign-in needed.";
 
 const STEPS = [
   ["Import", "A public team ID. No FPL password. Free transfers and selling prices come from the public record."],
-  ["Score", "Form, fixture difficulty, home games and expected goals and assists, ranked within position."],
-  ["Solve", "FPLBud picks the XI, the bench, the captain and the transfers that project the most points."],
+  ["Score", "Minutes, chances, defence, opponent and venue, set against everyone in the same position."],
+  ["Solve", "FPLBud picks the XI, the bench, the captain and the transfers, and shows the reasons."],
 ] as const;
 
 export default function LandingPage() {
@@ -109,7 +109,7 @@ function GuestAction({ last }: { last: LastTeam | null }) {
       {last ? (
         <div>
           <Link href={`/try/${last.id}`} className="btn btn-primary">
-            See {last.name ?? `team ${last.id}`}&apos;s projected points
+            See {last.name ?? `team ${last.id}`}&apos;s squad score
           </Link>
           <form action={forgetLastEntry} className="mt-2">
             <button type="submit" className="btn-text caption">

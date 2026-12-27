@@ -3,7 +3,8 @@
 import { useState } from "react";
 import type { PlayerRow } from "@/lib/api";
 import { tabPanelId, tabTriggerId, Tabs, type TabOption } from "@/components/programme/Tabs";
-import { MetricBar, PlayerCell } from "./StatTable";
+import { TierLabel } from "@/components/programme/Tier";
+import { PlayerCell } from "./StatTable";
 import type { PositionId } from "./insights-view";
 
 const LEADER_TABS: TabOption<string>[] = [
@@ -22,7 +23,6 @@ const GROUP: Record<PositionId, string> = {
 
 function LeaderList({ players, ownedIds }: { players: PlayerRow[]; ownedIds: number[] }) {
   if (players.length === 0) return <p className="insight-note">Nothing to show yet.</p>;
-  const peak = players.reduce((max, player) => Math.max(max, player.proj), 0);
   return (
     <ol className="mt-1">
       {players.map((player, index) => (
@@ -33,7 +33,8 @@ function LeaderList({ players, ownedIds }: { players: PlayerRow[]; ownedIds: num
           <span className="min-w-0 flex-1 text-sm">
             <PlayerCell player={player} ownedIds={ownedIds} />
           </span>
-          <MetricBar value={player.proj} max={peak} label={player.proj.toFixed(1)} />
+          <span className="caption nums">{player.fixture}</span>
+          <TierLabel tier={player.tier} />
         </li>
       ))}
     </ol>
@@ -59,7 +60,7 @@ export function LeadersCard({
     <section className="insight-card">
       <div className="insight-card-head">
         <div>
-          <p className="insight-title">{position == null ? "Projected points" : `Top ${GROUP[position]}`}</p>
+          <p className="insight-title">{position == null ? "Best picks" : `Best ${GROUP[position]}`}</p>
           <p className="insight-note">Top five for the next gameweek.</p>
         </div>
         {position == null ? (

@@ -1,13 +1,18 @@
-"""Expected FPL points per player and gameweek, built from the scoring rules.
+"""How good a pick each player is in each gameweek, from the things a manager weighs up.
 
-Every figure assumes the player is available. The caller applies the live
-injury flag, so a status change does not need this to be recomputed.
-Price, ownership and transfers are not inputs.
+A rating puts five things on one scale: the chances a player gets, how solid their club is, who they
+play and where, what they have scored all season, and their defensive work. How much each one counts was
+fitted to every start by a regular from 2023/24 to 2026/27, and checked on seasons left out of the
+fit. A rating orders players. It is not a points forecast, and it is never shown to anybody.
+
+Every figure assumes the player is available. The caller applies the live injury flag, so a status
+change does not need this to be recomputed. Price, ownership and transfers are not inputs.
 """
 
 from __future__ import annotations
 
 import math
+from collections.abc import Mapping
 from dataclasses import dataclass
 
 import numpy as np
@@ -19,76 +24,104 @@ from fplcore.metrics.matches import finished_matches
 GKP, DEF, MID, FWD = 1, 2, 3, 4
 
 ASSIST = 3.0
-CLEAN_SHEET = {GKP: 4.0, DEF: 4.0, MID: 1.0, FWD: 0.0}
-CONCEDES = frozenset({GKP, DEF})
-SAVES_PER_POINT = 3
 DEFENSIVE_CONTRIBUTION = 2.0
 
 # Per 90 minutes, before a player has shown anything. Rates are pulled toward these.
 PRIOR_XG = {GKP: 0.0, DEF: 0.04, MID: 0.13, FWD: 0.33}
 PRIOR_XA = {GKP: 0.0, DEF: 0.05, MID: 0.12, FWD: 0.08}
-PRIOR_SAVES = 2.8
-PRIOR_BONUS = {GKP: 0.2, DEF: 0.2, MID: 0.25, FWD: 0.35}
 PRIOR_DC_RATE = {GKP: 0.0, DEF: 0.3, MID: 0.15, FWD: 0.02}
-# Cards, own goals and missed penalties, per 90. They are not stored per player.
-DISCIPLINE = {GKP: -0.05, DEF: -0.2, MID: -0.2, FWD: -0.17}
-# Extra expected goals per 90 a first-choice penalty taker starts from. His real
-# expected goals already include penalties, so this fades as he plays.
+# Extra expected goals per 90 a first-choice penalty taker starts from. Their real
+# expected goals already include penalties, so this fades as they play.
 PENALTY_XG = 0.09
+# Points per appearance by an ordinary regular, without defensive points, and what those usually add.
+PRIOR_RECORD = {GKP: 3.3, DEF: 2.7, MID: 3.3, FWD: 3.8}
+USUAL_DEFENSIVE = {GKP: 0.0, DEF: 0.25, MID: 0.2, FWD: 0.02}
+RECORD_PRIOR_APPS = 8.0
 
 
 @dataclass(frozen=True)
 class Tuning:
-    """Free parameters, chosen on gameweeks 6-10 of 2026/27. scripts/backtest.py checks later ones."""
+    """How fast old matches stop counting. scripts/backtest.py checks these."""
 
     recent_weight: float = 0.5
     xg_prior_minutes: float = 540.0
     xa_prior_minutes: float = 540.0
-    bonus_prior_minutes: float = 1500.0
-    save_prior_minutes: float = 360.0
     dc_prior_starts: float = 5.0
     start_rounds: int = 6
     start_decay: float = 0.6
     start_prior: float = 0.5
     team_prior_matches: float = 3.0
     team_decay: float = 0.94
-    home_edge: float = 1.12
 
 
 TUNING = Tuning()
 
 
 @dataclass(frozen=True)
-class ExpectedPoints:
-    """One player's expected points in one gameweek, summed over its fixtures."""
+class Weights:
+    """What one unit of each input adds to a start. Club strengths are logs against the league mean."""
+
+    base: float
+    # The opponent's attack for goalkeepers and defenders, their defence for everyone else.
+    opponent: float
+    home: float
+    fdr: float
+    own_defence: float = 0.0
+    threat: float = 0.0
+    record: float = 0.0
+
+
+# scripts/backtest.py replays these. Recent points, saves and bonus were tried and added nothing:
+# one big week says little about the next, and a keeper facing a strong attack scores less, not more.
+WEIGHTS: Mapping[int, Weights] = {
+    GKP: Weights(base=3.269, opponent=-0.678, home=0.017, fdr=-0.167, own_defence=-1.493),
+    DEF: Weights(
+        base=2.077, opponent=-1.711, home=0.461, fdr=-0.233, own_defence=-2.633, threat=0.804, record=0.021
+    ),
+    MID: Weights(base=0.961, opponent=1.350, home=0.378, fdr=-0.172, threat=1.013, record=0.333),
+    FWD: Weights(base=0.854, opponent=1.350, home=0.378, fdr=-0.172, threat=1.013, record=0.333),
+}
+# The worst fixture in the league still leaves a starter something.
+FLOOR = 0.5
+# What coming off the bench is worth on the same scale.
+CAMEO = 1.2
+
+
+@dataclass(frozen=True)
+class Haul:
+    """Log-odds of a score of ten or more in a start."""
+
+    base: float
+    opponent: float
+    home: float
+    threat: float
+    own_defence: float = 0.0
+
+
+HAUL: Mapping[int, Haul] = {
+    DEF: Haul(base=-3.15, opponent=-1.767, home=0.228, threat=0.5, own_defence=-1.581),
+    MID: Haul(base=-3.19, opponent=1.612, home=0.376, threat=1.453),
+    FWD: Haul(base=-3.538, opponent=1.612, home=0.376, threat=1.453),
+}
+KEEPER_HAUL = 0.03
+
+# Where the parts of a rating come from, as a manager would group them.
+SOURCES = ("chances", "defence", "fixture", "record", "work")
+
+
+@dataclass(frozen=True)
+class PickRating:
+    """One player in one gameweek, summed over the club's matches in it."""
 
     player_id: int
     gw: int
     fixture_count: int
     minutes: float
-    appearance: float
-    goals: float
-    assists: float
-    clean_sheet: float
-    conceded: float
-    saves: float
-    defensive: float
-    bonus: float
-    discipline: float
-
-    @property
-    def total(self) -> float:
-        return (
-            self.appearance
-            + self.goals
-            + self.assists
-            + self.clean_sheet
-            + self.conceded
-            + self.saves
-            + self.defensive
-            + self.bonus
-            + self.discipline
-        )
+    total: float
+    # The rating split by source. A fixture is measured against an average one.
+    sources: Mapping[str, float]
+    # Chance of a score of ten or more in at least one of the matches.
+    haul: float
 
 
 @dataclass(frozen=True)
@@ -101,65 +134,125 @@ class MinutesOutlook:
 
 @dataclass(frozen=True)
 class PlayerRates:
-    """Per-90 rates against an average opponent, plus the chance of defensive points in a start."""
+    """What a player does against an average opponent."""
 
     position_id: int
+    # Per 90 minutes.
     xg: float
     xa: float
-    saves: float
-    bonus: float
+    # Chance of reaching the defensive points mark in a start.
     defensive: float
+    # Points per appearance without defensive points, pulled toward an ordinary regular.
+    record: float
+
+    @property
+    def threat(self) -> float:
+        """Expected goals and assists per 90, at what the position scores for them."""
+        if self.position_id == GKP:
+            return 0.0
+        return GOAL_POINTS[self.position_id] * self.xg + ASSIST * self.xa
 
 
 @dataclass(frozen=True)
-class FixtureOutlook:
-    """Goals each side is expected to score, and the same against an average opponent."""
+class MatchView:
+    """One match as a club goes into it. Strengths are expected goals per match."""
 
-    scored: float
-    conceded: float
-    usual_scored: float
-    usual_conceded: float
-
-
-def poisson_floor_div(rate: float, step: int) -> float:
-    """Expected value of floor(X / step) for X ~ Poisson(rate)."""
-    if rate <= 0:
-        return 0.0
-    probability = math.exp(-rate)
-    total = 0.0
-    for count in range(1, int(rate + 10 * math.sqrt(rate) + 12)):
-        probability *= rate / count
-        total += (count // step) * probability
-    return total
+    at_home: bool
+    fdr: int
+    attack: float
+    defence: float
+    opponent_attack: float
+    opponent_defence: float
+    league: float
 
 
-def fixture_points(
-    rates: PlayerRates, outlook: MinutesOutlook, fixture: FixtureOutlook
-) -> dict[str, float]:
-    """Expected points from one fixture, split by scoring rule."""
-    pos = rates.position_id
-    share = outlook.minutes / 90.0
-    attack = fixture.scored / fixture.usual_scored if fixture.usual_scored > 0 else 1.0
-    pressure = fixture.conceded / fixture.usual_conceded if fixture.usual_conceded > 0 else 1.0
-    clean = math.exp(-fixture.conceded)
-    # Bonus follows whatever earns it: returns for attackers, clean sheets at the back.
-    bonus_tilt = attack
-    if pos in CONCEDES:
-        usual_clean = math.exp(-fixture.usual_conceded)
-        bonus_tilt = clean / usual_clean if usual_clean > 0 else 1.0
+def _log(value: float, league: float) -> float:
+    return math.log(value / league) if value > 0 and league > 0 else 0.0
+
+
+def start_sources(rates: PlayerRates, match: MatchView) -> dict[str, float]:
+    """What a start in this match is worth, split by source. ``base`` is the same for the position."""
+    weights = WEIGHTS[rates.position_id]
+    attacking = rates.position_id in (MID, FWD)
+    opponent = match.opponent_defence if attacking else match.opponent_attack
     return {
-        "appearance": outlook.appear + outlook.sixty,
-        "goals": GOAL_POINTS[pos] * rates.xg * attack * share,
-        "assists": ASSIST * rates.xa * attack * share,
-        "clean_sheet": CLEAN_SHEET[pos] * outlook.sixty * clean,
-        "conceded": -poisson_floor_div(fixture.conceded, 2) * share if pos in CONCEDES else 0.0,
-        "saves": (
-            poisson_floor_div(rates.saves * pressure, SAVES_PER_POINT) * share if pos == GKP else 0.0
+        "base": weights.base + 0.5 * weights.home,
+        "chances": weights.threat * rates.threat,
+        "defence": weights.own_defence * _log(match.defence, match.league),
+        "fixture": (
+            weights.opponent * _log(opponent, match.league)
+            + weights.home * (0.5 if match.at_home else -0.5)
+            + weights.fdr * (match.fdr - 3)
         ),
-        "defensive": DEFENSIVE_CONTRIBUTION * rates.defensive * outlook.start,
-        "bonus": rates.bonus * bonus_tilt * share,
-        "discipline": DISCIPLINE[pos] * share,
+        "record": weights.record * rates.record,
+        "work": DEFENSIVE_CONTRIBUTION * rates.defensive,
     }
+
+
+def haul_chance(rates: PlayerRates, match: MatchView) -> float:
+    """Chance of ten points or more in a start."""
+    weights = HAUL.get(rates.position_id)
+    if weights is None:
+        return KEEPER_HAUL
+    attacking = rates.position_id in (MID, FWD)
+    opponent = match.opponent_defence if attacking else match.opponent_attack
+    odds = (
+        weights.base
+        + weights.opponent * _log(opponent, match.league)
+        + weights.home * match.at_home
+        + weights.threat * math.log(max(rates.threat, 0.3))
+        + weights.own_defence * _log(match.defence, match.league)
+    )
+    return 1.0 / (1.0 + math.exp(-odds))
+
+
+def rate_week(
+    player_id: int, gw: int, rates: PlayerRates, outlook: MinutesOutlook, matches: list[MatchView]
+) -> PickRating:
+    cameo = CAMEO * max(outlook.appear - outlook.start, 0.0)
+    total, missed = 0.0, 1.0
+    sources = dict.fromkeys(SOURCES, 0.0)
+    for match in matches:
+        parts = start_sources(rates, match)
+        total += outlook.start * max(sum(parts.values()), FLOOR) + cameo
+        missed *= 1.0 - outlook.start * haul_chance(rates, match)
+        for key in SOURCES:
+            sources[key] += outlook.start * parts[key]
+    return PickRating(
+        player_id=player_id,
+        gw=gw,
+        fixture_count=len(matches),
+        minutes=outlook.minutes * len(matches),
+        total=total,
+        sources=sources,
+        haul=1.0 - missed,
+    )
+
+
+# A rating per gameweek on a scale of 0 to 10. Goalkeepers have their own: the best one is never
+# close to the best forward, and nobody compares them.
+_MARKS = {
+    True: ((2.0, 0.0), (3.05, 4.0), (3.45, 6.0), (3.8, 8.0), (4.2, 10.0)),
+    False: ((1.5, 0.0), (3.4, 4.0), (4.2, 6.0), (4.9, 8.0), (6.0, 10.0)),
+}
+_TIERS = ((8.0, "great"), (6.0, "good"), (4.0, "fair"))
+OUT = "out"
+
+
+def mark(position_id: int, rating: float) -> float:
+    """The rating as a mark out of 10."""
+    points = _MARKS[position_id == GKP]
+    if rating <= points[0][0]:
+        return 0.0
+    for (low, mark_low), (high, mark_high) in zip(points, points[1:], strict=False):
+        if rating <= high:
+            return mark_low + (mark_high - mark_low) * (rating - low) / (high - low)
+    return points[-1][1]
+
+
+def tier(marked: float) -> str:
+    """The mark in a word. A player who cannot play is ``OUT``, which is for the caller to say."""
+    return next((name for least, name in _TIERS if marked >= least), "weak")
 
 
 def _number(frame: pd.DataFrame, column: str) -> pd.Series:
@@ -310,29 +403,25 @@ def player_rates(
     xg_prior = prior_of(PRIOR_XG) + PENALTY_XG * takes_penalties
     xg = rate("expected_goals", xg_prior, tuning.xg_prior_minutes)
     xa = assist_lift * rate("expected_assists", prior_of(PRIOR_XA), tuning.xa_prior_minutes)
-    bonus = rate("bonus", prior_of(PRIOR_BONUS), tuning.bonus_prior_minutes)
-    recent_minutes = extra("minutes")
-    saves = (90.0 * extra("saves") + tuning.save_prior_minutes * PRIOR_SAVES) / (
-        recent_minutes + tuning.save_prior_minutes
-    )
     defensive = (extra("dc_hits") + tuning.dc_prior_starts * prior_of(PRIOR_DC_RATE)) / (
         extra("starts") + tuning.dc_prior_starts
     )
+    usual = prior_of(USUAL_DEFENSIVE)
+    per_game = season("points_per_game")
+    apps = np.round(np.divide(season("total_points"), per_game, out=np.zeros(len(ids)), where=per_game > 0))
+    record = (per_game * apps + RECORD_PRIOR_APPS * (prior_of(PRIOR_RECORD) + usual)) / (
+        apps + RECORD_PRIOR_APPS
+    ) - usual
     return {
         int(player_id): PlayerRates(
-            position_id=int(pos), xg=float(g), xa=float(a), saves=float(s), bonus=float(b),
-            defensive=min(float(d), 1.0),
+            position_id=int(pos), xg=float(g), xa=float(a), defensive=min(float(d), 1.0), record=float(r)
         )
-        for player_id, pos, g, a, s, b, d in zip(
-            ids, position, xg, xa, saves, bonus, defensive, strict=True
-        )
+        for player_id, pos, g, a, d, r in zip(ids, position, xg, xa, defensive, record, strict=True)
     }
 
 
 def _recent_totals(history: pd.DataFrame) -> pd.DataFrame:
-    columns = [
-        "minutes", "starts", "expected_goals", "expected_assists", "bonus", "saves", "dc_hits",
-    ]
+    columns = ["minutes", "starts", "expected_goals", "expected_assists", "dc_hits"]
     if history.empty:
         return pd.DataFrame(columns=columns, dtype=float)
     frame = pd.DataFrame({name: _number(history, name) for name in columns if name != "dc_hits"})
@@ -388,44 +477,44 @@ def team_strengths(
     )
 
 
-def fixture_outlook(
-    team_id: int, opponent_id: int, at_home: bool, strength: TeamStrength, tuning: Tuning = TUNING
-) -> FixtureOutlook:
-    league = strength.league
-    attack = strength.attack.get(team_id, league)
-    defence = strength.defence.get(team_id, league)
-    edge = tuning.home_edge if at_home else 1 / tuning.home_edge
-    return FixtureOutlook(
-        scored=attack * strength.defence.get(opponent_id, league) / league * edge,
-        conceded=defence * strength.attack.get(opponent_id, league) / league / edge,
-        usual_scored=attack,
-        usual_conceded=defence,
-    )
-
-
 @dataclass(frozen=True)
-class PointsModel:
-    """The fitted pieces behind every projection, kept so that one can be explained."""
+class PickModel:
+    """The fitted pieces behind every rating, kept so that one can be explained."""
 
     outlooks: dict[int, MinutesOutlook]
     rates: dict[int, PlayerRates]
-    # Fixtures ahead by (club, gameweek), in the order they were given.
-    ahead: dict[tuple[int, int], list[FixtureOutlook]]
+    # Matches ahead by (club, gameweek), in the order they were given.
+    ahead: dict[tuple[int, int], list[MatchView]]
     recent: dict[int, tuple[int, list[tuple[float, float]]]]
+    strength: TeamStrength
 
-    def expected(self, player_id: int, team_id: int, gw: int) -> ExpectedPoints:
-        outlook, matches = self.outlooks[player_id], self.ahead.get((team_id, gw), [])
-        parts = [fixture_points(self.rates[player_id], outlook, match) for match in matches]
-        return ExpectedPoints(
-            player_id=player_id,
-            gw=gw,
-            fixture_count=len(matches),
-            minutes=outlook.minutes * len(matches),
-            **{key: sum(part[key] for part in parts) for key in _PARTS},
-        )
+    def rate(self, player_id: int, team_id: int, gw: int) -> PickRating:
+        matches = self.ahead.get((team_id, gw), [])
+        return rate_week(player_id, gw, self.rates[player_id], self.outlooks[player_id], matches)
 
 
-def fit_points_model(
+def _match_view(
+    team_id: int, opponent_id: int, at_home: bool, fdr: int, strength: TeamStrength
+) -> MatchView:
+    league = strength.league
+    return MatchView(
+        at_home=at_home,
+        fdr=fdr,
+        attack=strength.attack.get(team_id, league),
+        defence=strength.defence.get(team_id, league),
+        opponent_attack=strength.attack.get(opponent_id, league),
+        opponent_defence=strength.defence.get(opponent_id, league),
+        league=league,
+    )
+
+
+def _difficulties(fixtures: pd.DataFrame, column: str) -> list[int]:
+    if column not in fixtures.columns:
+        return [3] * len(fixtures)
+    return pd.to_numeric(fixtures[column], errors="coerce").fillna(3).astype(int).tolist()
+
+
+def fit_pick_model(
     *,
     players: pd.DataFrame,
     history: pd.DataFrame,
@@ -433,7 +522,7 @@ def fit_points_model(
     next_gw: int,
     weeks: int = 6,
     tuning: Tuning = TUNING,
-) -> PointsModel:
+) -> PickModel:
     past = history
     if not history.empty:
         past = history[history["round"] < next_gw]
@@ -442,20 +531,26 @@ def fit_points_model(
                 position_id=past["player_id"].map(players.set_index("id")["position_id"]).fillna(0)
             )
     strength = team_strengths(past, fixtures, players, next_gw, tuning)
-    ahead: dict[tuple[int, int], list[FixtureOutlook]] = {}
+    ahead: dict[tuple[int, int], list[MatchView]] = {}
     wanted = fixtures[fixtures["event"].between(next_gw, next_gw + weeks - 1)]
-    for gw, home, away in _event_rows(wanted):
-        ahead.setdefault((home, gw), []).append(fixture_outlook(home, away, True, strength, tuning))
-        ahead.setdefault((away, gw), []).append(fixture_outlook(away, home, False, strength, tuning))
-    return PointsModel(
+    for (gw, home, away), fdr_home, fdr_away in zip(
+        _event_rows(wanted),
+        _difficulties(wanted, "team_h_difficulty"),
+        _difficulties(wanted, "team_a_difficulty"),
+        strict=True,
+    ):
+        ahead.setdefault((home, gw), []).append(_match_view(home, away, True, fdr_home, strength))
+        ahead.setdefault((away, gw), []).append(_match_view(away, home, False, fdr_away, strength))
+    return PickModel(
         outlooks=minutes_outlooks(players, past, fixtures, next_gw, tuning),
         rates=player_rates(players, past, tuning),
         ahead=ahead,
         recent=recent_matches(players, past, fixtures, next_gw, tuning),
+        strength=strength,
     )
 
 
-def compute_expected_points(
+def compute_pick_ratings(
     *,
     players: pd.DataFrame,
     history: pd.DataFrame,
@@ -463,18 +558,13 @@ def compute_expected_points(
     next_gw: int,
     weeks: int = 6,
     tuning: Tuning = TUNING,
-) -> dict[tuple[int, int], ExpectedPoints]:
-    """Expected points keyed by (player id, gameweek). A blank is zero, a double is two fixtures."""
-    model = fit_points_model(
+) -> dict[tuple[int, int], PickRating]:
+    """Ratings keyed by (player id, gameweek). A blank is zero, a double is both matches."""
+    model = fit_pick_model(
         players=players, history=history, fixtures=fixtures, next_gw=next_gw, weeks=weeks, tuning=tuning
     )
     return {
-        (player_id, gw): model.expected(player_id, team_id, gw)
+        (player_id, gw): model.rate(player_id, team_id, gw)
         for player_id, team_id in zip(players["id"].astype(int), players["team_id"].astype(int), strict=True)
         for gw in range(next_gw, next_gw + weeks)
     }
-
-
-_PARTS = (
-    "appearance", "goals", "assists", "clean_sheet", "conceded", "saves", "defensive", "bonus", "discipline",
-)

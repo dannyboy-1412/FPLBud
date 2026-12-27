@@ -8,17 +8,15 @@ from pydantic import BaseModel, ConfigDict
 
 from api.chat.context import pounds
 from api.chat.tools.common import ok
-from api.chat.tools.reading import lookup_as_of, matches_by_team, with_matches
-from api.services import ranked_players
+from api.chat.tools.judging import GRADE_NOTE, PROSE_KEYS, evidence, judge
+from api.chat.tools.reading import lookup_as_of, upcoming_matches
 from fplcore.chat.registry import BoundTool
 from fplcore.chat.types import ToolContext, ToolResult, failure
-from fplcore.constants import DEFAULT_WEIGHTS, POSITION_SHORT
+from fplcore.constants import POSITION_SHORT
 from fplcore.db.history_repo import past_player_matches
 from fplcore.db.repos import current_season_id
 from fplcore.db.stats_repo import (
     current_player_rows,
-    fixtures_for,
-    next_gw_id,
     player_recent_matches,
     player_season_matches,
 )
@@ -65,6 +63,7 @@ def _run(ctx: ToolContext, args: BaseModel, conn: Any) -> ToolResult:
     notes = [
         "Season figures are FPL's own totals. recent covers the latest "
         f"{RECENT_MATCHES} matches kept in detail. past_seasons come from FPL's archived match data.",
+        GRADE_NOTE,
     ]
     if not past:
         notes.append("No earlier Premier League seasons on record for this player.")
@@ -83,7 +82,8 @@ def _run(ctx: ToolContext, args: BaseModel, conn: Any) -> ToolResult:
             "season_record": _season_record(season_rows, record),
             "recent": _recent(recent_rows, recent, profile),
             "position_ranks": position_ranks(player_id, peers, min_minutes=RANK_MIN_MINUTES),
-            "fixtures": _fixtures(ctx, conn, season, player),
+            "next_gw": _next_gameweek(ctx, conn, player_id),
+            "fixtures": upcoming_matches(conn, int(player["team_id"]), FIXTURE_HORIZON),
             "past_seasons": season_lines(past)[:4],
         },
         as_of=lookup_as_of(conn),
@@ -184,17 +184,12 @@ def _recent(rows: list[dict[str, Any]], summary: dict[str, Any], profile: dict[s
     }
 
 
-def _fixtures(ctx: ToolContext, conn: Any, season: str, player: dict[str, Any]) -> list[dict[str, Any]]:
-    team_id = int(player["team_id"])
-    projected = ranked_players(conn, weights=ctx.weights or DEFAULT_WEIGHTS, horizon=FIXTURE_HORIZON)
-    row = next((item for item in projected if int(item["id"]) == int(player["id"])), {})
-    by_gw = [{"gw": item["gw"], "proj": item["proj"]} for item in row.get("by_gw") or []]
-    if not by_gw:
-        start = next_gw_id(conn, season)
-        by_gw = [{"gw": start + offset, "proj": None} for offset in range(FIXTURE_HORIZON)]
-    gws = [int(item["gw"]) for item in by_gw]
-    lookup = matches_by_team(fixtures_for(conn, season, gws, team_id))
-    return with_matches(by_gw[:FIXTURE_HORIZON], team_id, lookup)
+def _next_gameweek(ctx: ToolContext, conn: Any, player_id: int) -> dict[str, Any] | None:
+    judged = judge(ctx, conn, None, weeks=1)
+    if judged is None or player_id not in judged.options:
+        return None
+    case = judged.case(player_id)
+    return {"tier": case.tier(0), "evidence": evidence(case)}
 
 
 analyse_player = BoundTool(
@@ -202,10 +197,12 @@ analyse_player = BoundTool(
     description=(
         "Full scouting report on one player: price trend, set pieces, season totals with xG, xA and "
         "per-90 rates, finishing against xG, minutes security, return and haul rates, home/away and "
-        "FDR splits, the last 6 matches, rank among same-position players, the next 5 fixtures with "
-        "projections, and earlier seasons. Use for 'analyse X', 'is X worth it', 'tell me everything'."
+        "FDR splits, the last 6 matches, rank among same-position players, graded evidence for the next "
+        "gameweek, the next 5 opponents, and earlier seasons. Use for 'analyse X', 'is X worth it', 'tell me everything'."
     ),
     args_model=AnalysePlayerArgs,
     handler=_run,
-    result_token_cap=2600,
+    timeout_s=15.0,
+    long_text_keys=PROSE_KEYS,
+    result_token_cap=3200,
 )

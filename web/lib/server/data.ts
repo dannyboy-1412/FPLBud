@@ -65,7 +65,7 @@ export async function getPublicTeam(entryId: number): Promise<PublicTeam> {
 
 type PlayerFilters = {
   position?: number;
-  maxCost: number;
+  maxCost?: number;
   horizon: number;
   limit?: number;
 };
@@ -80,7 +80,7 @@ async function getPlayersPublic(filters: PlayerFilters): Promise<{ players: Play
 async function fetchPlayers(filters: PlayerFilters, token?: string | null): Promise<{ players: PlayerRow[] }> {
   const q = new URLSearchParams();
   if (filters.position) q.set("position", String(filters.position));
-  q.set("max_cost", String(filters.maxCost));
+  if (filters.maxCost) q.set("max_cost", String(filters.maxCost));
   q.set("horizon", String(filters.horizon));
   if (filters.limit) q.set("limit", String(filters.limit));
   return api<{ players: PlayerRow[] }>(`/players?${q}`, { token });
@@ -90,7 +90,7 @@ const POSITION_IDS = [1, 2, 3, 4] as const;
 
 export async function getPositionLeaders(): Promise<Record<number, PlayerRow[]>> {
   const lists = await Promise.all(
-    POSITION_IDS.map((position) => getPlayers({ position, maxCost: 150, horizon: 1, limit: 5 })),
+    POSITION_IDS.map((position) => getPlayers({ position, horizon: 1, limit: 5 })),
   );
   return Object.fromEntries(POSITION_IDS.map((position, index) => [position, lists[index].players]));
 }

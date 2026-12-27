@@ -5,13 +5,11 @@ Chat refreshes that snapshot before the turn when a later gameweek has published
 
 from __future__ import annotations
 
-import logging
 from datetime import UTC, datetime
 from typing import Any, cast
 
 from psycopg import Connection
 
-from api.services import ranked_players
 from fplcore.chat.cache import current_cache
 from fplcore.chat.prompt import ContextView, SquadRow
 from fplcore.constants import DEFAULT_WEIGHTS, POSITION_SHORT
@@ -19,8 +17,6 @@ from fplcore.current_team import CURRENT_TEAM_KEY
 from fplcore.db import chat_repo
 from fplcore.db.repos import current_season_id
 from fplcore.db.stats_repo import started_gameweek, upcoming_gameweek
-
-logger = logging.getLogger("fplbud.chat")
 
 STALE_HOURS = 36
 
@@ -39,6 +35,10 @@ def build_context(conn: Connection, user_id: str, *, now: datetime | None = None
     version = _version(conn)
     if version is not None:
         view.data_version = int(version["id"])
+        cache = current_cache()
+        if cache is not None:
+            # Lets the turn's tools share one read of the player data.
+            cache.data_version = view.data_version
         created = version.get("created_at")
         if isinstance(created, datetime):
             view.data_as_of = _iso(created)
@@ -46,8 +46,7 @@ def build_context(conn: Connection, user_id: str, *, now: datetime | None = None
     if season_id:
         _apply_gameweeks(view, conn, season_id, moment)
     profile = chat_repo.profile_for_chat(conn, user_id) or {}
-    weights = _weights(profile.get("weights"))
-    view.weights = weights
+    view.weights = _weights(profile.get("weights"))
     view.max_hits = int(profile.get("max_hits") or 1)
     horizon = int(profile.get("default_horizon") or 1)
     view.default_horizon = horizon if horizon in {1, 3, 5} else 1
@@ -55,8 +54,7 @@ def build_context(conn: Connection, user_id: str, *, now: datetime | None = None
     snapshot = chat_repo.latest_snapshot(conn, user_id)
     view.has_team = snapshot is not None
     if snapshot is not None:
-        _apply_snapshot(view, conn, snapshot, weights, view.data_version)
-    _apply_plan(view, conn, user_id)
+        _apply_snapshot(view, conn, snapshot)
     view.prefs = [f"{row['key']}={row['value']}" for row in chat_repo.list_memory(conn, user_id)]
     return view
 
@@ -71,7 +69,6 @@ def fingerprint(view: ContextView) -> dict[str, Any]:
         "hours_to_deadline": view.hours_to_deadline,
         "snapshot_id": view.snapshot_id,
         "snapshot_gw": view.snapshot_gw,
-        "plan_headline": view.plan_headline,
         "flags": list(view.flags),
     }
 
@@ -86,7 +83,6 @@ def view_from_fingerprint(raw: dict[str, Any]) -> ContextView:
         hours_to_deadline=raw.get("hours_to_deadline"),
         snapshot_id=raw.get("snapshot_id"),
         snapshot_gw=raw.get("snapshot_gw"),
-        plan_headline=raw.get("plan_headline"),
         flags=list(raw.get("flags") or []),
     )
 
@@ -132,8 +128,6 @@ def _apply_snapshot(
     view: ContextView,
     conn: Connection,
     snapshot: dict[str, Any],
-    weights: dict[str, float],
-    data_version: int | None,
 ) -> None:
     view.snapshot_id = int(snapshot["id"])
     view.snapshot_gw = int(snapshot["event"])
@@ -149,20 +143,17 @@ def _apply_snapshot(
     view.chips_used = _chip_names(snapshot.get("chips_used"))
     picks = list(snapshot.get("picks") or [])
     players = _players(conn, view.season_id, [int(pick["element"]) for pick in picks])
-    ranked = _projections(conn, weights, data_version)
     starters: list[SquadRow] = []
     bench: list[SquadRow] = []
     for pick in sorted(picks, key=lambda item: int(item.get("position") or 99)):
         player_id = int(pick["element"])
         player = players.get(player_id, {})
-        proj = ranked.get(player_id, {})
         row = SquadRow(
             player_id=player_id,
             name=str(player.get("web_name") or player_id),
             team=str(player.get("team_short") or ""),
             position=POSITION_SHORT.get(int(player.get("position_id") or 0), "?"),
             price_m=pounds(player.get("now_cost")) or 0.0,
-            proj=float(proj.get("proj") or 0),
             status=str(player.get("status") or "a"),
             chance=player.get("chance_of_playing_next_round"),
         )
@@ -185,38 +176,6 @@ def _apply_snapshot(
     view.bench = bench
 
 
-def _apply_plan(view: ContextView, conn: Connection, user_id: str) -> None:
-    found = conn.execute(
-        """
-        select r.snapshot_id, r.data_version, s.plan->>'headline' as headline, s.explanation
-          from agent_runs r
-          join agent_suggestions s on s.run_id = r.id and s.horizon = 1
-         where r.user_id = %s and r.status = 'succeeded'
-         order by r.finished_at desc nulls last
-         limit 1
-        """,
-        [user_id],
-    ).fetchone()
-    if found is None:
-        return
-    row = cast(dict[str, Any], found)
-    if plan_squad_differs(view.snapshot_id, row.get("snapshot_id")):
-        view.plan_fresh = False
-        return
-    headline = row["headline"] or ""
-    if not headline and row["explanation"]:
-        headline = str(row["explanation"]).split(".")[0]
-    view.plan_headline = str(headline)[:180] or None
-    if view.data_version is not None and row["data_version"] is not None:
-        view.plan_fresh = int(row["data_version"]) == int(view.data_version)
-
-
-def plan_squad_differs(current: int | None, saved: object) -> bool:
-    if current is None or isinstance(saved, bool) or not isinstance(saved, int):
-        return False
-    return saved != current
-
-
 def _players(conn: Connection, season_id: str, ids: list[int]) -> dict[int, dict[str, Any]]:
     if not season_id or not ids:
         return {}
@@ -231,20 +190,6 @@ def _players(conn: Connection, season_id: str, ids: list[int]) -> dict[int, dict
         [season_id, ids],
     ).fetchall()
     return {int(cast(dict[str, Any], row)["id"]): cast(dict[str, Any], row) for row in rows}
-
-
-def _projections(
-    conn: Connection, weights: dict[str, float], data_version: int | None
-) -> dict[int, dict[str, Any]]:
-    cache = current_cache()
-    if cache is not None:
-        cache.data_version = data_version
-    try:
-        ranked = ranked_players(conn, weights=weights, horizon=1)
-    except Exception:
-        logger.exception("chat projections unavailable")
-        return {}
-    return {int(row["id"]): row for row in ranked}
 
 
 def _weights(raw: object) -> dict[str, float]:

@@ -1,12 +1,11 @@
 import type { ReactNode } from "react";
 import { ReasonCard, Warnings } from "@/components/programme/advice/Versus";
-import { Pitch, Shirt } from "@/components/programme/Pitch";
+import { Shirt } from "@/components/programme/Pitch";
+import { LensMeter, TierLabel } from "@/components/programme/Tier";
+import { WhyPitch } from "@/components/programme/WhyPitch";
 import type { LineupChange, PublicTeam, SuggestedXi } from "@/lib/api";
 import type { SquadPlayer } from "@/lib/lineup";
-import { percent, signed } from "@/lib/squad-advice";
-
-// Below this the two players are level, and either choice is fine.
-const LEVEL = 0.15;
+import { percent } from "@/lib/squad-advice";
 
 function Change({ change, advice }: { change: LineupChange; advice: SuggestedXi }) {
   const out = advice.players[change.out_id];
@@ -20,7 +19,7 @@ function Change({ change, advice }: { change: LineupChange; advice: SuggestedXi 
             <span className="duel-tag">Start</span>
             <span className="swap-name">{change.in_name}</span>
           </span>
-          <span className="nums">{into?.proj?.toFixed(1)}</span>
+          {into?.tier ? <TierLabel tier={into.tier} /> : null}
         </span>
         <span className="swap-player is-out">
           <Shirt club={out?.team_short} />
@@ -28,13 +27,10 @@ function Change({ change, advice }: { change: LineupChange; advice: SuggestedXi 
             <span className="duel-tag">Bench</span>
             <span className="swap-name">{change.out_name}</span>
           </span>
-          <span className="nums">{out?.proj?.toFixed(1)}</span>
-        </span>
-        <span className="swap-gain">
-          <span className="stat">{signed(change.gain)}</span>
-          <span className="caption">{change.gain < LEVEL ? "a coin toss" : "pts"}</span>
+          {out?.tier ? <TierLabel tier={out.tier} /> : null}
         </span>
       </header>
+      {change.close ? <p className="caption mt-3">A coin toss. Keep your player if you prefer.</p> : null}
       <ul className="reason-grid is-compact">
         {change.reasons.slice(0, 2).map((reason) => (
           <ReasonCard key={reason.title} reason={reason} outName={change.out_name} inName={change.in_name} />
@@ -47,14 +43,14 @@ function Change({ change, advice }: { change: LineupChange; advice: SuggestedXi 
 
 function CaptainRace({ advice }: { advice: SuggestedXi }) {
   const [first, second] = advice.captain;
-  const top = Math.max(0.1, ...advice.captain.map((player) => player.points));
-  const level = first && second && first.points - second.points < LEVEL;
   return (
     <section className="panel">
       <h3>Who gets the armband</h3>
       <p className="caption">
-        Points with the captain&apos;s double.
-        {level ? ` ${first.name} and ${second.name} are almost level, so go with the one you trust.` : ""}
+        The bars show ceiling: how big their best games can be.
+        {advice.captain_close && second
+          ? ` ${first.name} and ${second.name} are almost level, so go with the one you trust.`
+          : ""}
       </p>
       <ol className="captains">
         {advice.captain.map((player) => (
@@ -64,11 +60,8 @@ function CaptainRace({ advice }: { advice: SuggestedXi }) {
               {player.id === advice.captain_id ? <span className="captain-tag is-c">Captain</span> : null}
               {player.id === advice.vice_id ? <span className="captain-tag">Vice</span> : null}
               {player.is_current ? <span className="captain-tag">Yours now</span> : null}
-              <span className="nums">{(player.points * 2).toFixed(1)}</span>
+              <LensMeter grade={player.ceiling} />
             </p>
-            <span className="captain-track" aria-hidden>
-              <span style={{ width: `${(Math.max(player.points, 0) / top) * 100}%` }} />
-            </span>
             <p className="caption">{player.note}</p>
           </li>
         ))}
@@ -84,20 +77,21 @@ function Bench({ advice }: { advice: SuggestedXi }) {
       <h3>Bench order</h3>
       <p className="caption">How likely each one is to come on, if your starters miss out.</p>
       <ol className="bench-order">
-        {advice.bench_notes.map((note, index) => (
-          <li key={note.id}>
-            <span className="bench-place">{index === 0 ? "GK" : index}</span>
-            <span>{name(note.id)}</span>
-            <span className="caption nums">{note.points.toFixed(1)} pts</span>
-            <span className="nums">{note.needed < 0.01 ? "under 1%" : percent(note.needed)}</span>
-          </li>
-        ))}
+        {advice.bench_notes.map((note, index) => {
+          const tier = advice.players[note.id]?.tier;
+          return (
+            <li key={note.id}>
+              <span className="bench-place">{index === 0 ? "GK" : index}</span>
+              <span>{name(note.id)}</span>
+              {tier ? <TierLabel tier={tier} /> : <span />}
+              <span className="nums">{note.needed < 0.01 ? "under 1%" : percent(note.needed)}</span>
+            </li>
+          );
+        })}
       </ol>
       {advice.close_calls.map((call) => (
         <p key={call.bench_id} className="caption mt-3">
-          {call.gap < 0.05
-            ? `${name(call.starter_id)} and ${name(call.bench_id)} are level. Start whichever you prefer.`
-            : `${name(call.starter_id)} starts ahead of ${name(call.bench_id)} by only ${call.gap.toFixed(1)}.`}
+          {name(call.starter_id)} and {name(call.bench_id)} are close. Start whichever you prefer.
         </p>
       ))}
     </section>
@@ -105,9 +99,9 @@ function Bench({ advice }: { advice: SuggestedXi }) {
 }
 
 function headline(advice: SuggestedXi) {
-  if (advice.gain < 0.05) return "You already have it right";
-  if (advice.changes.length) return "There are points on your bench";
-  return "Right players, better captain";
+  if (advice.verdict === "settled") return "You already have it right";
+  if (!advice.changes.length) return "Right players, better captain";
+  return advice.verdict === "small" ? "One or two small changes" : "Better players on your bench";
 }
 
 export function XiDesk({
@@ -125,7 +119,8 @@ export function XiDesk({
   error: ReactNode;
   onUse: (players: SquadPlayer[]) => void;
 }) {
-  const settled = advice.gain < 0.05;
+  const settled = advice.verdict === "settled";
+  const [now, next] = [advice.current_score.toFixed(1), advice.score.toFixed(1)];
   const starting = new Set(team.squad_players.filter((p) => p.squad_position <= 11).map((p) => p.element));
   return (
     <div className="desk">
@@ -149,18 +144,18 @@ export function XiDesk({
         </div>
         <div className="verdict-figures">
           <p className="verdict-number">
-            <span className="stat-xl">{settled ? advice.points.toFixed(1) : signed(advice.gain)}</span>
-            <span className="caption">{settled ? "projected points" : "projected points this week"}</span>
+            <span className="stat-xl">{next}</span>
+            <span className="caption">/10 squad score</span>
           </p>
-          {settled ? null : (
+          {settled || now === next ? null : (
             <dl className="before-after">
               <div>
                 <dt>Your lineup now</dt>
-                <dd className="nums">{advice.current_points.toFixed(1)}</dd>
+                <dd className="nums">{now}</dd>
               </div>
               <div>
                 <dt>This one</dt>
-                <dd className="nums">{advice.points.toFixed(1)}</dd>
+                <dd className="nums">{next}</dd>
               </div>
             </dl>
           )}
@@ -168,7 +163,7 @@ export function XiDesk({
       </section>
       <div className="xi-board">
         <div className="xi-pitch">
-          <Pitch team={placed} incomingIds={advice.starters.filter((id) => !starting.has(id))} />
+          <WhyPitch team={placed} incomingIds={advice.starters.filter((id) => !starting.has(id))} />
           <Bench advice={advice} />
         </div>
         <div className="xi-notes">

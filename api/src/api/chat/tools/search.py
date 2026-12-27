@@ -14,7 +14,7 @@ from fplcore.chat.types import ToolContext, ToolResult, failure
 from fplcore.constants import DEFAULT_WEIGHTS
 
 Horizon = Literal[1, 2, 3, 4, 5]
-SortKey = Literal["proj", "price", "ownership", "form"]
+SortKey = Literal["rating", "price", "ownership", "form"]
 
 
 class SearchArgs(BaseModel):
@@ -25,7 +25,7 @@ class SearchArgs(BaseModel):
     max_cost_m: float | None = None
     limit: int | None = Field(default=None, ge=1, le=8)
     horizon: Horizon = 1
-    sort: SortKey = "proj"
+    sort: SortKey = "rating"
 
 
 def _run(ctx: ToolContext, args: BaseModel, conn: Any) -> ToolResult:
@@ -43,7 +43,8 @@ def _run(ctx: ToolContext, args: BaseModel, conn: Any) -> ToolResult:
     query = fold(parsed.query or "")
     if query:
         rows = [row for row in rows if _matches(row, query)]
-    rows = sorted(rows, key=lambda row: _sort_value(row, parsed.sort), reverse=True)
+    if parsed.sort != "rating":
+        rows = sorted(rows, key=lambda row: _sort_value(row, parsed.sort), reverse=True)
     data = []
     for row in rows[: parsed.limit or 8]:
         item = compact_player(row)
@@ -69,14 +70,12 @@ def _sort_value(row: dict[str, Any], sort: str) -> float:
         return float(row.get("now_cost") or 0)
     if sort == "ownership":
         return float(row.get("selected_by_percent") or 0)
-    if sort == "form":
-        return float(row.get("form") or 0)
-    return float(row.get("proj") or 0)
+    return float(row.get("form") or 0)
 
 
 search_players = BoundTool(
     name="search_players",
-    description="Search by name, position, club or max price in £m. Matches accents and surnames. Sort by proj, price, ownership or form.",
+    description="Search by name, position, club or max price in £m. Matches accents and surnames. Sort by rating (best evidence for the horizon first), price, ownership or form.",
     args_model=SearchArgs,
     handler=_run,
 )

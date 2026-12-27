@@ -1,4 +1,4 @@
-"""One projection cache for a chat turn. ToolContext stays plain data."""
+"""What one chat turn has already loaded, so its tools do not read it twice. ToolContext stays plain data."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from typing import Any
 
 @dataclass
 class TurnCache:
+    # raw_fields and projections hold the internal ordering numbers. No tool may return them.
     data_version: int | None = None
     season_id: str | None = None
     next_gw: int | None = None

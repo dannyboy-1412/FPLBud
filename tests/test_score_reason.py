@@ -26,8 +26,8 @@ def _scored() -> SquadScore:
         value=7.4,
         reason="A premium XI this week.",
         starters=(
-            StarterOutlook(name="Haaland", projection=6.2),
-            StarterOutlook(name="Gordon", projection=0.0, blank=True),
+            StarterOutlook(name="Haaland", mark=9.2),
+            StarterOutlook(name="Gordon", mark=0.0, blank=True),
         ),
     )
 

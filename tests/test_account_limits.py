@@ -32,7 +32,7 @@ def test_plans_have_different_limits() -> None:
     assert account_limits(settings, super_user=False, paid=False).turns_per_day == 2
     assert account_limits(settings, super_user=False, paid=True).turns_per_day == 4
     owner = account_limits(settings, super_user=True, paid=False)
-    assert (owner.turns_per_day, owner.optimiser_per_hour, owner.global_cost_usd) == (None, None, None)
+    assert (owner.turns_per_day, owner.global_cost_usd) == (None, None)
 
 
 def test_only_the_signed_email_claim_makes_a_super_user() -> None:
@@ -109,7 +109,6 @@ def test_daily_limit_follows_the_plan() -> None:
         owner = [ask(conn, super_user=True) for _ in range(5)]
         assert [turn["status"] for turn in owner] == ["start"] * 5
         assert {turn["turns_left"] for turn in owner} == {None}
-        assert chat_repo.consume_optimiser(conn, USER_ID, None)
 
         conn.execute("set role authenticated")
         assert conn.execute("select count(*) as n from paid_accounts").fetchone()["n"] == 0

@@ -1,7 +1,7 @@
 import { getInsights, getMyTeam, getOwnedIds, getPositionLeaders } from "@/lib/server/data";
 import { loadAccount, renderApi } from "@/lib/server/render-api";
 import { InsightsView } from "./InsightsView";
-import { ProjectionMethod } from "./ProjectionMethod";
+import { JudgeMethod } from "./JudgeMethod";
 import { boardFrom, positionFrom, type BoardId, type PositionId } from "./insights-view";
 
 export async function InsightsSection({
@@ -41,7 +41,7 @@ async function loadInsights(
       insights={insights}
       ownedIds={ownedIds}
     >
-      <ProjectionMethod />
+      <JudgeMethod />
     </InsightsView>
   );
 }

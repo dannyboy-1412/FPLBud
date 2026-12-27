@@ -17,8 +17,8 @@ from fplcore.constants import (
     TREND_DEADLINE_HOURS_FLOOR,
     XGI_MINUTES_PRIOR,
 )
-from fplcore.metrics.expected_points import compute_expected_points
 from fplcore.metrics.matches import finished_matches
+from fplcore.metrics.pick_rating import compute_pick_ratings
 
 
 @dataclass(frozen=True)
@@ -42,6 +42,7 @@ class MetricRow:
     trend_score: float
     fixture_count: int
     availability: float
+    # The pick rating. The column kept its first name.
     expected_points: float
     expected_minutes: float
 
@@ -330,7 +331,7 @@ def compute_player_metrics(
     frame["minutes_score"] = frame["minutes_raw"].clip(0, 1)
 
     ratings = team_form_ratings(history, fixtures, frame)
-    expected = compute_expected_points(
+    ratings_ahead = compute_pick_ratings(
         players=frame, history=history, fixtures=fixtures, next_gw=next_gw, weeks=METRIC_FORWARD_GWS
     )
     rows: list[MetricRow] = []
@@ -347,7 +348,7 @@ def compute_player_metrics(
                 avail = 1.0 if status == "a" else 0.0
             else:
                 avail = cop_i / 100.0
-            points = expected[int(player["id"]), gw]
+            rating = ratings_ahead[int(player["id"]), gw]
             rows.append(
                 MetricRow(
                     player_id=int(player["id"]),
@@ -369,8 +370,8 @@ def compute_player_metrics(
                     trend_score=float(player["trend_score"]),
                     fixture_count=int(counts.loc[idx]),
                     availability=float(avail),
-                    expected_points=points.total,
-                    expected_minutes=points.minutes,
+                    expected_points=rating.total,
+                    expected_minutes=rating.minutes,
                 )
             )
     return rows

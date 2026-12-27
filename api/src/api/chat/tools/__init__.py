@@ -19,11 +19,9 @@ from api.chat.tools.lineup import get_best_lineup
 from api.chat.tools.market import get_market_movers
 from api.chat.tools.my_team import get_my_team
 from api.chat.tools.news import search_news
-from api.chat.tools.plan import evaluate_transfers, get_plan_suggestions, run_transfer_optimiser
 from api.chat.tools.player import get_player
 from api.chat.tools.preference import save_preference
 from api.chat.tools.record import get_player_record
-from api.chat.tools.replacements import find_replacements
 from api.chat.tools.resolve import resolve_players
 from api.chat.tools.review import review_my_squad
 from api.chat.tools.rules import explain_topic
@@ -31,6 +29,7 @@ from api.chat.tools.scout import scout_my_squad, scout_targets
 from api.chat.tools.search import search_players
 from api.chat.tools.team_results import get_team_results
 from api.chat.tools.team_stats import analyse_matchup, get_team_stats
+from api.chat.tools.transfers import evaluate_transfers
 from fplcore.chat.calc import calculate
 from fplcore.chat.registry import BoundTool, ToolRegistry
 from fplcore.chat.skills import load_skill
@@ -53,12 +52,9 @@ def tool_set() -> list[BoundTool]:
         get_market_movers,
         get_insights,
         explain_topic,
-        get_plan_suggestions,
-        run_transfer_optimiser,
         evaluate_transfers,
         save_preference,
         resolve_players,
-        find_replacements,
         get_captain_options,
         get_best_lineup,
         review_my_squad,
@@ -90,8 +86,6 @@ def build_registry(
         tools,
         open_conn=_with_time_limit(open_conn),
         db_slots=db_slots,
-        optimiser_slots=1,
-        max_optimiser_calls=3,
         result_soft_cap=settings.chat_tool_result_token_cap,
         result_hard_cap=max(settings.chat_tool_result_token_cap * 2, 3000),
         record_span=_span(settings),

@@ -14,24 +14,26 @@ SQUAD_SCORE_SYSTEM = (
     "The score is out of 10 for this week's starting 11. Each starter counts once. "
     "Mention one reason from added. When short_of_10 is not empty, also say why it is not a 10. "
     "Use plain language and only the names and numbers in the JSON. "
-    "Do not invent players, injuries, fixtures, or prices. "
+    "Do not invent players, injuries, fixtures, or prices, and never forecast points. "
     'Return JSON {"reason": "..."}.'
 )
 
 _MAX_REASON_LENGTH = 400
+# Bumped when the score is built differently, so old sentences are not reused.
+SCORE_RULES_VERSION = 2
 
 
 def squad_team_hash(squad_players: list[dict[str, Any]]) -> str:
     """Identity of a cached score sentence: who is in the squad, and where they are picked.
 
-    News and projected points are left out. The sentence stays until the squad or the lineup changes.
+    News and marks are left out. The sentence stays until the squad or the lineup changes.
     """
     slots = [
         (int(player.get("element") or 0), int(player.get("squad_position") or 0))
         for player in squad_players
         if int(player.get("element") or 0)
     ]
-    encoded = json.dumps({"slots": sorted(slots)}, separators=(",", ":"))
+    encoded = json.dumps({"slots": sorted(slots), "rules": SCORE_RULES_VERSION}, separators=(",", ":"))
     return hashlib.sha256(encoded.encode()).hexdigest()
 
 
@@ -44,10 +46,12 @@ def squad_score_dossier(scored: SquadScore) -> dict[str, Any]:
         "starters": [
             {
                 "name": starter.name,
-                "projection": round(starter.projection, 1),
+                "mark_out_of_10": round(starter.mark, 1),
                 "blank": starter.blank,
                 "unlikely": starter.unlikely,
                 "not_starting": starter.not_starting,
+                "strengths": list(starter.strengths),
+                "weakness": starter.weakness,
             }
             for starter in scored.starters
             if starter.name

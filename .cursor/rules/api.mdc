@@ -89,7 +89,7 @@ These locks are this package's job. Do not push them down into `fplcore`.
 
 The background agent always writes horizons 1, 3 and 5 inside `fplcore.agent.runner`. `profiles.default_horizon` does not change that set.
 
-`POST /me/suggested-xi` and `POST /me/suggested-transfers` are on-demand, signed-in, and stored per user, entry, gameweek and squad hash. They call `lineup.advise_lineup` and `transfer_advice.advise_transfers` through `run_solver`, with no database connection held and no model call. A stored row is reused only while its `inputs` fingerprint matches the current projections, prices and flags. They are not a substitute for the three-horizon agent run.
+`POST /me/suggested-xi` and `POST /me/suggested-transfers` are on-demand, signed-in, and stored per user, entry, gameweek and squad hash. They call `lineup.advise_lineup` and `transfer_advice.advise_transfers` through `run_solver`, with no database connection held and no model call. A stored row is reused only while its `inputs` fingerprint matches the current ratings, prices and flags. They are not a substitute for the three-horizon agent run.
 
 `GET /me/stats/squad` uses the live public squad (via the entry cache) and profile weights. `GET /me/stats/season` fills missing finished-GW picks into `entry_event_picks` through `stats_repo`.
 
@@ -114,7 +114,7 @@ Put a new URL, status code, auth dependency, or rate limit in `routers/` and kee
 
 Solver constraints, metric formulas, FT and selling-price maths, queue claim SQL, and explainer sentences belong in `fplcore`. Scheduled fetches belong in `ingest`. DDL belongs in `db/`. The browser client that calls these routes is `web/lib/api.ts`.
 
-Projections ignore weights. They are still accepted and stored. `services.py` is allowed to choose weights, horizons and which fplcore function to call. It is the wrong place for a new scoring formula.
+Ratings ignore weights. They are still accepted and stored. `services.py` is allowed to choose weights, horizons and which fplcore function to call. It is the wrong place for a new scoring formula.
 
 ## Invariants
 

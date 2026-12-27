@@ -1,20 +1,20 @@
-"""Suggested XI from projected points, picked the same way as the Team page. No web search."""
+"""The eleven, bench and captain the Team page suggests, with the same reasons."""
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Mapping
 from typing import Any
 
 from pydantic import BaseModel
 
 from api.chat.tools.common import NoArgs, ok
+from api.chat.tools.judging import PROSE_KEYS, Judged, judge
 from api.chat.tools.reading import lookup_as_of, no_team, user_snapshot
 from fplcore.chat.cache import current_cache
 from fplcore.chat.registry import BoundTool
 from fplcore.chat.types import ToolContext, ToolResult, failure
-from fplcore.constants import DEFAULT_WEIGHTS
-from fplcore.lineup import SuggestedLineup, lineup_from_projections
-from fplcore.optimise import PlayerOpt
-from fplcore.projections import project_players, to_squad_options
+from fplcore.lineup import advise_lineup
+from fplcore.team_import import TeamSnapshot
 
 
 def _run(ctx: ToolContext, args: BaseModel, conn: Any) -> ToolResult:
@@ -22,14 +22,21 @@ def _run(ctx: ToolContext, args: BaseModel, conn: Any) -> ToolResult:
     payload = lineup_payload(ctx, conn)
     if isinstance(payload, ToolResult):
         return payload
-    return ok(payload, as_of=lookup_as_of(conn), data_version=ctx.data_version)
+    return ok(
+        payload,
+        as_of=lookup_as_of(conn),
+        data_version=ctx.data_version,
+        notes=[
+            "This is what the Team page shows. If you disagree with it, say why. A change marked close could go either way.",
+        ],
+    )
 
 
 def lineup_payload(ctx: ToolContext, conn: Any) -> dict[str, Any] | ToolResult:
     cache = current_cache()
     if cache is not None and cache.lineup_loaded:
         if cache.lineup is None:
-            return failure("NO_SOLUTION", "The lineup could not be built.", hint="Use get_my_team.")
+            return failure("NO_SOLUTION", "The lineup could not be built.", hint="Use scout_my_squad.")
         return cache.lineup
     payload = _compute(ctx, conn)
     if cache is not None:
@@ -42,97 +49,93 @@ def _compute(ctx: ToolContext, conn: Any) -> dict[str, Any] | ToolResult:
     snapshot = user_snapshot(ctx, conn)
     if snapshot is None:
         return no_team()
-    weights = ctx.weights or DEFAULT_WEIGHTS
-    projections = project_players(
-        conn,
-        weights=weights,
-        horizon=1,
-        season_id=snapshot.season_id or None,
-    )
-    squad = [player for player in to_squad_options(projections, snapshot) if player.in_squad]
-    if len(squad) != 15:
+    judged = judge(ctx, conn, snapshot, weeks=1)
+    if judged is None or len(judged.squad) != 15:
         return failure("NO_SOLUTION", "The squad is not 15 players.", hint="Import the team again.")
-    lineup = _solved(squad)
-    if lineup is None:
-        return failure("NO_SOLUTION", "The lineup could not be built.", hint="Use get_my_team.")
-    return _body(lineup, squad, snapshot.picks)
-
-
-def _solved(squad: list[PlayerOpt]) -> SuggestedLineup | None:
     try:
-        return lineup_from_projections(squad)
+        advice = advise_lineup(judged.squad, squad_players(snapshot), judged.book)
     except ValueError:
-        return None
+        return failure("NO_SOLUTION", "The lineup could not be built.", hint="Use scout_my_squad.")
+    return _body(advice, judged)
 
 
-def _body(lineup: SuggestedLineup, squad: list[PlayerOpt], picks: list[dict[str, Any]]) -> dict[str, Any]:
-    proj = {player.id: round(player.proj[0], 2) if player.proj else 0.0 for player in squad}
-    positions = {player.id: player.position_id for player in squad}
-    published_xi, _bench = _published(picks)
+def squad_players(snapshot: TeamSnapshot) -> list[dict[str, Any]]:
+    """The saved picks in the shape the lineup advice reads: who starts, who is benched, who has the armband."""
+    return [
+        {
+            "element": int(pick["element"]),
+            "squad_position": int(pick.get("position") or 99),
+            "is_captain": bool(pick.get("is_captain")),
+            "is_vice_captain": bool(pick.get("is_vice_captain")),
+        }
+        for pick in snapshot.picks
+    ]
+
+
+def _body(advice: Mapping[str, Any], judged: Judged) -> dict[str, Any]:
+    """The advice in words. Ids get names, and anything that only orders players is left out."""
     return {
-        "formation": _formation(lineup.starters, positions),
-        "xi": lineup.starters,
-        "bench": lineup.bench,
-        "captain_id": lineup.captain_id,
-        "vice_id": lineup.vice_id,
-        "changes_vs_current": _changes(lineup, published_xi, proj, positions),
+        "verdict": advice.get("verdict"),
+        "summary": advice.get("summary"),
+        "formation": _formation(advice["starters"], judged),
+        "xi": _named(advice["starters"], judged),
+        "bench": _named(advice["bench"], judged),
+        "captain_id": advice["captain_id"],
+        "vice_id": advice["vice_id"],
+        "changes": [
+            {
+                **{key: change.get(key) for key in ("out_id", "out_name", "in_id", "in_name", "close")},
+                "reasons": _points_made(change.get("reasons")),
+                "warnings": _points_made(change.get("warnings")),
+            }
+            for change in advice.get("changes") or []
+        ],
+        "captain": [
+            {key: option.get(key) for key in ("id", "name", "tier", "is_current", "note")}
+            for option in advice.get("captain") or []
+        ],
+        "captain_close": bool(advice.get("captain_close")),
+        "close_calls": [
+            {
+                "starter": judged.options[int(call["starter_id"])].web_name,
+                "bench": judged.options[int(call["bench_id"])].web_name,
+            }
+            for call in advice.get("close_calls") or []
+        ],
     }
 
 
-def _formation(starters: list[int], positions: dict[int, int]) -> str:
+def _points_made(raw: object) -> list[dict[str, Any]]:
+    if not isinstance(raw, list):
+        return []
+    return [{"title": item.get("title"), "detail": item.get("detail")} for item in raw if isinstance(item, dict)]
+
+
+def _named(ids: Iterable[int], judged: Judged) -> list[dict[str, Any]]:
+    return [
+        {"id": player_id, "name": judged.options[player_id].web_name, "tier": judged.case(player_id).tier(0)}
+        for player_id in ids
+    ]
+
+
+def _formation(starters: Iterable[int], judged: Judged) -> str:
     counts = {2: 0, 3: 0, 4: 0}
     for player_id in starters:
-        position = positions.get(player_id)
+        position = judged.options[player_id].position_id
         if position in counts:
             counts[position] += 1
-    return f"{counts[2]}-{counts[3]}-{counts[4]}"
-
-
-def _published(picks: list[dict[str, Any]]) -> tuple[list[int], list[int]]:
-    ordered = sorted(picks, key=lambda pick: int(pick.get("position") or 99))
-    xi = [int(pick["element"]) for pick in ordered if int(pick.get("position") or 99) <= 11]
-    bench = [int(pick["element"]) for pick in ordered if int(pick.get("position") or 99) > 11]
-    return xi, bench
-
-
-def _changes(
-    lineup: SuggestedLineup,
-    published_xi: list[int],
-    proj: dict[int, float],
-    positions: dict[int, int],
-) -> list[dict[str, Any]]:
-    published = set(published_xi)
-    suggested = set(lineup.starters)
-    changes: list[dict[str, Any]] = []
-    incoming = [player_id for player_id in lineup.starters if player_id not in published]
-    outgoing = [player_id for player_id in published_xi if player_id not in suggested]
-    used: set[int] = set()
-    for player_id in incoming:
-        replaced = next(
-            (
-                other
-                for other in outgoing
-                if other not in used and positions.get(other) == positions.get(player_id)
-            ),
-            None,
-        )
-        if replaced is None:
-            replaced = next((other for other in outgoing if other not in used), None)
-        delta = None
-        if replaced is not None:
-            used.add(replaced)
-            delta = round(proj.get(player_id, 0.0) - proj.get(replaced, 0.0), 2)
-        changes.append({"id": player_id, "to": "xi", "proj": proj.get(player_id, 0.0), "delta": delta})
-    for player_id in lineup.bench:
-        if player_id in published:
-            changes.append({"id": player_id, "to": "bench", "proj": proj.get(player_id, 0.0), "delta": None})
-    return changes[:6]
+    return "-".join(str(count) for count in counts.values())
 
 
 get_best_lineup = BoundTool(
     name="get_best_lineup",
-    description="Suggested XI, bench order, captain and the players who differ from the published picks, with the projection difference.",
+    description=(
+        "The starting eleven, bench order, captain and vice the Team page suggests for the next gameweek, what "
+        "would change from the current lineup, and the footballing reasons for each change."
+    ),
     args_model=NoArgs,
     handler=_run,
     timeout_s=15.0,
+    long_text_keys=PROSE_KEYS,
+    result_token_cap=3000,
 )

@@ -14,10 +14,10 @@ from typing import Any
 
 import numpy as np
 
-from fplcore.constants import MAX_FREE_TRANSFERS
+from fplcore.constants import LAST_GAMEWEEK, MAX_FREE_TRANSFERS
 from fplcore.player_case import CaseBook, PlayerCase
 from fplcore.projections import SquadOption
-from fplcore.reasons import Reason, joined, payoff_odds, points_text, reasons_for, warnings_for
+from fplcore.reasons import Reason, is_close, joined, reasons_for, shortfall, warnings_for
 from fplcore.squad_value import best_lineup, build_pool, squad_values
 from fplcore.transfer_search import (
     HORIZON,
@@ -32,12 +32,16 @@ from fplcore.transfer_search import (
 
 PLAN_HORIZON = HORIZON
 # Bumped when the transfer rules or the stored shape change, so a stored plan is rebuilt.
-TRANSFER_RULES_VERSION = 7
+TRANSFER_RULES_VERSION = 8
 # The recommendation, the roll and two other ideas.
 MAX_SHOWN_OPTIONS = 4
-# Points better than waiting a week before a move is called strong or good.
+# Better than waiting a week by this much rating before a move is called strong or good.
 STRONG_EDGE = 2.0
 GOOD_EDGE = 1.0
+# One player ahead of another by this much rating a gameweek is a clear upgrade.
+_CLEAR_WEEK = 0.6
+# A gameweek has to change by this much to be called better or worse.
+_WEEK_CHANGE = 0.25
 # Other buys compared with the one suggested.
 _RIVALS_IN_BUDGET = 2
 _RIVALS_PER_POSITION = 30
@@ -64,7 +68,7 @@ def transfer_cache_hash(
 
 
 def inputs_hash(options: Sequence[SquadOption], *extra: Any) -> str:
-    """Changes with any projection, price or injury flag, so advice never outlives the news it was built on."""
+    """Changes with any rating, price or injury flag, so advice never outlives the news it was built on."""
     rows = sorted(
         (
             option.id,
@@ -72,7 +76,7 @@ def inputs_hash(options: Sequence[SquadOption], *extra: Any) -> str:
             option.sell,
             option.in_squad,
             can_buy(option),
-            [round(float(points), 3) for points in option.proj],
+            [round(float(rating), 3) for rating in option.proj],
             [option.projection.chance_of_playing_next_round, option.projection.status, option.projection.news]
             if option.projection
             else None,
@@ -102,7 +106,7 @@ class _Context:
         return list(self.book.data.gameweeks[: self.weeks])
 
     def edge(self, item: TransferSet) -> float:
-        """Points better than waiting a week and using the transfer then."""
+        """How much better than waiting a week and using the transfer then."""
         return item.planned - self.result.roll.planned
 
     def gain(self, item: TransferSet) -> float:
@@ -114,8 +118,10 @@ def advise_transfers(
 ) -> dict[str, Any]:
     """The advice as the page shows it."""
     available = max(0, min(MAX_FREE_TRANSFERS, int(free_transfers)))
-    result = search_transfers(options, bank=bank, free_transfers=available)
-    context = _Context(result, {option.id: option for option in options}, book, PLAN_HORIZON, available)
+    # Fewer than usual at the very end of the season.
+    weeks = min(PLAN_HORIZON, len(book.data.gameweeks))
+    result = search_transfers(options, bank=bank, free_transfers=available, horizon=weeks)
+    context = _Context(result, {option.id: option for option in options}, book, weeks, available)
     chosen = recommended(result)
     shown = _shown(result, chosen)
     described = [_option(context, item, chosen) for item in shown]
@@ -131,12 +137,12 @@ def advise_transfers(
         "free_transfers": available,
         "bank": int(bank),
         "gameweeks": context.gameweeks,
-        "verdict": _verdict(context, chosen),
+        "verdict": first["verdict"],
         "headline": _headline(context, chosen),
         "summary": first["summary"],
         "options": described,
         "players": {str(player_id): book[player_id].card() for player_id in sorted(mentioned)},
-        "source": "projection",
+        "source": "rating",
     }
 
 
@@ -157,15 +163,15 @@ def _shown(result: SearchResult, chosen: TransferSet) -> list[TransferSet]:
     return shown
 
 
-def _verdict(context: _Context, chosen: TransferSet) -> str:
-    if chosen.moves:
+def _verdict(context: _Context, item: TransferSet, chosen: TransferSet) -> str:
+    if item.moves:
         # A move that only pays off through next week's plan is never better than its own gain.
-        edge = min(context.edge(chosen), context.gain(chosen))
+        edge = min(context.edge(item), context.gain(item))
+        if edge <= 0 or (item is not chosen and not chosen.moves):
+            return "close" if edge > 0 else "hold"
         return "strong" if edge >= STRONG_EDGE else "good" if edge >= GOOD_EDGE else "close"
     best = context.result.sets[0] if context.result.sets else None
-    if best is None or context.edge(best) <= 0:
-        return "hold"
-    return "close"
+    return "close" if item is chosen and best is not None and context.edge(best) > 0 else "hold"
 
 
 def _trade(context: _Context, moves: Sequence[tuple[int, int]]) -> str:
@@ -174,7 +180,7 @@ def _trade(context: _Context, moves: Sequence[tuple[int, int]]) -> str:
 
 
 def _horizon(context: _Context) -> str:
-    return f"the next {context.weeks} gameweeks"
+    return "this gameweek" if context.weeks == 1 else f"the next {context.weeks} gameweeks"
 
 
 def _transfers(count: int) -> str:
@@ -197,63 +203,77 @@ def _summary(context: _Context, item: TransferSet, chosen: TransferSet) -> str:
     if item.moves:
         return _move_summary(context, item)
     free_next = _next_free(context, 0)
+    last = context.gameweeks[0] >= LAST_GAMEWEEK
+    later = "" if last else f" You would have {_transfers(free_next)} in GW{context.gameweeks[0] + 1}."
     if chosen.moves:
-        text = f"Waiting a week is {points_text(context.edge(chosen))} worse than the recommended move"
-        return f"{text}. You would have {_transfers(free_next)} in GW{context.gameweeks[0] + 1}."
+        edge = context.edge(chosen)
+        size = "clearly" if edge >= STRONG_EDGE else "a little" if edge >= GOOD_EDGE else "only just"
+        return f"Waiting is {size} worse than the recommended move.{later}"
+    if context.free_transfers == 0 and last:
+        return "This is the last gameweek."
     if context.free_transfers == 0:
         return f"You start GW{context.gameweeks[0] + 1} with {_transfers(free_next)}."
     best = context.result.sets[0] if context.result.sets else None
     if best is None:
         return "No transfer fits your budget."
-    gain = context.gain(best)
     trade = _trade(context, best.moves)
-    if gain <= 0.05:
+    if context.gain(best) <= 0.05:
         text = f"The best move is {trade}, and it does not improve your team over {_horizon(context)}."
+    elif context.edge(best) > 0:
+        text = f"The best move is {trade}. It helps, but not by enough to spend a transfer on."
     else:
-        text = f"The best move is {trade}. It adds {points_text(gain)} over {_horizon(context)}."
-        if context.edge(best) > 0:
-            text += " That is too close to the value of waiting to act on."
-        else:
-            text += " Waiting is worth more."
+        text = f"The best move is {trade}. It helps a little, and keeping the transfer helps more."
     if context.free_transfers >= MAX_FREE_TRANSFERS:
         return f"{text} Five is the most you can hold, so waiting loses one."
-    return f"{text} You would have {_transfers(free_next)} in GW{context.gameweeks[0] + 1}."
+    return f"{text}{later}"
 
 
 def _move_summary(context: _Context, item: TransferSet) -> str:
     gain, edge = context.gain(item), context.edge(item)
-    if gain > 0.05:
-        text = f"Adds {points_text(gain)} to your team over {_horizon(context)}"
+    better = [week["gw"] for week in _weeks(context, item) if week["change"] == "up"]
+    if better and context.weeks == 1:
+        text = "Your best 11 gets stronger this gameweek"
+    elif len(better) == context.weeks:
+        text = f"Your best 11 gets stronger in each of {_horizon(context)}"
+    elif better:
+        text = f"Your best 11 gets stronger in {joined([f'GW{gw}' for gw in better])}"
+    elif gain > 0.05:
+        text = f"Your team gets slightly stronger over {_horizon(context)}"
     else:
-        text = f"Adds nothing to your team over {_horizon(context)}"
+        text = f"Your team is no stronger over {_horizon(context)}"
+    if context.gameweeks[0] >= LAST_GAMEWEEK:
+        return f"{text}. There is no next week to save a transfer for."
     if context.free_transfers >= MAX_FREE_TRANSFERS and len(item.moves) == 1:
         return f"{text}. You already hold five free transfers, so using one costs nothing."
     if edge > gain + 0.05 and item.next_moves:
-        return f"{text} and sets up next week's move. Together they are {points_text(edge)} better than waiting."
+        return f"{text}, and it sets up next week's move."
+    if edge >= GOOD_EDGE:
+        return f"{text}. Doing it now beats waiting a week."
     if edge >= 0.05:
-        return f"{text}. That is {points_text(edge)} better than waiting a week."
+        return f"{text}. It is only just better than waiting a week."
     if edge <= -0.05:
-        return f"{text}. Waiting a week is {points_text(edge)} better."
-    return f"{text}. Waiting a week is worth about the same."
+        return f"{text}. Waiting a week is better."
+    return f"{text}. Waiting a week is about as good."
+
+
+def _weeks(context: _Context, item: TransferSet) -> list[dict[str, Any]]:
+    """Whether the best 11 gets better each gameweek, against making no move."""
+    found = []
+    for gw, rating, roll in zip(context.gameweeks, item.by_gw, context.result.roll.by_gw, strict=True):
+        change = rating - roll
+        found.append({"gw": gw, "change": "up" if change >= _WEEK_CHANGE else "down" if change <= -_WEEK_CHANGE else "same"})
+    return found
 
 
 def _option(context: _Context, item: TransferSet, chosen: TransferSet) -> dict[str, Any]:
-    book, weeks = context.book, context.weeks
     squad = [context.options[player_id] for player_id in item.squad_ids]
-    lineups = [best_lineup(squad, week) for week in range(weeks)]
-    first = lineups[0]
-    outs, ins = [out for out, _ in item.moves], [into for _, into in item.moves]
+    first = best_lineup(squad, 0)
     return {
         "action": "transfer" if item.moves else "roll",
         "chosen": item is chosen,
         "summary": _summary(context, item, chosen),
-        "gain": round(context.gain(item), 2),
-        "edge": round(context.edge(item), 2),
-        "odds": round(payoff_odds([book[i] for i in ins], [book[i] for i in outs], weeks), 2) if ins else None,
-        "by_gw": [
-            {"gw": gw, "points": round(points, 2), "roll": round(roll, 2)}
-            for gw, points, roll in zip(context.gameweeks, item.by_gw, context.result.roll.by_gw, strict=True)
-        ],
+        "verdict": _verdict(context, item, chosen),
+        "weeks": _weeks(context, item),
         "bank_after": item.bank_after,
         "free_next": _next_free(context, len(item.moves)),
         "next_moves": [
@@ -267,6 +287,15 @@ def _option(context: _Context, item: TransferSet, chosen: TransferSet) -> dict[s
         "captain_id": first.captain_id,
         "vice_id": first.vice_id,
     }
+
+
+def _strength(out: PlayerCase, into: PlayerCase, weeks: int) -> str:
+    gap = into.rating(weeks) - out.rating(weeks)
+    if gap >= _CLEAR_WEEK * weeks:
+        return "clear"
+    if is_close(out, into, weeks):
+        return "level"
+    return "slight" if gap > 0 else "worse"
 
 
 def _set_warnings(context: _Context, item: TransferSet) -> list[Reason]:
@@ -306,14 +335,14 @@ def _move(
         warnings.insert(0, Reason("role", f"{into.name} would be on your bench", "This only improves your cover.", 0.0))
     if sum(option.team_id == into.option.team_id for option in squad) >= TEAM_LIMIT:
         detail = "Three from one club is the limit, so you cannot add another."
-        warnings.append(Reason("club", f"Your third {into.team} player", detail, 0.0))
+        warnings.append(Reason("club", f"Your third {into.club.short} player", detail, 0.0))
     return {
         "out_id": out_id,
         "in_id": in_id,
         "out_name": out.name,
         "in_name": into.name,
-        "gain": round(into.points(weeks) - out.points(weeks), 2),
-        "odds": round(payoff_odds([into], [out], weeks), 2),
+        "close": is_close(out, into, weeks),
+        "strength": _strength(out, into, weeks),
         "freed": freed,
         **role,
         "reasons": [reason.to_dict() for reason in reasons],
@@ -365,27 +394,22 @@ def _rivals(context: _Context, item: TransferSet, out: PlayerCase, into: PlayerC
     found: list[dict[str, Any]] = []
     in_reach = [o for o in ranked if o.cost <= budget and clubs.count(o.team_id) < TEAM_LIMIT]
     for option in in_reach[:_RIVALS_IN_BUDGET]:
-        gap = into.points(weeks) - sum(option.proj[:weeks])
-        note = f"{gap:.1f} fewer points" if gap >= 0.05 else "Fits your team less well"
-        found.append(_rival(option, weeks, "in_budget", note))
+        rival = context.book[option.id]
+        ahead = rival.rating(weeks) >= into.rating(weeks)
+        note = "Fits the rest of your team less well" if ahead else shortfall(rival, into, weeks)
+        found.append(_rival(rival, weeks, "in_budget", note))
     better = sum(into.option.proj[:weeks])
     for option in ranked:
         if sum(option.proj[:weeks]) <= better or option in in_reach:
             continue
         if option.cost > budget:
             note = f"{_price(option.cost - budget)} too expensive"
-            found.append(_rival(option, weeks, "too_expensive", note))
+            found.append(_rival(context.book[option.id], weeks, "too_expensive", note))
         else:
-            found.append(_rival(option, weeks, "club_limit", "You already have three from that club"))
+            found.append(_rival(context.book[option.id], weeks, "club_limit", "You already have three from that club"))
         break
     return found
 
 
-def _rival(option: SquadOption, weeks: int, kind: str, note: str) -> dict[str, Any]:
-    return {
-        "id": option.id,
-        "name": option.web_name,
-        "points": round(sum(option.proj[:weeks]), 2),
-        "kind": kind,
-        "note": note,
-    }
+def _rival(player: PlayerCase, weeks: int, kind: str, note: str) -> dict[str, Any]:
+    return {"id": player.id, "name": player.name, "tier": player.tier_over(weeks), "kind": kind, "note": note}

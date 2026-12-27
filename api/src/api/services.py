@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -34,11 +35,19 @@ from fplcore.db.repos import (
     save_suggested_transfers,
 )
 from fplcore.explain.template import TemplateExplainer
+from fplcore.forecasts import strip_forecasts
 from fplcore.lineup import advise_lineup, lineup_cache_hash
+from fplcore.metrics.pick_rating import OUT, mark, tier
 from fplcore.models import BootstrapStatic, Entry, EntryHistory, PicksPayload, TransferRow
 from fplcore.optimise import PlayerOpt, optimise_horizon, roll_headline, run_solver
-from fplcore.player_case import CaseBook, ModelData, load_model_data
-from fplcore.projections import PlayerProjection, project_players, to_squad_options
+from fplcore.player_case import (
+    CaseBook,
+    ModelData,
+    current_model_data,
+    rate_options,
+    rate_projections,
+)
+from fplcore.projections import PlayerProjection, as_option, project_players, to_squad_options
 from fplcore.settings import Settings
 from fplcore.stats.attention import apply_live_flags, fixture_runs, squad_attention
 from fplcore.stats.insights import (
@@ -52,7 +61,6 @@ from fplcore.stats.market import movers_24h, price_movers, price_pressure, top_t
 from fplcore.stats.report import (
     SquadScore,
     score_starting_xi,
-    squad_projected_points,
     xi_element_ids,
 )
 from fplcore.stats.score_reason import request_squad_score_reason, squad_team_hash
@@ -231,7 +239,6 @@ def public_team_view(
     squad_score: float = 0.0,
     squad_score_reason: str = "",
     squad_score_notes: dict[str, list[str]] | None = None,
-    projected_points: float | None = None,
 ) -> dict[str, Any]:
     return {
         "entry_id": snapshot.entry_id,
@@ -255,7 +262,6 @@ def public_team_view(
         "squad_score": squad_score,
         "squad_score_reason": squad_score_reason,
         "squad_score_notes": squad_score_notes or {"added": [], "short_of_10": []},
-        "projected_points": projected_points,
     }
 
 
@@ -265,24 +271,31 @@ def lineup_source(snapshot: TeamSnapshot) -> str:
     return str(marker["source"]) if marker else "published"
 
 
-def squad_score_projections(conn: Connection, snapshot: TeamSnapshot) -> list[PlayerProjection]:
-    return project_players(
-        conn,
-        weights=DEFAULT_WEIGHTS,
-        horizon=1,
-        season_id=snapshot.season_id or None,
-    )
+def next_ratings(conn: Connection, season_id: str | None = None) -> ModelData:
+    """The ratings for the gameweeks ahead."""
+    season = season_id or current_season_id(conn)
+    return current_model_data(conn, season, next_gw=stats_repo.next_gw_id(conn, season))
 
 
-def compute_squad_score(
-    conn: Connection,
-    snapshot: TeamSnapshot,
-    projections: list[PlayerProjection] | None = None,
-) -> SquadScore:
+def scouting_book(
+    conn: Connection, options: Sequence[PlayerOpt], *, season_id: str | None = None
+) -> CaseBook:
+    """Every player as a manager would judge them. `book.options` carries the ratings behind it."""
+    if not options:
+        return CaseBook.empty()
+    data = next_ratings(conn, season_id)
+    return CaseBook.of(data, rate_options(data, options))
+
+
+def squad_book(conn: Connection, snapshot: TeamSnapshot) -> CaseBook:
+    projections = project_players(conn, horizon=1, season_id=snapshot.season_id or None)
+    options = [option for option in to_squad_options(projections, snapshot) if option.in_squad]
+    return scouting_book(conn, options, season_id=snapshot.season_id or None)
+
+
+def compute_squad_score(conn: Connection, snapshot: TeamSnapshot, book: CaseBook | None = None) -> SquadScore:
     xi_ids = xi_element_ids(snapshot.squad_players or snapshot.picks)
-    if projections is None:
-        projections = squad_score_projections(conn, snapshot)
-    return score_starting_xi(xi_ids, projections)
+    return score_starting_xi(xi_ids, squad_book(conn, snapshot) if book is None else book)
 
 
 def team_short_names(conn: Connection) -> dict[int, str]:
@@ -314,21 +327,17 @@ def _finish_public_team(
     snapshot: TeamSnapshot,
     scored: SquadScore,
     team_names: dict[int, str] | None,
-    projections: list[PlayerProjection],
+    book: CaseBook,
 ) -> dict[str, Any]:
-    projected = squad_projected_points(
-        snapshot.squad_players or snapshot.picks, projections, active_chip=snapshot.active_chip
-    )
     view = public_team_view(
         snapshot,
         squad_score=scored.value,
         squad_score_reason=scored.reason,
         squad_score_notes=scored.notes.payload(),
-        projected_points=projected["total"],
     )
     names = team_names if team_names is not None else team_short_names(conn)
     view["squad_players"] = [
-        {**player, "proj": projected["by_player"].get(int(player["element"]), 0.0)}
+        {**player, **(book[int(player["element"])].verdict() if int(player["element"]) in book else {})}
         for player in with_pitch_details(view["squad_players"], names, stats_repo.next_event_fixtures(conn))
     ]
     squad_ids = {int(player["element"]) for player in snapshot.squad_players}
@@ -349,15 +358,14 @@ def public_team_payload(
     *,
     team_names: dict[int, str] | None = None,
 ) -> dict[str, Any]:
-    projections = squad_score_projections(conn, snapshot)
-    scored = compute_squad_score(conn, snapshot, projections)
-    return _finish_public_team(conn, snapshot, scored, team_names, projections)
+    book = squad_book(conn, snapshot)
+    return _finish_public_team(conn, snapshot, compute_squad_score(conn, snapshot, book), team_names, book)
 
 
 @dataclass(frozen=True)
 class _PublicTeam:
     snapshot: TeamSnapshot
-    projections: list[PlayerProjection]
+    book: CaseBook
     scored: SquadScore
     ask_model: bool
 
@@ -374,19 +382,19 @@ def _score_public_team(
         snapshot = snapshot_from_cache(payload, bootstrap, current_season_id(conn))
     else:
         snapshot = my_snapshot(conn, user_id, int(payload["entry"]["id"]), payload, bootstrap)
-    projections = squad_score_projections(conn, snapshot)
-    scored = compute_squad_score(conn, snapshot, projections)
+    book = squad_book(conn, snapshot)
+    scored = compute_squad_score(conn, snapshot, book)
     if lineup_source(snapshot) != "published":
         # Stored sentences are shared with everyone who views this squad, and a manager can send any lineup.
-        return _PublicTeam(snapshot, projections, scored, ask_model=False)
+        return _PublicTeam(snapshot, book, scored, ask_model=False)
     stored = get_squad_score_reason(conn, squad_team_hash(snapshot.squad_players))
     if stored:
-        return _PublicTeam(snapshot, projections, replace(scored, reason=stored), ask_model=False)
+        return _PublicTeam(snapshot, book, replace(scored, reason=stored), ask_model=False)
     allowed = bool(settings.llm_api_key and settings.llm_model) and try_llm_cap(
         conn, settings.llm_daily_call_cap
     )
     conn.commit()
-    return _PublicTeam(snapshot, projections, scored, ask_model=allowed)
+    return _PublicTeam(snapshot, book, scored, ask_model=allowed)
 
 
 def _store_score_reason(conn: Connection, team_hash: str, reason: str) -> None:
@@ -410,7 +418,7 @@ async def public_team_with_reason(
             await db.run(_store_score_reason, squad_team_hash(team.snapshot.squad_players), written)
             scored = replace(scored, reason=written)
     team_names = {club.id: club.short_name for club in bootstrap.teams}
-    return await db.run(_finish_public_team, team.snapshot, scored, team_names, team.projections)
+    return await db.run(_finish_public_team, team.snapshot, scored, team_names, team.book)
 
 
 def build_horizon_plan(
@@ -545,7 +553,15 @@ def meta_payload(conn: Connection) -> dict[str, Any]:
     }
 
 
-def _ranked_dict(player: PlayerProjection, *, rank: int) -> dict[str, Any]:
+def _next_fixture(data: ModelData, team_id: int) -> str:
+    """The next gameweek's match, such as "SUN (H)"."""
+    matches = data.fixtures.get((team_id, data.gameweeks[0]), ())
+    return " + ".join(f"{data.clubs[club].short} ({'H' if at_home else 'A'})" for club, at_home, _ in matches)
+
+
+def _ranked_dict(player: PlayerProjection, data: ModelData, *, rank: int) -> dict[str, Any]:
+    marked = mark(player.position_id, player.proj / max(len(player.by_gw), 1))
+    can_play = any(week.fixture_count and week.availability > 0 for week in player.by_gw)
     return {
         "id": player.id,
         "web_name": player.web_name,
@@ -564,7 +580,6 @@ def _ranked_dict(player: PlayerProjection, *, rank: int) -> dict[str, Any]:
         "by_gw": [
             {
                 "gw": gw.gw,
-                "proj": round(gw.proj, 2),
                 "fixture_count": gw.fixture_count,
                 "form": round(gw.scores.get("form", 0.0), 3),
                 "fixture": round(gw.scores.get("fixture", 0.0), 3),
@@ -573,7 +588,9 @@ def _ranked_dict(player: PlayerProjection, *, rank: int) -> dict[str, Any]:
             }
             for gw in player.by_gw
         ],
-        "proj": round(player.proj, 2),
+        "tier": tier(marked) if can_play else OUT,
+        "mark": round(marked, 1),
+        "fixture": _next_fixture(data, player.team_id),
         "rank": rank,
     }
 
@@ -587,8 +604,8 @@ def ranked_players(
     max_cost: int | None = None,
     horizon: int = 1,
     season_id: str | None = None,
-    next_gw: int | None = None,
 ) -> list[dict[str, Any]]:
+    """Players best first over the horizon, with a tier and a mark for the average week in it."""
     projections = project_players(
         conn,
         weights=weights,
@@ -597,9 +614,12 @@ def ranked_players(
         max_cost=max_cost,
         horizon=horizon,
         season_id=season_id,
-        next_gw=next_gw,
     )
-    return [_ranked_dict(player, rank=i) for i, player in enumerate(projections, start=1)]
+    if not projections:
+        return []
+    data = next_ratings(conn, season_id)
+    rated = rate_projections(data, projections)
+    return [_ranked_dict(player, data, rank=i) for i, player in enumerate(rated, start=1)]
 
 
 def player_detail(conn: Connection, player_id: int) -> dict[str, Any] | None:
@@ -635,7 +655,11 @@ def player_detail(conn: Connection, player_id: int) -> dict[str, Any] | None:
             [season, player_id],
         )
     )
-    return {"player": dict(player), "metrics": [dict(m) for m in metrics], "history": [dict(h) for h in history]}
+    return {
+        "player": strip_forecasts(dict(player)),
+        "metrics": [strip_forecasts(dict(row)) for row in metrics],
+        "history": [dict(row) for row in history],
+    }
 
 
 def suggestion_from_opt(solved: dict[str, Any], snapshot: TeamSnapshot) -> dict[str, Any]:
@@ -669,7 +693,6 @@ def suggestion_from_opt(solved: dict[str, Any], snapshot: TeamSnapshot) -> dict[
         "chips": [],
         "flags": snapshot.flags,
         "reason_codes": ["ROLL_PREFERRED"] if not transfers else ["CAPTAIN_MARGIN"],
-        "projected_points_by_gw": best.projected_points_by_gw,
         "bank_after": best.bank_after,
         "headline": roll_headline(snapshot.free_transfers) if not transfers else ", ".join(
             f"Sell {t['out_name']}, buy {t['in_name']}" for t in transfers
@@ -724,12 +747,13 @@ def squad_stats_payload(conn: Connection, snapshot: dict[str, Any], weights: dic
     picks = list(snapshot.get("picks") or [])
     squad_ids = {int(p["element"]) for p in picks}
     starter_ids = {int(p["element"]) for p in picks if int(p.get("position") or 0) <= 11}
-    projections_h3 = project_players(conn, weights=weights, horizon=3)
-    by_id = {player.id: player for player in projections_h3}
-    ranked_h3 = [_ranked_dict(player, rank=i) for i, player in enumerate(projections_h3, start=1)]
+    ranked_h3 = ranked_players(conn, weights=weights, horizon=3)
+    projected_squad = [player for player in project_players(conn, horizon=1) if player.id in squad_ids]
+    by_id = {player.id: player for player in projected_squad}
+    book = scouting_book(conn, [as_option(player) for player in projected_squad])
     fallback_players = (
         {}
-        if projections_h3
+        if ranked_h3
         else {int(player["id"]): player for player in stats_repo.current_player_rows(conn)}
     )
     fixtures = stats_repo.next_event_fixtures(conn)
@@ -749,7 +773,9 @@ def squad_stats_payload(conn: Connection, snapshot: dict[str, Any], weights: dic
                 "selected_by_percent": projected.selected_by_percent,
                 "status": projected.status,
                 "chance_of_playing_next_round": projected.chance_of_playing_next_round,
-                "proj": round(projected.by_gw[0].proj, 2) if projected.by_gw else 0.0,
+                "tier": book[pid].tier(),
+                "mark": round(book[pid].mark(), 1),
+                "armband": book.options[pid].armband[0],
                 "is_captain": bool(pick.get("is_captain")),
                 "is_vice_captain": bool(pick.get("is_vice_captain")),
                 "fixtures": fixtures.get(projected.team_id, []),
@@ -768,7 +794,9 @@ def squad_stats_payload(conn: Connection, snapshot: dict[str, Any], weights: dic
                 "selected_by_percent": float(player["selected_by_percent"]),
                 "status": player["status"],
                 "chance_of_playing_next_round": player["chance_of_playing_next_round"],
-                "proj": 0.0,
+                "tier": OUT,
+                "mark": 0.0,
+                "armband": 0.0,
                 "is_captain": bool(pick.get("is_captain")),
                 "is_vice_captain": bool(pick.get("is_vice_captain")),
                 "fixtures": fixtures.get(int(player["team_id"]), []),
@@ -876,6 +904,8 @@ def _prepare_lineup(
     opts = _squad_opts(conn, snapshot, weights)
     if len(opts) != 15:
         raise HTTPException(status_code=422, detail="squad is incomplete")
+    data = next_ratings(conn, snapshot.season_id)
+    opts = rate_options(data, opts)
     squad_hash = lineup_cache_hash([player.id for player in opts], weights)
     gameweek = stats_repo.next_gw_id(conn, snapshot.season_id)
     placed = [
@@ -886,15 +916,14 @@ def _prepare_lineup(
     stored = get_suggested_lineup(conn, user_id, entry_id, gameweek, squad_hash)
     if stored is not None and stored_is_current(stored, inputs):
         return stored
-    data = load_model_data(conn, snapshot.season_id, next_gw=gameweek, weeks=1)
     return _SquadJob(snapshot, opts, data, gameweek, squad_hash, inputs)
 
 
 async def build_suggested_xi(db: ShortDb, settings: Settings, user_id: Any) -> dict[str, Any]:
     """Line up the signed-in squad for the next gameweek, and explain it.
 
-    The projections decide. A stored row is returned until a projection, an injury flag
-    or the manager's own lineup changes.
+    The ratings decide. A stored row is returned until a rating, an injury flag or the
+    manager's own lineup changes.
     """
     entry_id, weights = await db.run(_saved_team, user_id)
     payload, bootstrap = await fetch_entry_or_404(db, settings, entry_id)
@@ -949,6 +978,8 @@ def _prepare_transfers(
     opts = _transfer_opts(conn, snapshot, weights)
     if not opts:
         raise HTTPException(status_code=503, detail="metrics not ready")
+    data = next_ratings(conn, snapshot.season_id)
+    opts = rate_options(data, opts)
     squad_hash = transfer_cache_hash(
         [int(player["element"]) for player in snapshot.squad_players],
         weights,
@@ -961,14 +992,13 @@ def _prepare_transfers(
     stored = get_suggested_transfers(conn, user_id, entry_id, gameweek, squad_hash)
     if stored is not None and stored_is_current(stored, inputs):
         return stored
-    data = load_model_data(conn, snapshot.season_id, next_gw=gameweek, weeks=PLAN_HORIZON)
     return _SquadJob(snapshot, opts, data, gameweek, squad_hash, inputs)
 
 
 async def build_suggested_transfers(db: ShortDb, settings: Settings, user_id: Any) -> dict[str, Any]:
     """Suggest a roll or free transfers for the signed-in squad, and explain each option.
 
-    A stored row is returned until a projection, a price or an injury flag changes.
+    A stored row is returned until a rating, a price or an injury flag changes.
     """
     entry_id, weights = await db.run(_saved_team, user_id)
     payload, bootstrap = await fetch_entry_or_404(db, settings, entry_id)

@@ -65,9 +65,9 @@ def all_cases() -> list[dict[str, Any]]:
         _case(
             "chips-rule",
             "How does the Bench Boost work?",
-            "Bench Boost scores your bench. Chip timing in FPLBud is a heuristic.",
+            "Bench Boost scores your bench. The right week is a judgement.",
             [_tool("explain_topic", {"topic": "chips", "text": "Bench Boost scores your bench."}, {"topic": "chips"})],
-            contains=["heuristic"],
+            contains=["scores your bench"],
         ),
         _case(
             "market-caveat",
@@ -208,35 +208,71 @@ def all_cases() -> list[dict[str, Any]]:
             contains=["next gameweek"],
         ),
         _case(
-            "saved-plan",
-            "What does my plan say?",
-            "The saved plan says roll the transfer.",
-            [_tool("get_plan_suggestions", {"plans": [{"horizon": 1, "headline": "Roll the transfer"}], "stale": False})],
-            contains=["roll the transfer"],
+            "ratings-method",
+            "How do you judge players?",
+            "FPLBud does not forecast points. It grades minutes, chances and the opponent.",
+            [_tool("explain_topic", {"topic": "ratings", "text": "FPLBud does not forecast points."}, {"topic": "ratings"})],
+            contains=["does not forecast points"],
             group="plans",
         ),
         _case(
-            "stale-plan",
-            "Is the plan fresh?",
-            "The saved plan is older than the current data.",
-            [_tool("get_plan_suggestions", {"plans": [{"horizon": 1, "headline": "Roll the transfer"}], "stale": True})],
-            contains=["older"],
+            "asked-for-a-forecast",
+            "How many points will Barnes get against Man City?",
+            "FPLBud does not forecast points. Barnes faces one of the best defences, so bench him.",
+            [
+                _tool(
+                    "analyse_player",
+                    {
+                        "id": 41,
+                        "name": "Barnes",
+                        "next_gw": {
+                            "tier": "fair",
+                            "evidence": [{"label": "Opponent", "grade": 1, "text": "Man City away. They allow 0.8 expected goals a match."}],
+                        },
+                    },
+                    {"player_id": 41},
+                )
+            ],
+            contains=["does not forecast points", "bench him"],
             group="plans",
         ),
         _case(
-            "hit-plan",
-            "Does the plan take a hit?",
-            "The saved plan takes a hit.",
-            [_tool("get_plan_suggestions", {"plans": [{"horizon": 1, "headline": "Sell Salah, buy Saka", "hits": 1}]})],
-            contains=["hit"],
+            "invented-forecast",
+            "How many points will Barnes get against Man City?",
+            "Barnes is projected 4.4 points.",
+            [_tool("get_player", {"id": 41, "name": "Barnes", "recent": [{"round": 8, "xg": 4.4}]}, {"player_id": 41})],
+            grounding="fallback",
             group="plans",
         ),
         _case(
-            "chip-heuristic",
+            "goalkeeper-choice",
+            "Tzolakis or Pickford this week?",
+            "Start Pickford. Sunderland create 0.9 expected goals a match and Liverpool create 2.0.",
+            [
+                _tool(
+                    "compare_players",
+                    {
+                        "players": [
+                            {"id": 51, "name": "Tzolakis", "evidence": [{"label": "Opponent", "grade": 1, "text": "Liverpool create 2.0."}]},
+                            {"id": 52, "name": "Pickford", "evidence": [{"label": "Opponent", "grade": 5, "text": "Sunderland create 0.9."}]},
+                        ],
+                        "favours": {"Opponent": "Pickford"},
+                    },
+                    {"player_ids": [51, 52], "horizon": 1},
+                )
+            ],
+            contains=["Start Pickford"],
+            group="plans",
+        ),
+        _case(
+            "chip-week",
             "Should I play my wildcard?",
-            "Chip timing is a heuristic, not part of the solve.",
-            [_tool("get_plan_suggestions", {"plans": [], "chips_are_heuristic": True})],
-            contains=["heuristic"],
+            "Hold it. ARS and CHE blank in GW 12, so use it then.",
+            [
+                _tool("scout_my_squad", {"players": [{"id": 13, "name": "Haaland", "signals": ["nailed"]}]}),
+                _tool("get_fixtures", {"blanks": {"12": ["ARS", "CHE"]}, "from_gw": 9, "to_gw": 12}, {"view": "ticker"}),
+            ],
+            contains=["Hold it", "GW 12"],
             group="plans",
         ),
         _case(
@@ -254,7 +290,7 @@ def all_cases() -> list[dict[str, Any]]:
                                 "message": "That costs more than the selling price plus the bank.",
                             }
                         ],
-                        "verdict": "not_worth_it",
+                        "package_legal": False,
                     },
                     {"moves": [{"out_player_id": 1, "in_player_id": 13}], "horizon": 1},
                 )
@@ -269,7 +305,7 @@ def all_cases() -> list[dict[str, Any]]:
             [
                 _tool(
                     "evaluate_transfers",
-                    {"moves": [{"legal": True, "message": "Legal."}], "verdict": "worth_it", "total_delta": 1.2},
+                    {"moves": [{"legal": True, "message": "Legal."}], "package_legal": True},
                     {"moves": [{"out_player_id": 4, "in_player_id": 3}], "horizon": 1},
                 )
             ],
@@ -277,83 +313,10 @@ def all_cases() -> list[dict[str, Any]]:
             group="plans",
         ),
         _case(
-            "optimiser",
-            "Re-solve the next gameweek.",
-            "The solve says roll the transfer.",
-            [
-                _tool(
-                    "run_transfer_optimiser",
-                    {"headline": "Roll the transfer", "hits": 0, "transfers": [], "chips_are_heuristic": True},
-                    {"horizon": 1},
-                )
-            ],
-            contains=["roll the transfer"],
-            group="plans",
-        ),
-        _case(
-            "no-plan",
-            "Show my saved plan.",
-            "There is no saved plan yet.",
-            [_tool("get_plan_suggestions", {"code": "NO_PLAN", "message": "There is no saved plan yet."}, ok=False)],
-            contains=["no saved plan"],
-            group="plans",
-        ),
-        _case(
-            "optimiser-capped",
-            "Solve it again.",
-            "The optimiser has been used enough this hour.",
-            [
-                _tool(
-                    "run_transfer_optimiser",
-                    {"code": "RATE_LIMITED", "message": "The optimiser has been used enough this hour."},
-                    {"horizon": 1},
-                    ok=False,
-                )
-            ],
-            contains=["enough this hour"],
-            group="plans",
-        ),
-        _case(
-            "locked",
-            "Solve it but keep Haaland.",
-            "The solve keeps Haaland.",
-            [
-                _tool(
-                    "run_transfer_optimiser",
-                    {"headline": "Roll the transfer", "transfers": [], "captain_id": 13},
-                    {"horizon": 1, "lock_ids": [13]},
-                )
-            ],
-            contains=["Haaland"],
-            group="plans",
-        ),
-        _case(
-            "excluded",
-            "Solve it without Salah.",
-            "The solve does not include a move for Salah.",
-            [
-                _tool(
-                    "run_transfer_optimiser",
-                    {"headline": "Roll the transfer", "transfers": []},
-                    {"horizon": 1, "exclude_ids": [12]},
-                )
-            ],
-            contains=["Salah"],
-            group="plans",
-        ),
-        _case(
-            "horizon-3",
-            "What about the next three gameweeks?",
-            "The three-gameweek headline is roll the transfer.",
-            [_tool("get_plan_suggestions", {"plans": [{"horizon": 3, "headline": "Roll the transfer"}]})],
-            contains=["three-gameweek"],
-            group="plans",
-        ),
-        _case(
             "roll",
             "Should I roll?",
-            "Yes. The saved plan says roll the transfer.",
-            [_tool("get_plan_suggestions", {"plans": [{"horizon": 1, "headline": "Roll the transfer", "hits": 0}]})],
+            "Yes, roll the transfer. All eleven starters are nailed.",
+            [_tool("scout_my_squad", {"planning": {"free_transfers": 1}, "players": [{"id": 13, "name": "Haaland", "signals": ["nailed"]}]})],
             contains=["roll the transfer"],
             group="plans",
         ),
@@ -386,7 +349,7 @@ def all_cases() -> list[dict[str, Any]]:
                                 "message": "That player cannot be transferred in.",
                             }
                         ],
-                        "verdict": "not_worth_it",
+                        "package_legal": False,
                     },
                     {"moves": [{"out_player_id": 8, "in_player_id": 40}], "horizon": 1},
                 )
@@ -397,25 +360,29 @@ def all_cases() -> list[dict[str, Any]]:
         _case(
             "swap-worth-it",
             "Is that swap worth it over three gameweeks?",
-            "The move is worth it. The projected delta is 2.4 points.",
+            "Yes, make the move. Senesi starts every week and faces weaker attacks.",
             [
                 _tool(
                     "evaluate_transfers",
-                    {"verdict": "worth_it", "total_delta": 2.4, "hits": 0, "net_after_hits": 2.4},
+                    {
+                        "package_legal": True,
+                        "hits": 0,
+                        "moves": [{"in_name": "Senesi", "name": "Senesi", "read": "clear_upgrade", "in_role": "starts"}],
+                    },
                     {"moves": [{"out_player_id": 4, "in_player_id": 3}], "horizon": 3},
                 )
             ],
-            contains=["worth it", "2.4"],
+            contains=["make the move"],
             group="tools",
         ),
         _case(
             "two-moves-hit",
             "Should I make both moves with one free transfer?",
-            "That is one hit. Net after the hit is 1.5 points.",
+            "Make one move. The second costs a hit of 4 points and does not improve the eleven enough.",
             [
                 _tool(
                     "evaluate_transfers",
-                    {"hits": 1, "hit_cost": 4, "net_after_hits": 1.5, "verdict": "marginal"},
+                    {"package_legal": True, "hits": 1, "hit_cost": 4, "hit_read": "Make fewer moves."},
                     {
                         "moves": [
                             {"out_player_id": 4, "in_player_id": 3},
@@ -425,21 +392,15 @@ def all_cases() -> list[dict[str, Any]]:
                     },
                 )
             ],
-            contains=["1.5"],
+            contains=["Make one move", "4 points"],
             group="tools",
         ),
         _case(
             "replace-none",
             "Who should replace Salah under 8?",
-            "Nothing is affordable inside that budget.",
-            [
-                _tool(
-                    "find_replacements",
-                    {"budget_m": 8.0, "players": [], "note": "Fewer than 5 are affordable."},
-                    {"out_player_id": 12, "horizon": 3, "max_price_m": 8.0},
-                )
-            ],
-            contains=["affordable"],
+            "Nobody at that price is worth it.",
+            [_tool("scout_targets", {"position": "MID", "players": []}, {"position": "MID", "max_price_m": 8.0})],
+            contains=["Nobody at that price"],
             group="tools",
         ),
         _case(
@@ -471,27 +432,6 @@ def all_cases() -> list[dict[str, Any]]:
             group="tools",
         ),
         _case(
-            "wildcard-gain",
-            "When should I wildcard?",
-            "Chip timing is a heuristic. The expected gain is 6.5 points.",
-            [
-                _tool(
-                    "get_plan_suggestions",
-                    {
-                        "plans": [
-                            {
-                                "horizon": 5,
-                                "chip_advice": [{"chip": "wildcard", "expected_gain": 6.5, "recommend": "hold"}],
-                            }
-                        ],
-                        "chips_are_heuristic": True,
-                    },
-                )
-            ],
-            contains=["heuristic", "6.5"],
-            group="tools",
-        ),
-        _case(
             "easy-fixtures",
             "What is his record against easy fixtures?",
             "Against easy fixtures he has 18 points, 6.0 points per appearance.",
@@ -512,14 +452,9 @@ def all_cases() -> list[dict[str, Any]]:
         _case(
             "captain-not-record",
             "Who should I captain?",
-            "Captain Haaland. The margin is 1.2 points.",
-            [
-                _tool(
-                    "get_captain_options",
-                    {"options": [{"id": 13, "name": "Haaland"}], "captain_margin": 1.2},
-                )
-            ],
-            contains=["Haaland", "1.2"],
+            "Captain Haaland. He takes the penalties and has 0.9 xGI per 90.",
+            [_tool("get_captain_options", {"candidates": [{"id": 13, "name": "Haaland", "xgi90": 0.9, "ceiling": 5}]})],
+            contains=["Haaland", "0.9"],
             group="tools",
         ),
     ]

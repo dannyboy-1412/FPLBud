@@ -3,6 +3,7 @@
 import { useState, type ReactNode } from "react";
 import type { BonusRow, DefensiveRow, DiffRow, FormRow, InsightsStats, SetPiecePlayer, SetPieceTeam } from "@/lib/api";
 import { tabPanelId, tabTriggerId, Tabs, type TabOption } from "@/components/programme/Tabs";
+import { TierLabel } from "@/components/programme/Tier";
 import { price } from "./format";
 import {
   BOARD_PREVIEW_ROWS,
@@ -26,7 +27,7 @@ const BOARD_TABS: TabOption<BoardId>[] = [
 
 const BOARD_COPY: Record<BoardId, string> = {
   in_form: "Recent returns among players with enough minutes.",
-  differentials: "Under 10% owned. Points are the next three gameweeks added together.",
+  differentials: "Under 10% owned, best pick first.",
   defensive: "How often they clear the FPL defensive-contribution threshold.",
   bonus: "Season bonus, bonus points per 90, and bonus per start.",
   set_pieces: "Penalty, corner and direct free-kick order.",
@@ -123,13 +124,20 @@ function differentialColumns(ownedIds: number[]): Column<DiffRow>[] {
       cell: (row) => `${row.selected_by_percent.toFixed(1)}%`,
     },
     {
-      id: "proj",
-      header: "Proj",
+      id: "fixture",
+      header: "Fixture",
+      align: "end",
+      first: "asc",
+      sortValue: (row) => row.fixture,
+      cell: (row) => row.fixture,
+    },
+    {
+      id: "pick",
+      header: "Verdict",
       align: "end",
       first: "desc",
-      sortValue: (row) => row.proj,
-      magnitude: (row) => row.proj,
-      cell: (row, max) => <MetricBar value={row.proj} max={max} label={row.proj.toFixed(1)} />,
+      sortValue: (row) => row.mark,
+      cell: (row) => <TierLabel tier={row.tier} />,
     },
     {
       id: "price",

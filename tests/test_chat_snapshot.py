@@ -16,14 +16,14 @@ def test_context_update_names_the_published_squad() -> None:
     previous = ContextView(
         snapshot_id=2,
         snapshot_gw=6,
-        starters=[SquadRow(368, "Szoboszlai", "LIV", "MID", 6.7, 0.8, "a")],
+        starters=[SquadRow(368, "Szoboszlai", "LIV", "MID", 6.7, "a")],
     )
     current = ContextView(
         snapshot_id=9,
         snapshot_gw=9,
         has_team=True,
-        starters=[SquadRow(411, "Haaland", "MCI", "FWD", 15.8, 5.5, "a")],
-        bench=[SquadRow(259, "Diop", "IPS", "DEF", 3.9, 3.4, "a")],
+        starters=[SquadRow(411, "Haaland", "MCI", "FWD", 15.8, "a")],
+        bench=[SquadRow(259, "Diop", "IPS", "DEF", 3.9, "a")],
         captain_id=411,
         captain_name="Haaland",
     )
@@ -41,14 +41,14 @@ def test_prompt_repins_the_squad_when_the_snapshot_changes() -> None:
         snapshot_gw=6,
         has_team=True,
         season_id="2026/27",
-        starters=[SquadRow(368, "Szoboszlai", "LIV", "MID", 6.7, 0.8, "a")],
+        starters=[SquadRow(368, "Szoboszlai", "LIV", "MID", 6.7, "a")],
     )
     current = ContextView(
         snapshot_id=9,
         snapshot_gw=9,
         has_team=True,
         season_id="2026/27",
-        starters=[SquadRow(411, "Haaland", "MCI", "FWD", 15.8, 5.5, "a")],
+        starters=[SquadRow(411, "Haaland", "MCI", "FWD", 15.8, "a")],
     )
     _messages, pinned, to_pin, update = prompt_messages(
         canary="canary",

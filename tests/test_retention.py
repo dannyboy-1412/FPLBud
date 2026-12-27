@@ -9,7 +9,6 @@ from fplcore.constants import (
     ENTRY_CACHE_PRUNE_SECONDS,
     LOG_RETENTION_DAYS,
 )
-from fplcore.db.chat_repo import count_optimiser_calls
 from fplcore.db.repos import prune_retention, round_points_from_history
 
 
@@ -96,18 +95,3 @@ def test_prune_drops_rows_outside_windows() -> None:
     agent_sql = next(sql for sql, _ in conn.statements if "delete from agent_runs" in " ".join(sql.split()).lower())
     assert "queued" in agent_sql
     assert "succeeded" in agent_sql
-
-
-def test_count_optimiser_calls_excludes_cached_and_rejected() -> None:
-    conn = _FakeConn(20)
-    conn.execute = lambda sql, params=None: (  # type: ignore[method-assign]
-        conn.statements.append((sql, list(params) if params is not None else None)) or _Result([{"n": 3}])
-    )
-    assert count_optimiser_calls(conn, "user-1", within_seconds=3600) == 3  # type: ignore[arg-type]
-    sql = " ".join(conn.statements[0][0].split()).lower()
-    assert "c.user_id = %s" in sql
-    assert "not c.cached" in sql
-    assert "invalid_argument" in sql
-    assert "unknown_tool" in sql
-    assert "rate_limited" in sql
-    assert "join chat_turns" not in sql

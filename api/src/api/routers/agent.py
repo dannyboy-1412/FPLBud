@@ -10,6 +10,7 @@ from api.worker import kickoff
 from fplcore.agent.queue import enqueue_run
 from fplcore.constants import DEFAULT_WEIGHTS
 from fplcore.db.repos import latest_succeeded_run
+from fplcore.forecasts import strip_forecasts
 from fplcore.settings import Settings
 
 router = APIRouter()
@@ -22,7 +23,7 @@ def _pack_run(conn: Connection, run: dict) -> dict:
             [run["id"]],
         )
     )
-    results = {str(row["horizon"]): row["plan"] for row in suggestions}
+    results = {str(row["horizon"]): strip_forecasts(row["plan"]) for row in suggestions}
     return {
         "id": run["id"],
         "status": run["status"],

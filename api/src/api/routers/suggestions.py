@@ -8,6 +8,7 @@ from api.deps import ShortDb, get_settings_dep, short_db
 from api.limiter import is_super_request, limiter
 from api.services import fetch_entry_or_404, suggest_plan
 from fplcore.constants import DEFAULT_WEIGHTS
+from fplcore.forecasts import strip_forecasts
 from fplcore.settings import Settings
 
 router = APIRouter()
@@ -50,4 +51,4 @@ async def suggestions(
     )
     if plan is None:
         raise HTTPException(status_code=503, detail="metrics not ready")
-    return plan
+    return dict(strip_forecasts(plan))

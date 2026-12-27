@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from api.chat.context import fingerprint, view_from_fingerprint
 from fplcore.chat.budget import trim_history
+from fplcore.chat.guard import without_forecasts
 from fplcore.chat.prompt import ContextView, render_context, render_context_update, system_prompt
 from fplcore.chat.types import Message, ToolCall
+from fplcore.forecasts import strip_forecasts
 
 
 def message_from_row(row: dict[str, Any]) -> Message:
@@ -27,13 +30,34 @@ def message_from_row(row: dict[str, Any]) -> Message:
                 )
             )
     turn_id = row.get("turn_id")
+    content = str(row.get("content") or "")
+    if row["role"] == "tool":
+        content = _without_forecasts(content)
+    elif row["role"] == "assistant" and content:
+        content = without_forecasts(content) or "[earlier answer removed: it no longer applies]"
     return Message(
         role=row["role"],
-        content=str(row.get("content") or ""),
+        content=content,
         tool_calls=calls,
         tool_call_id=row.get("tool_call_id"),
         turn_index=int(turn_id) if turn_id is not None else None,
     )
+
+
+def _without_forecasts(content: str) -> str:
+    """Threads from before 26 Dec 2026 hold projections and solver plans. They are left out when replayed."""
+    try:
+        body = json.loads(content)
+    except json.JSONDecodeError:
+        return content
+    if not isinstance(body, dict) or not isinstance(body.get("data"), dict):
+        return content
+    if "chips_are_heuristic" in body["data"]:
+        return "[earlier result removed: it no longer applies]"
+    kept = strip_forecasts(body["data"])
+    if kept == body["data"]:
+        return content
+    return json.dumps({**body, "data": kept, "notes": []}, ensure_ascii=False, separators=(",", ":"))
 
 
 def rows_for_round(assistant: Message, tool_messages: list[Message]) -> list[dict[str, Any]]:
@@ -103,5 +127,6 @@ def _pinned(stored: dict[str, Any] | None, view: ContextView) -> tuple[str, Cont
     if isinstance(stored, dict) and isinstance(stored.get("text"), str):
         raw = stored.get("fingerprint")
         previous = view_from_fingerprint(raw) if isinstance(raw, dict) else ContextView()
-        return stored["text"], previous
+        text = "\n".join(line for line in stored["text"].split("\n") if not line.startswith("PLAN: "))
+        return text, previous
     return render_context(view), view

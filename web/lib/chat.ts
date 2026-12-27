@@ -75,7 +75,6 @@ export type ChatUsage = {
   turns_used: number;
   turns_left: number | null;
   daily_cap: number | null;
-  optimiser_calls: number;
   resets_at: string;
 };
 
@@ -312,7 +311,6 @@ export function usageFrom(value: unknown): ChatUsage | null {
     turns_used: typeof row.turns_used === "number" ? row.turns_used : 0,
     turns_left: numberOf(row.turns_left),
     daily_cap: numberOf(row.daily_cap),
-    optimiser_calls: typeof row.optimiser_calls === "number" ? row.optimiser_calls : 0,
     resets_at: typeof row.resets_at === "string" ? row.resets_at : "00:00 UTC",
   };
 }

@@ -7,9 +7,9 @@ REASON_SENTENCES = {
     "FIXTURE_SWING": "The incoming player has a kinder run of fixtures.",
     "XGI_UPGRADE": "Expected attacking numbers favour the incoming player.",
     "FORM_UPGRADE": "Recent form is stronger for the player coming in.",
-    "HIT_NOT_WORTH": "A hit was considered, but the extra projected points do not cover the cost.",
+    "HIT_NOT_WORTH": "A hit was considered, but the upgrade does not cover the cost.",
     "ROLL_PREFERRED": "Holding the free transfer is worth more than the upgrade on offer.",
-    "CAPTAIN_MARGIN": "The captain is the starter with the highest projected points.",
+    "CAPTAIN_MARGIN": "The captain is the best pick in the side for the armband.",
     "CHIP_PLAY_NOW": "A chip looks worth playing this week.",
     "CHIP_HOLD": "No chip clears its bar this week.",
 }
@@ -22,7 +22,6 @@ class TemplateExplainer:
         horizon = result.get("horizon", 1)
         transfers = result.get("transfers") or []
         hits = result.get("hits") or 0
-        gain = result.get("gain_vs_roll") or 0
         captain = result.get("captain") or {}
         vice = result.get("vice") or {}
         codes = result.get("reason_codes") or []
@@ -32,30 +31,16 @@ class TemplateExplainer:
             body = (
                 f"The best move over the next {horizon} gameweek"
                 f"{'s' if horizon != 1 else ''} is to hold. "
-                f"Rolling is worth about {abs(gain):.1f} projected points versus forcing a deal."
+                "No deal on offer improves the team by enough."
             )
         else:
             bits = [f"Sell {t.get('out_name', t.get('out'))} for {t.get('in_name', t.get('in'))}" for t in transfers]
             lead = ", then ".join(bits)
-            body = (
-                f"That swap is projected at {gain:+.1f} versus rolling"
-                f"{' after a −4 hit' if hits else ''}."
-            )
-            why_parts = []
-            for transfer in transfers:
-                deltas = transfer.get("metric_deltas") or {}
-                top = sorted(deltas.items(), key=lambda kv: abs(kv[1]), reverse=True)[:2]
-                for key, value in top:
-                    why_parts.append(f"{key} {value:+.2f}")
-            if why_parts:
-                body += " The biggest metric swings are " + ", ".join(why_parts) + "."
+            body = f"That beats holding the transfer{', even after a −4 hit' if hits else ''}."
 
         cap_name = captain.get("web_name") or captain.get("name") or "the lead starter"
-        cap_proj = captain.get("proj")
         vice_name = vice.get("web_name") or vice.get("name")
         cap_line = f" Captain {cap_name}"
-        if cap_proj is not None:
-            cap_line += f" ({cap_proj:.1f})"
         if vice_name:
             cap_line += f", with {vice_name} as vice."
         else:

@@ -47,7 +47,7 @@ def test_context_block_has_ids_and_no_instructions() -> None:
             free_transfers=1,
             snapshot_gw=8,
             snapshot_fetched_at="2026-10-25T05:12:00Z",
-            starters=[SquadRow(12, "Haaland", "MCI", "FWD", 15.0, 7.4, "a")],
+            starters=[SquadRow(12, "Haaland", "MCI", "FWD", 15.0, "a")],
             captain_id=12,
             captain_name="Haaland",
             data_as_of="2026-10-25T05:10:00Z",

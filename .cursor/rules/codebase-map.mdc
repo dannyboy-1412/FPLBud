@@ -27,7 +27,7 @@ Python is a uv workspace: `fplcore`, `api`, `ingest`. The UI is a separate pnpm 
 
 - `client.py`, `models.py` — public FPL API and pydantic types
 - `team_import.py` — squad, bank, free transfers, selling-price estimates, snapshots
-- `metrics/` — per-player scores (`compute.py`) and projected points (`combine.py`)
+- `metrics/` — per-player scores (`compute.py`) and pick ratings (`pick_rating.py`)
 - `optimise.py` — PuLP transfer, XI and captain solve
 - `agent/` — queue (`queue.py`), run (`runner.py`), chip advice (`chips.py`)
 - `explain/` — template text; the LLM explainer is optional and off by default

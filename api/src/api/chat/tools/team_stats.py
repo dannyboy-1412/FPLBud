@@ -118,11 +118,11 @@ def _matchup_run(ctx: ToolContext, args: BaseModel, conn: Any) -> ToolResult:
     attack = league_table(fixtures, {item.team_id: item.short_name for item in clubs}, xg=xg, sort="attack")
     defence = league_table(fixtures, {item.team_id: item.short_name for item in clubs}, xg=xg, sort="defence")
     club_home = bool(fixture["home"]) if fixture else None
-    projected = _projections(ctx, conn)
+    rated = _rated(ctx, conn)
     sides = []
     for side, home in ((club, club_home), (opponent, None if club_home is None else not club_home)):
         sides.append(
-            _side(side, home, fixtures, xg, table, attack, defence, projected.get(side.team_id, []))
+            _side(side, home, fixtures, xg, table, attack, defence, rated.get(side.team_id, []))
         )
     meetings = _meetings(conn, season, club, opponent, fixtures)
     return ok(
@@ -143,7 +143,7 @@ def _matchup_run(ctx: ToolContext, args: BaseModel, conn: Any) -> ToolResult:
             XG_NOTE,
             "attack_rank and defence_rank are out of 20 by goals per game. Venue figures are each "
             "club's record at the venue it plays this fixture.",
-            "key_players are the top 3 by projected points for the next gameweek.",
+            "key_players are the three with the best evidence for the next gameweek. Check one with analyse_player before backing him.",
         ],
     )
 
@@ -172,7 +172,8 @@ def _next_fixture(conn: Any, season: str, team_id: int, opponent_id: int | None)
     }
 
 
-def _projections(ctx: ToolContext, conn: Any) -> dict[int, list[dict[str, Any]]]:
+def _rated(ctx: ToolContext, conn: Any) -> dict[int, list[dict[str, Any]]]:
+    """Every club's players, best rated for the next gameweek first."""
     by_team: dict[int, list[dict[str, Any]]] = {}
     for row in ranked_players(conn, weights=ctx.weights or DEFAULT_WEIGHTS, horizon=1):
         by_team.setdefault(int(row["team_id"]), []).append(row)
@@ -226,7 +227,7 @@ def _side(
                 "name": row["web_name"],
                 "pos": POSITION_SHORT.get(int(row["position_id"]), "?"),
                 "price_m": pounds(row["now_cost"]),
-                "proj": row["proj"],
+                "tier": row.get("tier"),
             }
             for row in players
             if row.get("status") in {"a", "d"}
@@ -282,7 +283,7 @@ analyse_matchup = BoundTool(
     name="analyse_matchup",
     description=(
         "Preview of one fixture: both clubs' league position, attack and defence ranks, season and "
-        "last-5 form, record at this venue, xG and xGA per game, top 3 projected players each, and "
+        "last-5 form, record at this venue, xG and xGA per game, three players to watch each, and "
         "recent head-to-head. Leave opponent null for the club's next fixture."
     ),
     args_model=MatchupArgs,

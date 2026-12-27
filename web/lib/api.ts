@@ -125,7 +125,6 @@ export type Flag = {
 export type ChipTip = {
   chip: string;
   recommend: string;
-  expected_gain: number;
   reason_codes: string[];
   expires_soon?: boolean;
   stop_event?: number;
@@ -144,7 +143,6 @@ export type HorizonPlan = {
   horizon: number;
   transfers: Transfer[];
   hits: number;
-  gain_vs_roll: number;
   roll_alternative?: unknown;
   fewer_alternative?: unknown;
   xi: Array<Record<string, unknown>>;
@@ -154,7 +152,6 @@ export type HorizonPlan = {
   chips: ChipTip[];
   flags: Flag[];
   reason_codes: string[];
-  projected_points_by_gw: Record<string, number>;
   bank_after?: number;
   headline?: string;
   explanation?: string;
@@ -165,6 +162,14 @@ export type SquadScoreNotes = {
   added: string[];
   short_of_10: string[];
 };
+
+/** How good a pick a player is for the gameweek. "out" is injured, suspended or without a game. */
+export type Tier = "great" | "good" | "fair" | "weak" | "out";
+
+export type LensKey = "minutes" | "chances" | "defence" | "fixture" | "returns" | "ceiling";
+
+/** One thing a player is judged on. Grade 5 is best. */
+export type Lens = { key: LensKey; label: string; grade: 1 | 2 | 3 | 4 | 5; text: string };
 
 export type PublicTeam = {
   entry_id: number;
@@ -187,7 +192,10 @@ export type PublicTeam = {
     is_vice_captain: boolean;
     squad_position: number;
     fixtures?: FixtureChip[];
-    proj?: number;
+    tier?: Tier;
+    /** This player's part of the squad score, 0 to 10. */
+    mark?: number;
+    lenses?: Lens[];
   }>;
   bank: number;
   team_value: number;
@@ -205,7 +213,6 @@ export type PublicTeam = {
   squad_score: number;
   squad_score_reason: string;
   squad_score_notes: SquadScoreNotes;
-  projected_points?: number | null;
   sort_out: AttentionRow[];
   leave_alone: AttentionRow[];
 };
@@ -256,7 +263,10 @@ export type PlayerRow = {
   team_short: string;
   position_id: number;
   now_cost: number;
-  proj: number;
+  tier: Tier;
+  mark: number;
+  /** The next match, such as "SUN (H)". */
+  fixture: string;
   rank: number;
   scores: Record<string, number>;
 };
@@ -274,12 +284,12 @@ export type Versus = {
 
 export type AdviceReason = { kind: string; title: string; detail: string; versus: Versus | null };
 
-export type PointsSource = "goals" | "assists" | "clean_sheets" | "saves" | "defensive" | "bonus" | "minutes";
-
-/** A player with the working behind their projection. */
+/** A player with the evidence behind the advice. */
 export type AdvicePlayer = PublicTeam["squad_players"][number] & {
-  weeks: Array<{ gw: number; points: number; fit: number; fixtures: FixtureChip[] }>;
-  sources: Record<PointsSource, number>;
+  weeks: Array<{ gw: number; tier: Tier; fixtures: FixtureChip[] }>;
+  lenses: Lens[];
+  /** Points actually scored in recent matches, newest first. */
+  last_points: number[];
   start_pct: number;
   recent_starts: number;
   recent_matches: number;
@@ -291,7 +301,8 @@ export type LineupChange = {
   in_id: number;
   out_name: string;
   in_name: string;
-  gain: number;
+  /** Too close to separate, so either choice is fine. */
+  close: boolean;
   reasons: AdviceReason[];
   warnings: AdviceReason[];
 };
@@ -303,20 +314,29 @@ export type SuggestedXi = {
   captain_id: number;
   vice_id: number;
   summary: string;
-  points: number;
-  current_points: number;
-  gain: number;
+  verdict: "settled" | "small" | "clear";
   matches_current: boolean;
+  /** Squad score of this 11 and of the lineup now, 0 to 10. */
+  score: number;
+  current_score: number;
   changes: LineupChange[];
-  captain: Array<{ id: number; name: string; points: number; is_current: boolean; note: string }>;
-  close_calls: Array<{ starter_id: number; bench_id: number; gap: number }>;
-  bench_notes: Array<{ id: number; points: number; needed: number }>;
+  captain: Array<{
+    id: number;
+    name: string;
+    tier: Tier;
+    ceiling: Lens["grade"];
+    is_current: boolean;
+    note: string;
+  }>;
+  /** The first two captains are too close to separate. */
+  captain_close: boolean;
+  close_calls: Array<{ starter_id: number; bench_id: number }>;
+  bench_notes: Array<{ id: number; needed: number }>;
   players: Record<string, AdvicePlayer>;
 };
 
 export type TransferMove = LineupChange & {
-  /** Chance the player bought outscores the one sold. */
-  odds: number;
+  strength: "clear" | "slight" | "level" | "worse";
   freed: number;
   out_starts: number;
   in_starts: number;
@@ -324,7 +344,7 @@ export type TransferMove = LineupChange & {
   rivals: Array<{
     id: number;
     name: string;
-    points: number;
+    tier: Tier;
     kind: "in_budget" | "too_expensive" | "club_limit";
     note: string;
   }>;
@@ -334,12 +354,9 @@ export type TransferOption = {
   action: "roll" | "transfer";
   chosen: boolean;
   summary: string;
-  /** Extra points for the whole team over the gameweeks shown. */
-  gain: number;
-  /** Points better than waiting a week and moving then. */
-  edge: number;
-  odds: number | null;
-  by_gw: Array<{ gw: number; points: number; roll: number }>;
+  verdict: "strong" | "good" | "close" | "hold";
+  /** Whether your best 11 gets better each gameweek. */
+  weeks: Array<{ gw: number; change: "up" | "same" | "down" }>;
   bank_after: number;
   free_next: number;
   next_moves: Array<{ out_name: string; in_name: string }>;
@@ -418,7 +435,7 @@ export type AttentionRow = StatPlayer & {
   run: string;
 };
 
-export type DiffRow = StatPlayer & { proj: number };
+export type DiffRow = StatPlayer & { tier: Tier; mark: number; fixture: string };
 
 export type DefensiveRow = StatPlayer & {
   dc_per_90: number;
@@ -457,7 +474,8 @@ export type InsightsStats = {
 export type FixtureChip = { opponent: string; fdr: number; is_home: boolean };
 
 export type CaptaincyRow = StatPlayer & {
-  proj: number;
+  tier: Tier;
+  mark: number;
   status: string;
   chance_of_playing_next_round: number | null;
   is_captain: boolean;
@@ -473,10 +491,11 @@ export type CrowdCaptain = {
   event_points: number;
 };
 
-export type ThreatRow = StatPlayer & { proj: number; threat: number };
+export type ThreatRow = StatPlayer & { tier: Tier; mark: number; threat: number };
 
 export type SquadStats = {
-  captaincy: { board: CaptaincyRow[]; gap: number; crowd: CrowdCaptain | null };
+  /** The board is in order, best first. */
+  captaincy: { board: CaptaincyRow[]; crowd: CrowdCaptain | null };
   template_threats: ThreatRow[];
   differentials: DiffRow[];
   ownership: {

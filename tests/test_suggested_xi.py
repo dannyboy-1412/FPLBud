@@ -109,7 +109,8 @@ def _wire(monkeypatch: pytest.MonkeyPatch, players: list[PlayerOpt], squad: list
     monkeypatch.setattr(services, "get_current_team", lambda *_args: None)
     monkeypatch.setattr(services, "current_season_id", lambda conn: "2026/27")
     monkeypatch.setattr(services, "_squad_opts", lambda conn, snapshot, weights: players)
-    monkeypatch.setattr(services, "load_model_data", lambda *args, **kwargs: None)
+    monkeypatch.setattr(services, "next_ratings", lambda *_args: None)
+    monkeypatch.setattr(services, "rate_options", lambda _data, options: options)
     monkeypatch.setattr(services.stats_repo, "next_gw_id", lambda conn, season_id: 12)
     monkeypatch.setattr(services, "get_suggested_lineup", get)
     monkeypatch.setattr(services, "save_suggested_lineup", save)
@@ -133,7 +134,7 @@ async def test_stored_lineup_is_returned_until_something_behind_it_changes(monke
     # The manager moves the armband, so the comparison with their lineup has to be redone.
     squad[0]["is_captain"] = True
     third = await services.build_suggested_xi(_Db(conn), Settings(), "user-1")
-    # A projection moves.
+    # A rating moves.
     players[0] = replace(players[0], proj=[9.0, 1.0])
     fourth = await services.build_suggested_xi(_Db(conn), Settings(), "user-1")
     assert [third["summary"], fourth["summary"]] == ["Answer 2", "Answer 3"]

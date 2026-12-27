@@ -5,9 +5,12 @@ from typing import Any
 
 import pytest
 
-from api.services import compute_squad_score, ranked_players
+from api import services
+from api.services import compute_squad_score, ranked_players, squad_book
+from fplcore import projections
 from fplcore.chat.cache import TurnCache, activate_cache, reset_cache
 from fplcore.constants import DEFAULT_WEIGHTS
+from fplcore.player_case import ModelData, model_data
 from fplcore.projections import project_players, to_squad_options
 from fplcore.stats.report import score_starting_xi
 from fplcore.team_import import TeamSnapshot
@@ -140,6 +143,44 @@ def _row(
     }
 
 
+def _fit(rows: list[dict[str, Any]], next_gw: int = 9) -> ModelData:
+    """The ratings for these players: club 1 hosts club 2 every gameweek, and a higher id has better chances."""
+    ids = sorted({(int(row["id"]), int(row["position_id"])) for row in rows})
+    players = [
+        {
+            "id": player_id, "team_id": 1, "position_id": position, "minutes": 720, "starts": 8,
+            "expected_goals": 0.2 * player_id, "expected_assists": 1.0, "assists": 1, "penalties_order": None,
+            "points_per_game": 4.0, "total_points": 32,
+        }
+        for player_id, position in ids
+    ]
+    history = [
+        {
+            "player_id": player_id, "round": gw, "opponent_team": 2, "minutes": 90, "starts": 1,
+            "expected_goals": 0.1, "expected_assists": 0.1, "defensive_contribution": 0, "total_points": 4,
+        }
+        for player_id, _ in ids
+        for gw in range(1, next_gw)
+    ]
+    fixtures = [
+        {
+            "id": gw, "event": gw, "team_h": 1, "team_a": 2, "team_h_difficulty": 2, "team_a_difficulty": 4,
+            "team_h_score": 1 if gw < next_gw else None, "team_a_score": 1 if gw < next_gw else None,
+            "finished": gw < next_gw, "home_short": "ARS", "away_short": "SUN",
+        }
+        for gw in range(1, next_gw + 6)
+    ]
+    return model_data(players, history, fixtures, next_gw=next_gw, weeks=6)
+
+
+@pytest.fixture
+def fitted(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Rate the fake connection's players without a database."""
+    monkeypatch.setattr(
+        services, "current_model_data", lambda conn, _season, *, next_gw: _fit(conn.rows, next_gw)
+    )
+
+
 def _snapshot(
     picks: list[dict[str, Any]],
     *,
@@ -216,7 +257,7 @@ def test_empty_metrics_window_returns_empty_list() -> None:
     assert to_squad_options(projected, _snapshot([{"element": 1, "position": 1}])) == []
 
 
-def test_turn_cache_queries_once_and_a_saved_blend_does_not_move_points() -> None:
+def test_turn_cache_queries_once_and_a_saved_blend_does_not_move_ratings(fitted: None) -> None:
     rows = [
         _row(1, "Forward", gw=9, position_id=4, expected=6.0),
         _row(1, "Forward", gw=10, position_id=4, expected=6.0),
@@ -300,33 +341,45 @@ def test_to_squad_options_overlays_prices_locks_excludes_and_missing_squad_playe
     assert 100 not in by_id
 
 
-def test_parity_across_ranked_players_squad_options_and_squad_score() -> None:
-    rows = [_row(i, f"P{i}", gw=9, expected=2 + (i % 10) / 3) for i in range(1, 25)]
-    conn = _FakeConn(rows, next_gw=9)
-    custom = {"form": 0.1, "xgi": 0.9, "fixture": 0.0, "home": 0.0, "value": 0.0, "minutes": 0.0}
+def test_the_list_the_squad_and_the_score_all_use_the_same_ratings(fitted: None) -> None:
+    rows = [_row(i, f"P{i}", expected=0.0) for i in range(1, 25)]
+    conn = _FakeConn(rows)
     snap = _snapshot([{"element": i, "position": i} for i in range(1, 16)])
 
-    ranked = {row["id"]: row for row in ranked_players(conn, weights=custom, horizon=1)}  # type: ignore[arg-type]
-    projected = project_players(conn, weights=custom, horizon=1)  # type: ignore[arg-type]
-    options = {opt.id: opt for opt in to_squad_options(projected, snap)}
+    ranked = ranked_players(conn, weights={"form": 1.0}, horizon=1)  # type: ignore[arg-type]
+    # The stored figures are all zero, so this order can only come from the ratings.
+    assert [row["id"] for row in ranked] == list(range(24, 0, -1))
+    assert [row["rank"] for row in ranked] == list(range(1, 25))
+    assert ranked[0]["fixture"] == "SUN (H)"
 
-    for player in projected:
-        assert ranked[player.id]["proj"] == round(player.by_gw[0].proj, 2)
-        assert options[player.id].proj[0] == player.by_gw[0].proj
+    marks = {row["id"]: row["mark"] for row in ranked}
+    book = squad_book(conn, snap)  # type: ignore[arg-type]
+    assert {i: round(book[i].mark(), 1) for i in range(1, 16)} == {i: marks[i] for i in range(1, 16)}
+    scored = compute_squad_score(conn, snap)  # type: ignore[arg-type]
+    assert scored == score_starting_xi(list(range(1, 12)), book)
+    assert scored.value == pytest.approx(sum(marks[i] for i in range(1, 12)) / 11, abs=0.1)
 
-    default_projected = project_players(conn, weights=DEFAULT_WEIGHTS, horizon=1)  # type: ignore[arg-type]
-    via_service = compute_squad_score(conn, snap)  # type: ignore[arg-type]
-    via_report = score_starting_xi(list(range(1, 12)), default_projected)
-    assert via_service == via_report
+
+def test_nothing_the_players_list_returns_is_a_points_forecast(fitted: None) -> None:
+    conn = _FakeConn([_row(1, "Saka"), _row(2, "Hurt", status="i", cop=0)])
+    healthy, hurt = ranked_players(conn, weights=DEFAULT_WEIGHTS, horizon=3)  # type: ignore[arg-type]
+    assert not {"proj", "expected_points", "projected_points"} & {*healthy, *healthy["by_gw"][0]}
+    assert healthy["tier"] in {"great", "good", "fair", "weak"}
+    assert hurt["tier"] in {"weak", "out"}
 
 
 @pytest.mark.db
-def test_project_players_against_frozen_world_reflects_live_status_and_parity() -> None:
+def test_project_players_against_frozen_world_reflects_live_status_and_parity(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     import psycopg
     from evals.chat.world.load import load_world
     from evals.chat.world.synthetic import NEXT_GW, SEASON
     from psycopg.rows import dict_row
 
+    # The frozen deadlines pass in real life, so the gameweek is fixed here.
+    monkeypatch.setattr(projections, "next_gw_id", lambda *_args: NEXT_GW)
+    monkeypatch.setattr(services.stats_repo, "next_gw_id", lambda *_args: NEXT_GW)
     url = load_world()
     with psycopg.connect(url, row_factory=dict_row) as conn:
         conn.execute("set search_path to fpl, public")
@@ -364,9 +417,8 @@ def test_project_players_against_frozen_world_reflects_live_status_and_parity() 
                     weights=DEFAULT_WEIGHTS,
                     horizon=1,
                     season_id=SEASON,
-                    next_gw=NEXT_GW,
                 )
             }
-            assert ranked[lead.id]["proj"] == 0.0
+            assert (ranked[lead.id]["tier"], ranked[lead.id]["mark"]) == ("out", 0.0)
         finally:
             conn.rollback()

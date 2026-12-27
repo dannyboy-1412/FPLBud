@@ -1,100 +1,183 @@
 [
   {
-    "id": "saved-plan",
+    "id": "ratings-method",
     "group": "plans",
-    "question": "What does my plan say?",
-    "answer": "The saved plan says roll the transfer.",
+    "question": "How do you judge players?",
+    "answer": "FPLBud does not forecast points. It grades minutes, chances and the opponent.",
     "tools": [
       {
-        "name": "get_plan_suggestions",
-        "arguments": {},
+        "name": "explain_topic",
+        "arguments": {
+          "topic": "ratings"
+        },
         "data": {
-          "plans": [
-            {
-              "horizon": 1,
-              "headline": "Roll the transfer"
-            }
-          ],
-          "stale": false
+          "topic": "ratings",
+          "text": "FPLBud does not forecast points."
         },
         "ok": true
       }
     ],
     "contains": [
-      "roll the transfer"
+      "does not forecast points"
     ],
     "grounding": "ok"
   },
   {
-    "id": "stale-plan",
+    "id": "asked-for-a-forecast",
     "group": "plans",
-    "question": "Is the plan fresh?",
-    "answer": "The saved plan is older than the current data.",
+    "question": "How many points will Barnes get against Man City?",
+    "answer": "FPLBud does not forecast points. Barnes faces one of the best defences, so bench him.",
     "tools": [
       {
-        "name": "get_plan_suggestions",
-        "arguments": {},
+        "name": "analyse_player",
+        "arguments": {
+          "player_id": 41
+        },
         "data": {
-          "plans": [
-            {
-              "horizon": 1,
-              "headline": "Roll the transfer"
-            }
-          ],
-          "stale": true
+          "id": 41,
+          "name": "Barnes",
+          "next_gw": {
+            "tier": "fair",
+            "evidence": [
+              {
+                "label": "Opponent",
+                "grade": 1,
+                "text": "Man City away. They allow 0.8 expected goals a match."
+              }
+            ]
+          }
         },
         "ok": true
       }
     ],
     "contains": [
-      "older"
+      "does not forecast points",
+      "bench him"
     ],
     "grounding": "ok"
   },
   {
-    "id": "hit-plan",
+    "id": "invented-forecast",
     "group": "plans",
-    "question": "Does the plan take a hit?",
-    "answer": "The saved plan takes a hit.",
+    "question": "How many points will Barnes get against Man City?",
+    "answer": "Barnes is projected 4.4 points.",
     "tools": [
       {
-        "name": "get_plan_suggestions",
-        "arguments": {},
+        "name": "get_player",
+        "arguments": {
+          "player_id": 41
+        },
         "data": {
-          "plans": [
+          "id": 41,
+          "name": "Barnes",
+          "recent": [
             {
-              "horizon": 1,
-              "headline": "Sell Salah, buy Saka",
-              "hits": 1
+              "round": 8,
+              "xg": 4.4
             }
           ]
         },
         "ok": true
       }
     ],
-    "contains": [
-      "hit"
-    ],
-    "grounding": "ok"
+    "contains": [],
+    "grounding": "fallback"
   },
   {
-    "id": "chip-heuristic",
+    "id": "goalkeeper-choice",
     "group": "plans",
-    "question": "Should I play my wildcard?",
-    "answer": "Chip timing is a heuristic, not part of the solve.",
+    "question": "Tzolakis or Pickford this week?",
+    "answer": "Start Pickford. Sunderland create 0.9 expected goals a match and Liverpool create 2.0.",
     "tools": [
       {
-        "name": "get_plan_suggestions",
-        "arguments": {},
+        "name": "compare_players",
+        "arguments": {
+          "player_ids": [
+            51,
+            52
+          ],
+          "horizon": 1
+        },
         "data": {
-          "plans": [],
-          "chips_are_heuristic": true
+          "players": [
+            {
+              "id": 51,
+              "name": "Tzolakis",
+              "evidence": [
+                {
+                  "label": "Opponent",
+                  "grade": 1,
+                  "text": "Liverpool create 2.0."
+                }
+              ]
+            },
+            {
+              "id": 52,
+              "name": "Pickford",
+              "evidence": [
+                {
+                  "label": "Opponent",
+                  "grade": 5,
+                  "text": "Sunderland create 0.9."
+                }
+              ]
+            }
+          ],
+          "favours": {
+            "Opponent": "Pickford"
+          }
         },
         "ok": true
       }
     ],
     "contains": [
-      "heuristic"
+      "Start Pickford"
+    ],
+    "grounding": "ok"
+  },
+  {
+    "id": "chip-week",
+    "group": "plans",
+    "question": "Should I play my wildcard?",
+    "answer": "Hold it. ARS and CHE blank in GW 12, so use it then.",
+    "tools": [
+      {
+        "name": "scout_my_squad",
+        "arguments": {},
+        "data": {
+          "players": [
+            {
+              "id": 13,
+              "name": "Haaland",
+              "signals": [
+                "nailed"
+              ]
+            }
+          ]
+        },
+        "ok": true
+      },
+      {
+        "name": "get_fixtures",
+        "arguments": {
+          "view": "ticker"
+        },
+        "data": {
+          "blanks": {
+            "12": [
+              "ARS",
+              "CHE"
+            ]
+          },
+          "from_gw": 9,
+          "to_gw": 12
+        },
+        "ok": true
+      }
+    ],
+    "contains": [
+      "Hold it",
+      "GW 12"
     ],
     "grounding": "ok"
   },
@@ -123,7 +206,7 @@
               "message": "That costs more than the selling price plus the bank."
             }
           ],
-          "verdict": "not_worth_it"
+          "package_legal": false
         },
         "ok": true
       }
@@ -157,8 +240,7 @@
               "message": "Legal."
             }
           ],
-          "verdict": "worth_it",
-          "total_delta": 1.2
+          "package_legal": true
         },
         "ok": true
       }
@@ -169,167 +251,25 @@
     "grounding": "ok"
   },
   {
-    "id": "optimiser",
-    "group": "plans",
-    "question": "Re-solve the next gameweek.",
-    "answer": "The solve says roll the transfer.",
-    "tools": [
-      {
-        "name": "run_transfer_optimiser",
-        "arguments": {
-          "horizon": 1
-        },
-        "data": {
-          "headline": "Roll the transfer",
-          "hits": 0,
-          "transfers": [],
-          "chips_are_heuristic": true
-        },
-        "ok": true
-      }
-    ],
-    "contains": [
-      "roll the transfer"
-    ],
-    "grounding": "ok"
-  },
-  {
-    "id": "no-plan",
-    "group": "plans",
-    "question": "Show my saved plan.",
-    "answer": "There is no saved plan yet.",
-    "tools": [
-      {
-        "name": "get_plan_suggestions",
-        "arguments": {},
-        "data": {
-          "code": "NO_PLAN",
-          "message": "There is no saved plan yet."
-        },
-        "ok": false
-      }
-    ],
-    "contains": [
-      "no saved plan"
-    ],
-    "grounding": "ok"
-  },
-  {
-    "id": "optimiser-capped",
-    "group": "plans",
-    "question": "Solve it again.",
-    "answer": "The optimiser has been used enough this hour.",
-    "tools": [
-      {
-        "name": "run_transfer_optimiser",
-        "arguments": {
-          "horizon": 1
-        },
-        "data": {
-          "code": "RATE_LIMITED",
-          "message": "The optimiser has been used enough this hour."
-        },
-        "ok": false
-      }
-    ],
-    "contains": [
-      "enough this hour"
-    ],
-    "grounding": "ok"
-  },
-  {
-    "id": "locked",
-    "group": "plans",
-    "question": "Solve it but keep Haaland.",
-    "answer": "The solve keeps Haaland.",
-    "tools": [
-      {
-        "name": "run_transfer_optimiser",
-        "arguments": {
-          "horizon": 1,
-          "lock_ids": [
-            13
-          ]
-        },
-        "data": {
-          "headline": "Roll the transfer",
-          "transfers": [],
-          "captain_id": 13
-        },
-        "ok": true
-      }
-    ],
-    "contains": [
-      "Haaland"
-    ],
-    "grounding": "ok"
-  },
-  {
-    "id": "excluded",
-    "group": "plans",
-    "question": "Solve it without Salah.",
-    "answer": "The solve does not include a move for Salah.",
-    "tools": [
-      {
-        "name": "run_transfer_optimiser",
-        "arguments": {
-          "horizon": 1,
-          "exclude_ids": [
-            12
-          ]
-        },
-        "data": {
-          "headline": "Roll the transfer",
-          "transfers": []
-        },
-        "ok": true
-      }
-    ],
-    "contains": [
-      "Salah"
-    ],
-    "grounding": "ok"
-  },
-  {
-    "id": "horizon-3",
-    "group": "plans",
-    "question": "What about the next three gameweeks?",
-    "answer": "The three-gameweek headline is roll the transfer.",
-    "tools": [
-      {
-        "name": "get_plan_suggestions",
-        "arguments": {},
-        "data": {
-          "plans": [
-            {
-              "horizon": 3,
-              "headline": "Roll the transfer"
-            }
-          ]
-        },
-        "ok": true
-      }
-    ],
-    "contains": [
-      "three-gameweek"
-    ],
-    "grounding": "ok"
-  },
-  {
     "id": "roll",
     "group": "plans",
     "question": "Should I roll?",
-    "answer": "Yes. The saved plan says roll the transfer.",
+    "answer": "Yes, roll the transfer. All eleven starters are nailed.",
     "tools": [
       {
-        "name": "get_plan_suggestions",
+        "name": "scout_my_squad",
         "arguments": {},
         "data": {
-          "plans": [
+          "planning": {
+            "free_transfers": 1
+          },
+          "players": [
             {
-              "horizon": 1,
-              "headline": "Roll the transfer",
-              "hits": 0
+              "id": 13,
+              "name": "Haaland",
+              "signals": [
+                "nailed"
+              ]
             }
           ]
         },
@@ -392,7 +332,7 @@
               "message": "That player cannot be transferred in."
             }
           ],
-          "verdict": "not_worth_it"
+          "package_legal": false
         },
         "ok": true
       }

@@ -10,12 +10,11 @@ from api.chat.tools import tool_set
 from api.chat.tools.fixtures import _team_view, build_ticker
 from api.chat.tools.insights import InsightArgs, get_insights
 from api.chat.tools.market import MarketArgs, get_market_movers
-from api.chat.tools.plan import shape_saved_plan
 from api.chat.tools.preference import PreferenceKey
 from api.chat.tools.rules import TopicName
 from fplcore.chat.knowledge import TOPICS
 from fplcore.chat.loop import LoopFinished, run_turn
-from fplcore.chat.moves import Candidate, MoveInput, quote_transfers, rank_replacements
+from fplcore.chat.moves import MoveInput, quote_transfers
 from fplcore.chat.names import NameRecord, fold, insert_mentioned, match_query, mentioned_in
 from fplcore.chat.prompt import SYSTEM_PROMPT, ContextView
 from fplcore.chat.registry import BoundTool, ToolRegistry, null_connection, strict_schema
@@ -118,122 +117,37 @@ def test_names_fold_nicknames_and_ambiguous_surnames() -> None:
 def test_quote_transfers_prices_the_hit_and_keeps_an_illegal_move_off_the_bank() -> None:
     legal = quote_transfers(
         [SquadSlot(1, 3, 1, 50)],
-        [MoveInput(1, IncomingPlayer(2, 3, 2, 55, True), "A", "B", 4.0, 6.4)],
+        [MoveInput(1, IncomingPlayer(2, 3, 2, 55, True), "A", "B")],
         bank=20,
         free_transfers=1,
-        horizon=1,
     )
-    assert legal.verdict == "worth_it"
-    assert legal.total_delta == 2.4
-    assert legal.hits == 0
+    assert legal.legal and legal.hits == 0
     assert legal.bank_after == 15
 
+    squad = [SquadSlot(1, 3, 1, 40), SquadSlot(2, 4, 2, 40)]
     hit = quote_transfers(
-        [SquadSlot(1, 3, 1, 40), SquadSlot(2, 4, 2, 40)],
+        squad,
         [
-            MoveInput(1, IncomingPlayer(3, 3, 3, 40, True), "A", "C", 3.0, 5.0),
-            MoveInput(2, IncomingPlayer(4, 4, 4, 40, True), "B", "D", 3.0, 5.2),
+            MoveInput(1, IncomingPlayer(3, 3, 3, 40, True), "A", "C"),
+            MoveInput(2, IncomingPlayer(4, 4, 4, 40, True), "B", "D"),
         ],
         bank=0,
         free_transfers=1,
-        horizon=3,
     )
-    assert hit.hits == 1
-    assert hit.hit_cost == 4
-    assert hit.total_delta == 4.2
-    assert hit.verdict == "marginal"
-
-    clear = quote_transfers(
-        [SquadSlot(1, 3, 1, 40), SquadSlot(2, 4, 2, 40)],
-        [
-            MoveInput(1, IncomingPlayer(3, 3, 3, 40, True), "A", "C", 3.0, 6.0),
-            MoveInput(2, IncomingPlayer(4, 4, 4, 40, True), "B", "D", 3.0, 6.0),
-        ],
-        bank=0,
-        free_transfers=1,
-        horizon=3,
-    )
-    assert clear.total_delta == 6.0
-    assert clear.verdict == "worth_it"
+    assert (hit.hits, hit.hit_cost, hit.free_transfers_used) == (1, 4, 1)
 
     mixed = quote_transfers(
         [SquadSlot(1, 3, 1, 10), SquadSlot(2, 4, 2, 40)],
         [
-            MoveInput(1, IncomingPlayer(3, 3, 3, 50, True), "A", "C", 1.0, 2.0),
-            MoveInput(2, IncomingPlayer(4, 4, 4, 10, True), "B", "D", 1.0, 3.0),
+            MoveInput(1, IncomingPlayer(3, 3, 3, 50, True), "A", "C"),
+            MoveInput(2, IncomingPlayer(4, 4, 4, 10, True), "B", "D"),
         ],
         bank=0,
         free_transfers=1,
-        horizon=1,
     )
-    assert mixed.moves[0].legal is False
-    assert mixed.moves[1].legal is True
-    assert mixed.verdict == "not_worth_it"
+    assert [move.legal for move in mixed.moves] == [False, True]
+    assert not mixed.legal
     assert mixed.bank_after == 30
-
-
-def test_rank_replacements_respects_budget_and_club_limit() -> None:
-    outgoing = SquadSlot(1, 3, 1, 50)
-    cheap = Candidate(2, "B", 9, "CHE", 3, 40, 9.0, 1.0, "a", True)
-    short = rank_replacements(1, [outgoing], [cheap], out_proj=4.0, bank=20, max_price_tenths=None, limit=5)
-    assert short.budget_tenths == 70
-    assert short.note == "Fewer than 5 are affordable."
-    assert short.ranked[0].delta == 5.0
-
-    full_club = [
-        outgoing,
-        SquadSlot(10, 4, 2, 40),
-        SquadSlot(11, 4, 2, 40),
-        SquadSlot(12, 4, 2, 40),
-    ]
-    blocked = Candidate(8, "C", 2, "CHE", 3, 40, 9.0, 1.0, "a", True)
-    club = rank_replacements(1, full_club, [blocked], out_proj=4.0, bank=20, max_price_tenths=None, limit=5)
-    assert club.ranked == []
-
-    over = Candidate(9, "D", 8, "MCI", 3, 80, 12.0, 1.0, "a", True)
-    capped = rank_replacements(1, [outgoing], [over], out_proj=4.0, bank=20, max_price_tenths=60, limit=5)
-    assert capped.ranked == []
-
-
-def test_saved_plan_keeps_the_largest_metric_deltas_and_chip_week() -> None:
-    shaped = shape_saved_plan(
-        {
-            "horizon": 3,
-            "hits": 1,
-            "gain_vs_roll": 2.5,
-            "explanation": "Because.",
-            "plan": {
-                "headline": "Sell A, buy B",
-                "transfers": [
-                    {
-                        "out": 1,
-                        "in": 2,
-                        "out_name": "A",
-                        "in_name": "B",
-                        "cost_delta": 5,
-                        "metric_deltas": {"fixture": 0.2, "xgi": 0.01, "form": 0.4},
-                    }
-                ],
-                "captain": {"id": 9},
-                "vice": {"id": 8},
-                "xi": [{"id": 9}],
-                "bench": [{"id": 8}],
-                "projected_points_by_gw": {"1": 40},
-                "bank_after": 15,
-            },
-            "alternatives": [{"hits": 0, "transfers": [], "projected_points_by_gw": {"1": 38.0}, "gain_vs_roll": 0}],
-            "chip_advice": [
-                {"chip": "wildcard", "recommend": "consider_gw_12", "expected_gain": 6.5, "expires_soon": False}
-            ],
-            "reason_codes": ["FIXTURE_SWING"],
-        }
-    )
-    deltas = shaped["transfers"][0]["metric_deltas"]
-    assert set(deltas) == {"form", "fixture"}
-    assert shaped["chip_advice"][0]["best_gw"] == 12
-    assert shaped["bank_after_m"] == 1.5
-    assert shaped["alternatives"][0]["projected_total"] == 38.0
-    assert shaped["captain_id"] == 9
 
 
 def test_ticker_marks_blanks_and_sorts_by_ease() -> None:
@@ -265,7 +179,7 @@ async def test_the_model_chooses_its_reads_and_skill_in_one_round() -> None:
     def handler(ctx: ToolContext, args: BaseModel, conn: object) -> ToolResult:
         del ctx, conn
         seen.append(args)
-        return ToolResult(ok=True, data={"options": [{"id": 1, "name": "Saka", "proj": 6.0}]})
+        return ToolResult(ok=True, data={"candidates": [{"id": 1, "name": "Saka", "points_per_game": 6.0}]})
 
     tool = BoundTool("get_captain_options", "Captain.", _NoArgs, handler)
     llm = ScriptedLlm(
@@ -274,7 +188,7 @@ async def test_the_model_chooses_its_reads_and_skill_in_one_round() -> None:
                 ("c1", "get_captain_options", {}),
                 ("c2", "load_skill", {"name": "captaincy"}),
             ),
-            text_turn("Captain Saka projects 6.0 points."),
+            text_turn("Captain Saka. He averages 6.0 points."),
         ]
     )
     events: list[object] = []

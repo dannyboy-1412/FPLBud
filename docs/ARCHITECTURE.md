@@ -129,7 +129,7 @@ FPL does not publish a poll interval. The cron follows the clocks they do publis
 
 ## 4. Metrics
 
-The component scores in 4.1 and 4.2 describe a player. Projected points are computed separately, in 4.3.
+The component scores in 4.1 and 4.2 describe a player. How good a pick they are is worked out separately, in 4.3.
 
 All components are computed **per player, per upcoming GW k** (k = 1…6) and stored as a `*_raw` value plus a `*_score` in [0,1]. **Normalisation:** for form, xGI, value and trend, the score is the *percentile rank within position*. We use pandas `rank(pct=True)` over players with at least 1 appearance in the last 5 rounds; everyone else scores 0. Percentiles handle outliers and early-season noise well, and they keep the weights comparable. Fixture, home and minutes are naturally bounded, so they use an absolute 0–1 mapping. That way a genuinely easy fixture still scores high even if everyone's fixtures are easy.
 
@@ -150,39 +150,36 @@ All components are computed **per player, per upcoming GW k** (k = 1…6) and st
 |---|---|---|
 | **Price/ownership trend** | `(transfers_in_event − transfers_out_event) / total_players`, plus the 7-day change in `now_cost` from snapshots. These counters reset each deadline, so divide by hours since the deadline. | percentile across all players |
 
-### 4.3 Expected points
+### 4.3 Pick rating
 
-Projected points come from the FPL scoring rules, in `metrics/expected_points.py`. The scores in 4.1 and 4.2 are shown as evidence beside a projection. They do not feed it, and neither do price, ownership or saved weights.
+A pick rating says how good a pick a player is in one gameweek. It replaced an expected-points forecast. It lives in `metrics/pick_rating.py`. It only orders players: the browser and the chat model never get it. People see a tier, a mark out of 10, and the real figures.
 
-For each fixture the model adds:
+A start is rated on:
 
-| Part | How it is estimated |
+| Part | How it is measured |
 |---|---|
-| Minutes | Start rate over the club's last 6 finished matches (newest weighs most), pulled toward the season's start share. A club match with no stored row counts as not playing |
-| Appearance | Chance of playing, plus chance of reaching 60 minutes |
-| Goals, assists | Season xG and xA per 90, with the stored recent matches counted half as much again, pulled toward the position average. Assists are scaled by the league's ratio of FPL assists to xA. First-choice penalty takers start from a higher average |
-| Clean sheets, goals conceded | Poisson, from the goals the opponent is expected to score |
-| Saves, defensive contributions | From the stored recent matches (last 8 rounds). Saves rise with the opponent's expected goals |
-| Bonus | Season bonus per 90, tilted by the fixture |
-| Cards, own goals | A fixed average per position |
+| Chances | Season xG and xA per 90, with recent matches counted half as much again, pulled toward the position average. First-choice penalty takers start from a higher average |
+| Defence | How few expected goals the club allows. Goalkeepers and defenders only |
+| Fixture | The opponent's attack (for goalkeepers and defenders) or defence (for everyone else), home or away, and FPL's difficulty rating |
+| Record | Points per appearance all season, pulled toward an ordinary regular so one big week barely moves it |
+| Defensive work | How often the player reaches the defensive contribution threshold |
 
-Expected goals for a side are its attack times the opponent's defence, relative to the league, with a home edge. Both come from decayed xG for and against, and from the score for matches older than the stored rows.
+The rating is then scaled by the chance of starting: the start rate over the club's last 6 finished matches (newest weighs most), pulled toward the season's start share. A club match with no stored row counts as not playing.
 
 ```
 avail[p,k] = 1 − (1 − cop_p) · 0.5^(k−1)          # cop = chance_of_playing_next_round/100; null & status 'a' → 1; status 'u' → 0
-proj[p,k]  = avail[p,k] · Σ_fixtures expected[p]   # blank GW → 0, double GW → both fixtures
+proj[p,k]  = avail[p,k] · Σ_fixtures rating[p]    # blank GW → 0, double GW → both fixtures
 ```
 
-Ingest stores the sum as `player_metrics.expected_points`, before availability, so a changed injury flag takes effect without a recompute. A row with no `expected_points` is treated as not computed.
+Dated injury and suspension news overrides that decay (`combine.py`). Ingest stores the sum in `player_metrics.expected_points`, a column name kept from the old model, before availability. The Team page and chat rate players from the stored matches at request time, so a new rating rule shows there without a metrics run.
 
-`scripts/backtest.py` replays finished gameweeks from FPL's public API and compares this model with the weighted blend it replaced. The free parameters were chosen on gameweeks 6-10 of 2026/27. Over gameweeks 11-15, for players who had appeared in the last 5 rounds:
+**Weights.** Fitted to every start by a regular from 2023/24 to 2026/27, and checked on seasons left out of the fit (19,082 starts). Correlation with the points scored was 0.285, against 0.240 for the expected-points model it replaced. For goalkeepers the old model reached 0.096, worse than sorting by fixture difficulty alone (0.132), because it rewarded saves against strong attacks. Points in the last five matches, saves and bonus were tried and added nothing.
 
-| | RMSE | MAE | Rank correlation | Mean points of top 20 |
-|---|---|---|---|---|
-| Old blend | 2.89 | 1.99 | 0.451 | 4.35 |
-| Expected points | 2.74 | 1.85 | 0.475 | 4.68 |
+**Captain.** Chosen on a separate score that leans on the chance of a score of ten or more. Goalkeepers and defenders are ruled out. In the replay, captains chosen this way averaged about 0.1 points a week more than the old choice. That is too small to be sure of.
 
-Limits: past injury flags are not archived, so the replay treats everyone as available. The season had no blank or double gameweeks to replay. A player back from a long absence projects low until they start again.
+`scripts/backtest.py` replays this season's finished gameweeks from FPL's public API and compares the rating with sorting by form, points per game or fixture difficulty. This season is part of the fit, so read it as a check that nothing broke, not as proof.
+
+Limits: one match is mostly luck, so even a good rating explains little of any single score. Past injury flags are not archived, so the replays treat everyone as available. A player back from a long absence rates low until they start again.
 
 ## 5. Transfer optimisation (PuLP / CBC MILP)
 
@@ -204,9 +201,9 @@ s.t.  x_p = [p∈C] + in_p − out_p ;  in_p ≤ 1−[p∈C] ;  out_p ≤ [p∈C
       in_p = 0 for can_transact = false, removed, or excluded ;  out_p = 0 for locked
 ```
 
-**Output:** separate solves with `Σ in_p` fixed at 0 (roll), 1, 2, …, up to F+H. Each comes back as a plan card showing projected gain against rolling, the transfers in and out with a per-metric breakdown (why), the captain and vice-captain (the next-best starter), and the remaining bank. About 700×6 variables solves with CBC in roughly 100–300 ms. Pre-filtering to the top 40 per position by S makes it even faster. Horizon-specific settings for the agent are in §6A.3, and chip advice is in §6A.4. If `active_chip` is wildcard or freehit, we treat F as unlimited.
+**Output:** separate solves with `Σ in_p` fixed at 0 (roll), 1, 2, …, up to F+H. Each comes back as a plan with its gain against rolling (used to choose, not shown), the transfers in and out with a per-metric breakdown (why), the captain and vice-captain (the next-best starter), and the remaining bank. About 700×6 variables solves with CBC in roughly 100–300 ms. Pre-filtering to the top 40 per position by S makes it even faster. Horizon-specific settings for the agent are in §6A.3, and chip advice is in §6A.4. If `active_chip` is wildcard or freehit, we treat F as unlimited.
 
-Suggested transfers (`POST /me/suggested-transfers`) do not use this solver or a language model. `transfer_search.py` looks at every sensible set of moves the free transfers allow, never a hit, and values each squad by its best 11, captain and bench cover in each of the next three gameweeks (`squad_value.py`). Each set is compared with waiting a week and then making the best moves next week, so a free transfer kept has a real price. `player_case.py` and `reasons.py` turn the projections behind a move into the reasons, warnings and alternatives the page shows. The suggested 11 (`POST /me/suggested-xi`) uses the same values for one gameweek. Both are stored with a fingerprint of the projections, prices and flags they used, and worked out again when any of those change.
+Suggested transfers (`POST /me/suggested-transfers`) do not use this solver or a language model. `transfer_search.py` looks at every sensible set of moves the free transfers allow, never a hit, and values each squad by its best 11, captain and bench cover in each of the next three gameweeks (`squad_value.py`). Each set is compared with waiting a week and then making the best moves next week, so a free transfer kept has a real price. `player_case.py` and `reasons.py` turn the evidence behind a move into the reasons, warnings and alternatives the page shows. The suggested 11 (`POST /me/suggested-xi`) uses the same values for one gameweek. Both are stored with a fingerprint of the ratings, prices and flags they used, and worked out again when any of those change.
 
 ## 6. Team import logic (public team ID; no FPL login exists or is needed)
 
@@ -267,9 +264,9 @@ Why it's set up this way: short horizons overrate one-week punts, so a hit has t
 Each tip is `{chip, recommend: play_now | consider_gw_X | hold, expected_gain, reason_codes}`. For N=1 only `play_now` or `hold` applies; N=3/5 can say "best GW within the horizon". There's a "use it or lose it" warning when a chip's `stop_event` is 3 or fewer GWs away. All thresholds are constants to tune.
 
 ### 6A.5 Explanations: deterministic first, LLM optional
-- The agent writes a **structured result** per horizon: transfers with per-metric score deltas, `proj` gain against rolling, hit maths, captain choice and margin, flags affecting the plan, chip tips, and `reason_codes` (for example `FLAG_INJURED_OUT`, `FIXTURE_SWING`, `XGI_UPGRADE`, `HIT_NOT_WORTH`).
+- The agent writes a **structured result** per horizon: transfers with per-metric score deltas, hit maths, captain choice and margin, flags affecting the plan, chip tips, and `reason_codes` (for example `FLAG_INJURED_OUT`, `FIXTURE_SWING`, `XGI_UPGRADE`, `HIT_NOT_WORTH`).
 - `Explainer` interface: `explain(result: HorizonResult) -> str`.
-  - **`TemplateExplainer` (default, always available, free).** It builds sentences from the reason codes and numbers. For example (illustrative): *"Sell Saka (75% chance of playing, tough away games) for Palmer (+1.8 projected over 3 GWs, top-10% expected stats). Rolling instead is worth less. Captain Haaland, 1.9 pts ahead of Palmer."*
+  - **`TemplateExplainer` (default, always available, free).** It builds sentences from the reason codes and numbers. For example (illustrative): *"Sell Saka (75% chance of playing, tough away games) for Palmer (top-10% expected stats). Captain Haaland."*
   - **`LLMExplainer`.** Used when `LLM_API_KEY` and `LLM_MODEL` are set, on team import and a manual rerun. It works with any OpenAI-compatible endpoint. It makes **one call per run** covering all 3 horizons, with JSON in and JSON out (about 2k input and 600 output tokens). The prompt says to only use names and numbers from the input. Afterwards we check that every player name and number in the output appears in the input; on failure, a timeout longer than `LLM_TIMEOUT_SECONDS`, or a missing key, it falls back to the template. The output is stored with `explanation_source`. Scheduled background reruns stay on the template.
   - **Cost:** a small model at this token count costs a fraction of a cent per run. Some providers have free API tiers, but their limits and terms change, so check them at deploy time. To control cost, the LLM is used only for user-triggered runs, and background re-runs reuse the stored text when the `plan_hash` hasn't changed (otherwise they use the template). There's a daily call cap (`LLM_DAILY_CALL_CAP`).
 
@@ -301,7 +298,7 @@ Auth: **Public** = anyone, rate-limited by IP. **Optional** = guest behaviour un
 | `GET /players/{id}` | Public | metric breakdown per upcoming GW, plus recent match history |
 | `GET /stats/market` | Public | top transfers in/out this GW, 24h net movers, price risers/fallers, estimated price pressure |
 | `GET /stats/insights?position=` | Optional | in-form, finishing variance, differentials, defensive contributions, bonus, set-piece takers |
-| `GET /me/stats/squad` | User | captaincy board (next-GW proj), template threats, squad differentials, ownership profile. Uses the latest snapshot; no FPL call |
+| `GET /me/stats/squad` | User | captaincy board (next-GW tier), template threats, squad differentials, ownership profile. Uses the latest snapshot; no FPL call |
 | `GET /me/stats/season` | User | GW history vs average, rank, bench points, hits, captain returns vs the crowd. First load fetches missing finished-GW picks (cached in `entry_event_picks`) |
 | `GET /me` | User | profile (entry ID, weights, defaults) plus latest snapshot and `latest_run_id` |
 | `PUT /me` | User | update horizon and hit defaults. Saving enqueues a `user_rerun` |
@@ -316,7 +313,7 @@ Auth: **Public** = anyone, rate-limited by IP. **Optional** = guest behaviour un
 | `DELETE /me` | User | deletes the account: the auth user via the service role admin API, then everything cascades |
 | `POST /internal/agent/drain` | Internal | optional manual or cron trigger to process the queue |
 
-`HorizonPlan = {horizon, transfers:[{out,in,cost_delta,metric_deltas}], hits, gain_vs_roll, roll_alternative, xi[11], bench[4] (ordered), captain, vice, chips:[ChipTip], flags, reason_codes, projected_points_by_gw, explanation, explanation_source}`. The guest `POST /suggestions` returns the same shape for N=1 (without chip advice).
+`HorizonPlan = {horizon, transfers:[{out,in,cost_delta,metric_deltas}], hits, gain_vs_roll, roll_alternative, xi[11], bench[4] (ordered), captain, vice, chips:[ChipTip], flags, reason_codes, explanation, explanation_source}`. The guest `POST /suggestions` returns the same shape for N=1 (without chip advice).
 Validate with pydantic, rate-limit with slowapi (per IP for guests, per `sub` for users), and set CORS from `CORS_ALLOWED_ORIGINS`.
 
 ## 7A. Chat assistant

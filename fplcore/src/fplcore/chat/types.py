@@ -8,7 +8,6 @@ from typing import Any, Literal
 FinishReason = Literal["stop", "tool_calls", "length", "content_filter", "error"]
 GroundingState = Literal["ok", "repaired", "fallback"]
 
-OPTIMISER_TOOL = "run_transfer_optimiser"
 UNSOURCED_CODE = "UNSOURCED_FIGURE"
 
 
@@ -174,7 +173,6 @@ class ToolContext:
     default_horizon: int = 1
     onboarded: bool = False
     thread_id: str = ""
-    optimiser_hourly_cap: int | None = 20
     # Opens a short database connection for a tool that must not hold one while it waits on the web.
     open_conn: Any = None
     hours_to_deadline: float | None = None
@@ -194,7 +192,6 @@ class ChatCfg:
 
     max_rounds: int = 10
     max_tool_calls: int = 24
-    max_optimiser_calls: int = 3
     turn_timeout_s: float = 180.0
     # Whatever is still running then is stopped and the best answer so far is sent.
     hard_stop_s: float = 240.0
@@ -218,7 +215,6 @@ class ChatCfg:
 class TurnCounters:
     rounds: int = 0
     tool_calls: int = 0
-    optimiser_calls: int = 0
     invalid_streak: int = 0
     usage: Usage = field(default_factory=Usage)
     per_tool: dict[str, int] = field(default_factory=dict)
@@ -235,7 +231,7 @@ class Corpus:
     seen_names: set[str] = field(default_factory=set)
     numbers: set[str] = field(default_factory=set)
     prices: set[float] = field(default_factory=set)
-    projections: set[float] = field(default_factory=set)
+    figures: set[float] = field(default_factory=set)
     gws: set[int] = field(default_factory=set)
     scores: set[str] = field(default_factory=set)
     canary: str = ""

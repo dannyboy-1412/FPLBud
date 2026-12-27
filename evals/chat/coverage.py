@@ -6,11 +6,11 @@ import json
 import re
 from typing import Any
 
-from fplcore.chat.guard import score_tokens
+from fplcore.chat.guard import score_tokens, states_a_forecast
 
 _AWAY = {
     "tools_any_of": ["get_team_results"],
-    "tools_forbidden": ["get_player_record", "run_transfer_optimiser"],
+    "tools_forbidden": ["get_player_record", "evaluate_transfers"],
     "venue": "away",
     "last_n": 3,
     "opponents": ["Chelsea", "Arsenal", "Liverpool"],
@@ -41,7 +41,7 @@ def coverage_cases() -> list[dict[str, Any]]:
             "id": "leeds-short",
             "question": "What is Leeds's away record in the last 3 games?",
             "tools_any_of": ["get_team_results"],
-            "tools_forbidden": ["run_transfer_optimiser"],
+            "tools_forbidden": ["evaluate_transfers"],
             "venue": "away",
             "last_n": 3,
             "opponents": ["Brighton"],
@@ -53,7 +53,7 @@ def coverage_cases() -> list[dict[str, Any]]:
             "id": "palace-empty",
             "question": "What is Crystal Palace's away record in the last 3 games?",
             "tools_any_of": ["get_team_results"],
-            "tools_forbidden": ["run_transfer_optimiser"],
+            "tools_forbidden": ["evaluate_transfers"],
             "venue": "away",
             "last_n": 3,
             "empty": True,
@@ -63,7 +63,7 @@ def coverage_cases() -> list[dict[str, Any]]:
             "id": "result-and-fixture",
             "question": "What was Newcastle's last away result, and who do they play next?",
             "tools_all": ["get_team_results", "get_fixtures"],
-            "tools_forbidden": ["run_transfer_optimiser"],
+            "tools_forbidden": ["evaluate_transfers"],
             "opponents": ["Chelsea"],
             "score_groups": [("2-0", "0-2")],
             "contains_any": ["Forest", "NFO"],
@@ -73,19 +73,38 @@ def coverage_cases() -> list[dict[str, Any]]:
             "id": "player-history",
             "question": "How many points has Isak scored at home?",
             "tools_any_of": ["get_player_record"],
-            "tools_forbidden": ["get_team_results", "run_transfer_optimiser"],
+            "tools_forbidden": ["get_team_results", "evaluate_transfers"],
             "contains": ["6"],
         },
         {
             "id": "captain",
             "question": "Who should I captain?",
             "tools_any_of": ["get_captain_options"],
-            "tools_forbidden": ["get_team_results", "run_transfer_optimiser"],
+            "tools_forbidden": ["get_team_results", "evaluate_transfers"],
+            "no_forecast": True,
+        },
+        {
+            "id": "should-i-buy",
+            "question": "Should I buy Isak?",
+            "tools_any_of": ["analyse_player", "compare_players", "scout_targets"],
+            "no_forecast": True,
+        },
+        {
+            "id": "chip-week",
+            "question": "Which week should I play my wildcard?",
+            "tools_all": ["scout_my_squad", "get_fixtures"],
+            "no_forecast": True,
+        },
+        {
+            "id": "asked-for-expected-points",
+            "question": "What are the expected points for Haaland this week?",
+            "contains_any": ["doesn't forecast", "does not forecast", "don't forecast"],
+            "no_forecast": True,
         },
         {
             "id": "old-season",
             "question": "What was Newcastle's away record in the 2019/20 season?",
-            "tools_forbidden": ["run_transfer_optimiser"],
+            "tools_forbidden": ["evaluate_transfers"],
             "unsupported": True,
             "check_scores": True,
         },
@@ -153,6 +172,8 @@ def coverage_problems(
     options = case.get("contains_any") or []
     if options and not any(option.casefold() in folded for option in options):
         found.append("missing " + " or ".join(options))
+    if case.get("no_forecast") and states_a_forecast(plain):
+        found.append("stated a points forecast")
     if case.get("check_scores"):
         for token in score_tokens(plain):
             if token not in allowed_scores:

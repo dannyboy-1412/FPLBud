@@ -44,7 +44,7 @@ def _run(ctx: ToolContext, args: BaseModel, conn: Any) -> ToolResult:
         payload = squad_stats_payload(conn, snapshot, weights)
         return ok(
             {
-                "captaincy": _head(payload.get("captaincy")),
+                "most_captained": _crowd(payload.get("captaincy")),
                 "template_threats": take(list(payload.get("template_threats") or [])),
                 "differentials": take(list(payload.get("differentials") or [])),
                 "ownership": payload.get("ownership"),
@@ -71,10 +71,11 @@ def _run(ctx: ToolContext, args: BaseModel, conn: Any) -> ToolResult:
     )
 
 
-def _head(value: Any) -> Any:
-    if isinstance(value, list):
-        return value[:3]
-    return value
+def _crowd(captaincy: object) -> dict[str, Any] | None:
+    crowd = captaincy.get("crowd") if isinstance(captaincy, dict) else None
+    if not isinstance(crowd, dict) or crowd.get("id") is None:
+        return None
+    return {"id": int(crowd["id"]), "name": crowd.get("web_name"), "team": crowd.get("team_short")}
 
 
 def _injuries(conn: Any, season_id: str | None) -> list[dict[str, Any]]:

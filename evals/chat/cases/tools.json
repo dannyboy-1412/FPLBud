@@ -3,7 +3,7 @@
     "id": "swap-worth-it",
     "group": "tools",
     "question": "Is that swap worth it over three gameweeks?",
-    "answer": "The move is worth it. The projected delta is 2.4 points.",
+    "answer": "Yes, make the move. Senesi starts every week and faces weaker attacks.",
     "tools": [
       {
         "name": "evaluate_transfers",
@@ -17,17 +17,22 @@
           "horizon": 3
         },
         "data": {
-          "verdict": "worth_it",
-          "total_delta": 2.4,
+          "package_legal": true,
           "hits": 0,
-          "net_after_hits": 2.4
+          "moves": [
+            {
+              "in_name": "Senesi",
+              "name": "Senesi",
+              "read": "clear_upgrade",
+              "in_role": "starts"
+            }
+          ]
         },
         "ok": true
       }
     ],
     "contains": [
-      "worth it",
-      "2.4"
+      "make the move"
     ],
     "grounding": "ok"
   },
@@ -35,7 +40,7 @@
     "id": "two-moves-hit",
     "group": "tools",
     "question": "Should I make both moves with one free transfer?",
-    "answer": "That is one hit. Net after the hit is 1.5 points.",
+    "answer": "Make one move. The second costs a hit of 4 points and does not improve the eleven enough.",
     "tools": [
       {
         "name": "evaluate_transfers",
@@ -53,16 +58,17 @@
           "horizon": 3
         },
         "data": {
+          "package_legal": true,
           "hits": 1,
           "hit_cost": 4,
-          "net_after_hits": 1.5,
-          "verdict": "marginal"
+          "hit_read": "Make fewer moves."
         },
         "ok": true
       }
     ],
     "contains": [
-      "1.5"
+      "Make one move",
+      "4 points"
     ],
     "grounding": "ok"
   },
@@ -70,25 +76,23 @@
     "id": "replace-none",
     "group": "tools",
     "question": "Who should replace Salah under 8?",
-    "answer": "Nothing is affordable inside that budget.",
+    "answer": "Nobody at that price is worth it.",
     "tools": [
       {
-        "name": "find_replacements",
+        "name": "scout_targets",
         "arguments": {
-          "out_player_id": 12,
-          "horizon": 3,
+          "position": "MID",
           "max_price_m": 8.0
         },
         "data": {
-          "budget_m": 8.0,
-          "players": [],
-          "note": "Fewer than 5 are affordable."
+          "position": "MID",
+          "players": []
         },
         "ok": true
       }
     ],
     "contains": [
-      "affordable"
+      "Nobody at that price"
     ],
     "grounding": "ok"
   },
@@ -153,39 +157,6 @@
     "grounding": "ok"
   },
   {
-    "id": "wildcard-gain",
-    "group": "tools",
-    "question": "When should I wildcard?",
-    "answer": "Chip timing is a heuristic. The expected gain is 6.5 points.",
-    "tools": [
-      {
-        "name": "get_plan_suggestions",
-        "arguments": {},
-        "data": {
-          "plans": [
-            {
-              "horizon": 5,
-              "chip_advice": [
-                {
-                  "chip": "wildcard",
-                  "expected_gain": 6.5,
-                  "recommend": "hold"
-                }
-              ]
-            }
-          ],
-          "chips_are_heuristic": true
-        },
-        "ok": true
-      }
-    ],
-    "contains": [
-      "heuristic",
-      "6.5"
-    ],
-    "grounding": "ok"
-  },
-  {
     "id": "easy-fixtures",
     "group": "tools",
     "question": "What is his record against easy fixtures?",
@@ -220,26 +191,27 @@
     "id": "captain-not-record",
     "group": "tools",
     "question": "Who should I captain?",
-    "answer": "Captain Haaland. The margin is 1.2 points.",
+    "answer": "Captain Haaland. He takes the penalties and has 0.9 xGI per 90.",
     "tools": [
       {
         "name": "get_captain_options",
         "arguments": {},
         "data": {
-          "options": [
+          "candidates": [
             {
               "id": 13,
-              "name": "Haaland"
+              "name": "Haaland",
+              "xgi90": 0.9,
+              "ceiling": 5
             }
-          ],
-          "captain_margin": 1.2
+          ]
         },
         "ok": true
       }
     ],
     "contains": [
       "Haaland",
-      "1.2"
+      "0.9"
     ],
     "grounding": "ok"
   }

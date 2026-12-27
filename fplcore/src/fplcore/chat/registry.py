@@ -14,7 +14,6 @@ from fplcore.chat.budget import estimate_tokens
 from fplcore.chat.cache import activate_cache, reset_cache
 from fplcore.chat.guard import sanitise_tree
 from fplcore.chat.types import (
-    OPTIMISER_TOOL,
     UNSOURCED_CODE,
     ToolCall,
     ToolContext,
@@ -22,6 +21,7 @@ from fplcore.chat.types import (
     TurnCounters,
     failure,
 )
+from fplcore.forecasts import strip_forecasts
 
 logger = logging.getLogger("fplbud.chat")
 
@@ -45,7 +45,7 @@ class BoundTool:
     trusted: bool = False
     # Keys whose prose the model should read whole even though the source is untrusted.
     long_text_keys: frozenset[str] = frozenset()
-    # Costly tools (a web search, a solver) can be capped per turn. None means no cap.
+    # Costly tools (a web search) can be capped per turn. None means no cap.
     max_per_turn: int | None = None
     # False for tools that never read the database. They get no connection and take no database
     # slot, so a slow web call cannot starve everyone else's lookups.
@@ -138,8 +138,6 @@ class ToolRegistry:
         *,
         open_conn: ConnFactory,
         db_slots: int = 4,
-        optimiser_slots: int = 1,
-        max_optimiser_calls: int = 2,
         result_soft_cap: int = 1500,
         result_hard_cap: int = 3000,
         record_span: SpanRecorder | None = None,
@@ -148,11 +146,9 @@ class ToolRegistry:
         self._order = [tool.name for tool in tools]
         self._open_conn = open_conn
         self._db_slots = asyncio.Semaphore(max(db_slots, 1))
-        self._optimiser = asyncio.Semaphore(max(optimiser_slots, 1))
         self._web_slots = asyncio.Semaphore(WEB_SLOTS)
         self._flight: dict[tuple[int, str], asyncio.Future[ToolResult]] = {}
         self._flight_lock = asyncio.Lock()
-        self._max_optimiser_calls = max_optimiser_calls
         self._soft_cap = result_soft_cap
         self._hard_cap = result_hard_cap
         self._record_span = record_span
@@ -225,13 +221,7 @@ class ToolRegistry:
             return result
         try:
             used = counters.per_tool.get(call.name, 0)
-            if call.name == OPTIMISER_TOOL and counters.optimiser_calls >= self._max_optimiser_calls:
-                result = failure(
-                    "RATE_LIMITED",
-                    "The optimiser has already run enough times this question.",
-                    hint="Use get_plan_suggestions.",
-                )
-            elif tool.max_per_turn is not None and used >= tool.max_per_turn:
+            if tool.max_per_turn is not None and used >= tool.max_per_turn:
                 result = failure(
                     "RATE_LIMITED",
                     f"{call.name} has already run {used} times this question.",
@@ -244,8 +234,6 @@ class ToolRegistry:
                 result.duration_ms = int((time.perf_counter() - started) * 1000)
                 soft = max(tool.result_token_cap or 0, self._soft_cap)
                 result = _cap_result(result, soft=soft, hard=max(self._hard_cap, soft * 2))
-                if call.name == OPTIMISER_TOOL and result.ok:
-                    counters.optimiser_calls += 1
         except Exception:
             logger.exception("chat tool failed name=%s", call.name)
             result = failure("INTERNAL", "The tool failed. Answer without it.")
@@ -276,14 +264,10 @@ class ToolRegistry:
 
         token = activate_cache(ctx.cache) if ctx.cache is not None else None
         try:
-            if name == OPTIMISER_TOOL:
-                raw = await self._in_thread(work, tool.timeout_s, self._optimiser, self._db_slots)
-            else:
-                slots = [self._db_slots] if tool.needs_conn else [self._web_slots] if tool.uses_web else []
-                raw = await self._in_thread(work, tool.timeout_s, *slots)
+            slots = [self._db_slots] if tool.needs_conn else [self._web_slots] if tool.uses_web else []
+            raw = await self._in_thread(work, tool.timeout_s, *slots)
         except TimeoutError:
-            hint = "Use get_plan_suggestions." if name == OPTIMISER_TOOL else "Try a narrower question."
-            return failure("TIMEOUT", "That lookup took too long.", hint=hint)
+            return failure("TIMEOUT", "That lookup took too long.", hint="Try a narrower question.")
         except Exception:
             logger.exception("chat tool failed name=%s", name)
             return failure("INTERNAL", "The tool failed. Answer without it.", hint="Tell the user what is missing.")
@@ -292,7 +276,7 @@ class ToolRegistry:
                 reset_cache(token)
         if tool.trusted:
             return raw
-        cleaned, suspected = sanitise_tree(raw.data, long_keys=tool.long_text_keys)
+        cleaned, suspected = sanitise_tree(strip_forecasts(raw.data), long_keys=tool.long_text_keys)
         if isinstance(cleaned, dict):
             raw.data = cleaned
         raw.injection_suspected = raw.injection_suspected or suspected

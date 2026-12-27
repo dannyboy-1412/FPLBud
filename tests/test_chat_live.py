@@ -97,7 +97,7 @@ def test_a_club_with_two_matches_is_not_finished_after_one() -> None:
 
 
 def test_scores_are_given_from_both_sides() -> None:
-    row = match_rows([_fixture(team_h_score=2, team_a_score=0, minutes=60)], {1: "ARS", 2: "CHE"})[0]
+    row = match_rows([_fixture(team_h_score=2, team_a_score=0, minutes=60)], {1: "ARS", 2: "CHE"}, FROZEN_NOW)[0]
     assert (row["score"], row["for_away_side"]["score"], row["minute"]) == ("2-0", "0-2", 60)
 
 

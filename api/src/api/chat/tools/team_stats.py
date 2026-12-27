@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from api.chat.context import pounds
 from api.chat.tools.clubs import one_club, season_clubs
 from api.chat.tools.common import ok
-from api.chat.tools.reading import lookup_as_of
+from api.chat.tools.reading import coverage_note, lookup_as_of
 from api.services import ranked_players
 from fplcore.chat.clubs import ClubRecord
 from fplcore.chat.registry import BoundTool
@@ -54,6 +54,7 @@ def _table_run(ctx: ToolContext, args: BaseModel, conn: Any) -> ToolResult:
     )
     rows = [{key: value for key, value in row.items() if key != "team_id"} for row in table]
     notes = [XG_NOTE, "last5 is newest first, all venues."]
+    notes.extend(coverage_note(conn, season, ctx.now))
     if parsed.sort != "table":
         notes.append(f"rank is the position when sorted by {parsed.sort}, not the league position.")
     return ok(

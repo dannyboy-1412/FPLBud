@@ -1768,7 +1768,7 @@ a.section-tab:hover { color: var(--ink); }
   opacity: 1;
 }
 
-.chat-answer { display: grid; gap: 8px; }
+.chat-answer { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
 
 .chat-byline {
   display: flex;
@@ -1806,6 +1806,7 @@ a.section-tab:hover { color: var(--ink); }
 
 .chat-column {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 0.85rem;
   font-size: 1rem;
   line-height: 1.65;
@@ -1914,6 +1915,8 @@ a.section-tab:hover { color: var(--ink); }
 .chat-chart-table th, .chat-chart-table td { padding: 5px 10px 5px 0; border-bottom: 1px solid var(--rule); text-align: left; white-space: nowrap; }
 .chat-chart-table thead th { color: var(--ink-soft); font-weight: 500; }
 .chat-chart-table tbody th { font-weight: 600; }
+.chat-answer-table { font-size: 0.9375rem; }
+.chat-answer-table th, .chat-answer-table td { padding-right: 18px; vertical-align: top; white-space: normal; }
 .is-fixtures td .fixture-chip { display: block; width: fit-content; }
 .is-fixtures td .fixture-chip + .fixture-chip { margin-top: 3px; }
 .is-fixtures small { font-size: 0.6875rem; font-weight: 500; }

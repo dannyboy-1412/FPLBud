@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-RULES_VERSION = "2026-27-d"
-LAST_VERIFIED = "2026-12-26"
+RULES_VERSION = "2026-27-f"
+LAST_VERIFIED = "2026-12-27"
 
 TOPICS: dict[str, str] = {
     "squad": (
@@ -16,7 +16,7 @@ TOPICS: dict[str, str] = {
         "At 5, a transfer that is not used is lost, because next week is still 5. "
         "Saved free transfers are kept when a Wildcard or Free Hit is played. "
         "Each transfer beyond the free ones costs 4 points, taken from the gameweek score. "
-        "Selling price can be below the current price after a fall. "
+        "When you sell a player who has risen, you keep half of the rise, rounded down to £0.1m. A fall is taken in full. "
         "Budget uses the selling price of the player going out, not the price you paid."
     ),
     "hits": (
@@ -26,17 +26,58 @@ TOPICS: dict[str, str] = {
     ),
     "chips": (
         "Each half of the season (gameweeks 1–19 and 20–38) has its own Wildcard, Free Hit, Bench Boost and Triple Captain. "
+        "A chip not used in its half is lost, and only one chip can be played in a gameweek. "
         "Wildcard and Free Hit allow unlimited transfers for that week. A Free Hit squad reverts afterwards. "
         "Bench Boost scores your bench. Triple Captain triples the captain. "
         "The right week depends on blanks, doubles, who is nailed and what the squad needs, so it is a judgement."
     ),
     "deadlines": (
-        "The gameweek deadline is the first kickoff. After it, transfers and chips apply to the next gameweek. "
+        "The gameweek deadline is 90 minutes before the first kickoff of the gameweek. After it, transfers and chips apply to the next gameweek. "
         "FPLBud will not tell you to make a change for a deadline that has already passed."
     ),
     "prices": (
         "Prices are in tenths of a million internally and shown as £m to one decimal. "
+        "A price moves by £0.1m at a time, overnight, when enough managers buy or sell a player. FPL does not publish the "
+        "exact rule. When you sell a player who has risen since you bought him, you keep half of the rise, rounded down "
+        "to £0.1m, so a rise of £0.1m earns nothing and £0.2m earns £0.1m. A fall is taken in full. "
         "Price-rise lists are pressure signals, not confirmed changes."
+    ),
+    "scoring": (
+        "Playing: 1 point for under 60 minutes, 2 points for 60 or more. "
+        "Goal: goalkeeper 10, defender 6, midfielder 5, forward 4. Assist: 3. "
+        "Clean sheet with 60 minutes played: goalkeeper or defender 4, midfielder 1, forward 0. "
+        "Every 3 saves: 1. Penalty save: 5. Penalty miss: -2. "
+        "Every 2 goals conceded by a goalkeeper or defender: -1. "
+        "Yellow card: -1. Red card: -3. Own goal: -2. "
+        "Defensive contribution: 2 points a match, once only. A defender needs 10 clearances, blocks, interceptions "
+        "and tackles combined. A midfielder or forward needs 12, and ball recoveries count for them too. "
+        "Goalkeepers do not get it. "
+        "Bonus: the three players with the highest score in the Bonus Points System (BPS) in a match get 3, 2 and 1. "
+        "BPS adds up what a player did, such as goals, assists, saves, tackles and passing, and takes points off for "
+        "errors and cards. Players level on BPS share the higher bonus. "
+        "The captain's points are doubled, or tripled with Triple Captain."
+    ),
+    "substitutions": (
+        "When a starter plays no minutes in the gameweek, a bench player who did play comes in automatically once the "
+        "gameweek's matches are over. The bench is used in the order you set. A bench player is skipped if he would "
+        "break the formation, which needs at least 3 defenders, 2 midfielders and 1 forward. A goalkeeper is only replaced by the bench "
+        "goalkeeper. A starter who played even one minute is not replaced. "
+        "If the captain plays no minutes, the vice-captain gets the armband. If neither plays, no score is doubled. "
+        "You cannot make substitutions yourself after the deadline."
+    ),
+    "app": (
+        "FPLBud has two main pages, Chat and Team. Team has tabs: Team (the pitch, suggested transfers and the "
+        "suggested eleven), My squad, and Insights. Plans is marked as coming soon. "
+        "Settings, in the account menu, has the default horizon and most transfer hits for plans, a light or dark look, "
+        "the linked FPL team, sign out and delete account. It also lists the preferences saved from chat, each with a "
+        "Remove button, and has Clear chat history. One chat can be deleted from the list of chats. "
+        "To link a team, enter the public FPL team ID, the number in the address of the Points page on the FPL site. "
+        "Settings has no button to change a team that is already linked. Opening the /onboarding page of FPLBud lets the "
+        "user enter another team ID and replaces it. "
+        "FPLBud reads the lineup FPL published at the last deadline. For changes made since, use Edit lineup on the Team page, "
+        "or the Send to FPLBud bookmark under Update from FPL in one click. "
+        "FPLBud never asks for the FPL password and cannot change anything on the FPL site: the user makes transfers, "
+        "lineup changes and chip plays there."
     ),
     "ratings": (
         "FPLBud does not forecast points. It judges each player the way a manager would, on separate questions: is he "

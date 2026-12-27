@@ -7,6 +7,7 @@ it is worked out here from the bonus points system, by FPL's own rule for ties.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from datetime import datetime
 from typing import Any, Literal
 
 from fplcore.models import LiveFixture, LiveStats, PicksPayload
@@ -48,7 +49,23 @@ def team_state(team_id: int, fixtures: Sequence[LiveFixture]) -> State:
     return "to_play" if "to_play" in states else "finished"
 
 
-def match_rows(fixtures: Sequence[LiveFixture], teams: Mapping[int, str]) -> list[dict[str, Any]]:
+def day_label(moment: datetime, now: datetime) -> str:
+    """The UTC day of a match, and what it is from here: "Saturday 26 December (yesterday)"."""
+    label = f"{moment:%A} {moment.day} {moment:%B}"
+    near = {-1: "yesterday", 0: "today", 1: "tomorrow"}.get((moment.date() - now.date()).days)
+    return f"{label} ({near})" if near else label
+
+
+def match_days(team_id: int, fixtures: Sequence[LiveFixture], now: datetime) -> list[str]:
+    """When a club plays or played in the gameweek."""
+    return [
+        day_label(row.kickoff_time, now)
+        for row in fixtures
+        if team_id in (row.team_h, row.team_a) and row.kickoff_time is not None
+    ]
+
+
+def match_rows(fixtures: Sequence[LiveFixture], teams: Mapping[int, str], now: datetime) -> list[dict[str, Any]]:
     rows = []
     for fixture in fixtures:
         state = match_state(fixture)
@@ -57,14 +74,15 @@ def match_rows(fixtures: Sequence[LiveFixture], teams: Mapping[int, str]) -> lis
             "away": teams.get(fixture.team_a, "?"),
             "state": state,
         }
+        if fixture.kickoff_time is not None:
+            row["kickoff_utc"] = fixture.kickoff_time.isoformat()
+            row["day"] = day_label(fixture.kickoff_time, now)
         if fixture.team_h_score is not None and fixture.team_a_score is not None:
             row["score"] = f"{fixture.team_h_score}-{fixture.team_a_score}"
             # The same result as the away side would say it, so "lost 0-2" can be quoted.
             row["for_away_side"] = {"score": f"{fixture.team_a_score}-{fixture.team_h_score}"}
         if state == "playing":
             row["minute"] = fixture.minutes
-        elif state == "to_play" and fixture.kickoff_time is not None:
-            row["kickoff_utc"] = fixture.kickoff_time.isoformat()
         rows.append(row)
     return rows
 

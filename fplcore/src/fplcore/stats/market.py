@@ -76,12 +76,17 @@ def movers_24h(
     return rows[:n]
 
 
+# Below this share of managers, a few hundred transfers would outrank a player everyone is buying.
+MIN_OWNED_SHARE = 0.05
+
+
 def price_pressure(
     players: list[dict[str, Any]],
     total_managers: int,
     *,
     n: int = STATS_TOP_N,
 ) -> dict[str, list[dict[str, Any]]]:
+    """Players with the most net buying and selling for how widely they are owned."""
     scored: list[dict[str, Any]] = []
     for player in players:
         owners = float(player["selected_by_percent"]) * total_managers / 100.0
@@ -91,9 +96,9 @@ def price_pressure(
         scored.append(
             player_card(
                 player,
-                {"net": net, "owners": int(owners), "pressure": round(net / owners, 4)},
+                {"net": net, "owners": int(owners), "pressure": round(net / max(owners, total_managers * MIN_OWNED_SHARE), 4)},
             )
         )
-    rise = sorted(scored, key=lambda r: float(r["pressure"]), reverse=True)[:n]
-    fall = sorted(scored, key=lambda r: float(r["pressure"]))[:n]
+    rise = sorted((row for row in scored if row["net"] > 0), key=lambda r: float(r["pressure"]), reverse=True)[:n]
+    fall = sorted((row for row in scored if row["net"] < 0), key=lambda r: float(r["pressure"]))[:n]
     return {"likely_to_rise": rise, "likely_to_fall": fall}

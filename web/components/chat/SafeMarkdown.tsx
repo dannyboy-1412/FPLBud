@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { answerBlocks } from "@/components/chat/blocks";
 import { PlayerChip } from "@/components/chat/PlayerChip";
 import type { Citation } from "@/lib/chat";
 
@@ -13,7 +14,7 @@ export function SafeMarkdown({
   citations: Citation[];
   trailing?: ReactNode;
 }) {
-  const blocks = text.split(/\n\n+/).filter((block) => block.length > 0);
+  const blocks = answerBlocks(text);
   if (blocks.length === 0) {
     return trailing ? <div className="chat-column">{trailing}</div> : null;
   }
@@ -21,14 +22,21 @@ export function SafeMarkdown({
     <div className="chat-column">
       {blocks.map((block, index) => {
         const end = index === blocks.length - 1 ? trailing : null;
-        const lines = block.split("\n");
-        if (lines.every((line) => line.startsWith("- "))) {
+        if (block.kind === "table") {
+          return (
+            <div key={index}>
+              <AnswerTable head={block.head} rows={block.rows} citations={citations} />
+              {end}
+            </div>
+          );
+        }
+        if (block.kind === "list") {
           return (
             <div key={index}>
               <ul className="chat-list">
-                {lines.map((line, lineIndex) => (
-                  <li key={lineIndex}>
-                    <Inline text={line.slice(2)} citations={citations} />
+                {block.items.map((item, itemIndex) => (
+                  <li key={itemIndex}>
+                    <Inline text={item} citations={citations} />
                   </li>
                 ))}
               </ul>
@@ -38,7 +46,7 @@ export function SafeMarkdown({
         }
         return (
           <p key={index}>
-            {lines.map((line, lineIndex) => (
+            {block.lines.map((line, lineIndex) => (
               <span key={lineIndex}>
                 {lineIndex > 0 ? <br /> : null}
                 <Inline text={line} citations={citations} />
@@ -48,6 +56,38 @@ export function SafeMarkdown({
           </p>
         );
       })}
+    </div>
+  );
+}
+
+function AnswerTable({ head, rows, citations }: { head: string[]; rows: string[][]; citations: Citation[] }) {
+  return (
+    <div className="chat-chart-scroll" tabIndex={0} role="group" aria-label="Table">
+      <table className="chat-chart-table chat-answer-table">
+        <thead>
+          <tr>
+            {head.map((cell, index) => (
+              <th key={index} scope="col">
+                <Inline text={cell} citations={citations} />
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((row, rowIndex) => (
+            <tr key={rowIndex}>
+              {row.map((cell, index) => {
+                const Cell = index === 0 ? "th" : "td";
+                return (
+                  <Cell key={index} scope={index === 0 ? "row" : undefined}>
+                    <Inline text={cell} citations={citations} />
+                  </Cell>
+                );
+              })}
+            </tr>
+          ))}
+        </tbody>
+      </table>
     </div>
   );
 }

@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from api.chat.context import pounds
 from api.chat.tools.clubs import one_club, season_clubs
 from api.chat.tools.common import ok
-from api.chat.tools.reading import lookup_as_of
+from api.chat.tools.reading import coverage_note, lookup_as_of
 from fplcore.chat.clubs import ClubRecord
 from fplcore.chat.registry import BoundTool
 from fplcore.chat.types import ToolContext, ToolResult, failure
@@ -173,6 +173,10 @@ def _run(ctx: ToolContext, args: BaseModel, conn: Any) -> ToolResult:
     span = "in the window" if window_n else "this season"
     if min_minutes > 1:
         notes.append(f"Only players with at least {min_minutes} minutes {span} are ranked.")
+    level = sum(1 for value, _ in ranked[limit:] if value == ranked[limit - 1][0])
+    if level:
+        notes.append(f"{level} more are level with the last player listed. Say so, or raise limit to name them.")
+    notes.extend(coverage_note(conn, season, ctx.now))
     if window_n:
         notes.append("minutes and points are totals in the window.")
     data: dict[str, Any] = {"stat": parsed.stat, "eligible": len(ranked), "players": rows}

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, cast
 
 from psycopg import Connection
 from psycopg.types.json import Json
@@ -504,6 +504,15 @@ def _venue_filter(venue: str, team_id: int) -> tuple[str, list[Any]]:
     if venue == "away":
         return "f.team_a = %s", [team_id]
     return "(f.team_h = %s or f.team_a = %s)", [team_id, team_id]
+
+
+def unfinished_matches(conn: Connection, season: str, gameweek: int) -> int:
+    """Matches of one gameweek without a final result in the stored data."""
+    row = conn.execute(
+        "select count(*) as open from fixtures where season_id = %s and event = %s and finished = false",
+        [season, gameweek],
+    ).fetchone()
+    return int(cast(dict[str, Any], row)["open"]) if row else 0
 
 
 def finished_fixtures(conn: Connection, season: str) -> list[dict[str, Any]]:

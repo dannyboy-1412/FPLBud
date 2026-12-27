@@ -31,6 +31,7 @@ from api.chat.tools.review import review_my_squad
 from api.chat.tools.rules import explain_topic
 from api.chat.tools.scout import scout_my_squad, scout_targets
 from api.chat.tools.search import search_players
+from api.chat.tools.season import get_my_season
 from api.chat.tools.team_results import get_team_results
 from api.chat.tools.team_stats import analyse_matchup, get_team_stats
 from api.chat.tools.transfers import evaluate_transfers
@@ -73,6 +74,7 @@ def tool_set() -> list[BoundTool]:
         calculate,
         search_news,
         get_live_gameweek,
+        get_my_season,
         read_link,
         search_past_chats,
         show_chart,

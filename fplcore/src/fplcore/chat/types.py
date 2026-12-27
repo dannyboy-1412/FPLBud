@@ -199,7 +199,7 @@ class ChatCfg:
     turn_timeout_s: float = 180.0
     # Whatever is still running then is stopped and the best answer so far is sent.
     hard_stop_s: float = 240.0
-    max_output_tokens: int = 6000
+    max_output_tokens: int = 9000
     turn_input_token_cap: int = 400_000
     max_input_chars: int = 1500
     history_token_budget: int = 16_000

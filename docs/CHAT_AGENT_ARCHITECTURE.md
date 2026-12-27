@@ -128,6 +128,19 @@ trusted, so rule cards arrive whole.
 | `search_past_chats(query, days)` | `api/chat/tools/past_chats.py` | Full-text search over this user's other chats. The user id comes from the session, never from the model |
 | `read_link(link, about)` | `api/chat/tools/link.py`, `fplcore/chat/links.py` | Opens a page the user pasted and returns a digest. Off with `CHAT_WEB_SEARCH_ENABLED=false` |
 
+**Found by asking the chat about 110 questions, 27 Dec 2026.** Tests: `tests/test_chat_uat_fixes.py` and `web/components/chat/blocks.test.ts`.
+
+| Change | Where | Why |
+|---|---|---|
+| `get_my_season()` | `api/chat/tools/season.py` | Rank, earlier gameweeks, bench points, chips and mini-leagues. The chat used to say it could not see them |
+| Rule cards `scoring`, `substitutions` and `app` | `fplcore/chat/knowledge.py` | Rules came from web searches, and app help was made up. The `app` card must be kept in step with the web app |
+| `NOW` line in CONTEXT, and `day` on every match | `mentions.py`, `fplcore/stats/live.py` | "Did he score today?" was answered yes for the day before. The line goes in per question and is not pinned |
+| Shared surnames | `fplcore/chat/names.py` | The player in the squad, or the one who plays and is owned far more, is assumed. Otherwise the chat asks and names the options |
+| Live transfer counts | `api/chat/tools/market.py` | Stored counts are from before the last deadline, when FPL resets them. FPL is asked instead, at most once in 10 minutes |
+| Coverage note | `api/chat/tools/reading.py` | Season figures say when the gameweek being played is not in them |
+| Grounding check | `fplcore/chat/guard.py` | "GW18-22" was read as a football score and good answers were thrown away. A gameweek the user named, or a chip boundary, is allowed |
+| Tables, headings and lists | `web/components/chat/blocks.ts`, `SafeMarkdown.tsx` | A table the user asked for was shown as raw bars and dashes |
+
 **Links.** The model never sees a web address. A pasted link reads as `[link 1: bbc.co.uk]` and the model asks for
 link 1, so it cannot be talked into sending data out in a URL. A separate call opens the page, limited to that
 one site, and private or odd addresses are refused. It uses OpenRouter's `exa` engine: the default one sends raw
@@ -157,7 +170,7 @@ The prompt keeps the ground rules, the FPL rules block, the tool map and the ans
 | `CHAT_MAX_TOOL_ROUNDS` | 6 | 10 | Room for plan → read → follow-up → answer on hard questions |
 | `CHAT_MAX_TOOL_CALLS` | 12 | 24 | Parallel rounds of 3 to 5 reads |
 | `CHAT_TURN_TIMEOUT_SECONDS` | 60 | 180 | Reasoning plus several rounds |
-| `CHAT_MAX_OUTPUT_TOKENS` | 1200 | 6000 | Reasoning shares this budget |
+| `CHAT_MAX_OUTPUT_TOKENS` | 1200 | 9000 | Reasoning shares this budget. At 6000 a full wildcard squad was cut off |
 | `CHAT_TURN_INPUT_TOKEN_CAP` | 40k | 400k | Cumulative across rounds; most of it is cached |
 | `CHAT_HISTORY_TOKEN_BUDGET` | 6k | 16k | Follow-up questions keep their context |
 | `CHAT_TOOL_RESULT_TOKEN_CAP` | 1500 | 3000 | `analyse_player` and leaderboards were being halved |

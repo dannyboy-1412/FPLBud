@@ -202,6 +202,8 @@ def decision_kind(
             kind = _DECISION_SKILLS.get(str((call.arguments or {}).get("name") or ""))
         elif call.name in _VERDICT_TOOLS:
             kind = None if fact else "player"
+        elif fact and call.name == "scout_targets" and (call.arguments or {}).get("player_ids"):
+            kind = None  # Named players looked up for one figure, such as ownership.
         else:
             kind = _DECISION_TOOLS.get(call.name)
         if kind is not None:

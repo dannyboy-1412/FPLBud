@@ -9,6 +9,8 @@ from api.chat.tools.common import NoArgs, ok
 from fplcore.chat.registry import BoundTool
 from fplcore.chat.types import ToolContext, ToolResult
 
+DEADLINE_RULE = "The deadline is 90 minutes before the gameweek's first kickoff. Say so if they ask about kickoff."
+
 
 def _run(ctx: ToolContext, args: BaseModel, conn: Any) -> ToolResult:
     del args
@@ -30,7 +32,7 @@ def _run(ctx: ToolContext, args: BaseModel, conn: Any) -> ToolResult:
         },
         as_of=view.data_as_of,
         data_version=view.data_version,
-        notes=["Data is stale. Say so."] if view.stale else [],
+        notes=[DEADLINE_RULE, *(["Data is stale. Say so."] if view.stale else [])],
     )
 
 

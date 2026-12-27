@@ -9,7 +9,9 @@ from fplcore.chat.knowledge import TOPICS, explain
 from fplcore.chat.registry import BoundTool
 from fplcore.chat.types import ToolContext, ToolResult, failure
 
-TopicName = Literal["squad", "transfers", "hits", "chips", "deadlines", "prices", "ratings"]
+TopicName = Literal[
+    "squad", "transfers", "hits", "chips", "deadlines", "prices", "scoring", "substitutions", "ratings", "app"
+]
 
 
 class TopicArgs(BaseModel):
@@ -33,8 +35,10 @@ def _run(ctx: ToolContext, args: BaseModel, conn: Any) -> ToolResult:
 explain_topic = BoundTool(
     name="explain_topic",
     description=(
-        "Official-style rules for squad, transfers, hits, chips, deadlines or prices, "
-        "and how FPLBud judges players (ratings). Quote this instead of guessing."
+        "Official-style rules for squad, transfers, hits, chips, deadlines, prices, scoring (goals, saves, "
+        "defensive contribution, bonus) or substitutions (automatic subs, vice-captain), "
+        "how FPLBud judges players (ratings), and how to use FPLBud, its pages and settings (app). "
+        "Quote this instead of guessing."
     ),
     args_model=TopicArgs,
     handler=_run,

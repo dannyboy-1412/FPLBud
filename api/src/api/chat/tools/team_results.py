@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from api.chat.tools.clubs import one_club, season_clubs
 from api.chat.tools.common import ok
-from api.chat.tools.reading import lookup_as_of
+from api.chat.tools.reading import coverage_note, lookup_as_of
 from fplcore.chat.clubs import ClubRecord
 from fplcore.chat.registry import BoundTool
 from fplcore.chat.types import ToolContext, ToolResult, failure
@@ -47,7 +47,7 @@ def _run(ctx: ToolContext, args: BaseModel, conn: Any) -> ToolResult:
         record,
         as_of=_as_of(conn),
         data_version=ctx.data_version,
-        notes=_notes(record, parsed.venue, in_progress),
+        notes=[*_notes(record, parsed.venue, in_progress), *coverage_note(conn, season, ctx.now)],
     )
 
 

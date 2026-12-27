@@ -57,7 +57,7 @@ _TOOL_CLAUSE = re.compile(
     re.IGNORECASE,
 )
 _SNAKE_TOOL = re.compile(
-    r"\b(?:get|evaluate|find|review|resolve|search|compare|explain|save|run|analyse|rank|load|scout)_[a-z0-9]+(?:_[a-z0-9]+)*\b"
+    r"\b(?:get|evaluate|find|review|resolve|search|compare|explain|save|run|analyse|rank|load|scout|read|show)_[a-z0-9]+(?:_[a-z0-9]+)*\b"
 )
 _MEMBERSHIP_NAME = re.compile(
     r"\b(?:have|got|own)\s+(.+?)\s+in\s+my\s+(?:team|squad)\b",

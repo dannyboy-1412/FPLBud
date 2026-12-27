@@ -11,7 +11,7 @@ Do not add a tool for each phrasing. Group questions by the rows they need, then
 
 1. If a tool already returns those rows, extend that tool. `get_player_record` covers one player's points, home and away, and fixture difficulty. `get_fixtures` covers the upcoming window, blanks and doubles.
 2. If the rows are already in Postgres and no tool returns them, add one bounded read. `get_team_results(team, venue, last_n)` is that read for finished current-season scores. It returns the matches and the W-D-L, goals and clean sheets, so the model does not add them up. Aliases such as Newcastle, NEW and Toon resolve on that tool.
-3. If the feed is not stored, ingest it before adding a tool. Live bonus is in this group. The model should say the data is not available. Previous seasons went through this step: the `past_seasons` ingest job loads FPL's archived per-match rows from 2022/23 into `player_past_matches`, `past_fixtures` and `past_teams`, keyed by the stable player and club `code`.
+3. If the feed is not stored, ingest it before adding a tool. Live scores and bonus are the exception: `get_live_gameweek` reads them when asked. The model should say the data is not available. Previous seasons went through this step: the `past_seasons` ingest job loads FPL's archived per-match rows from 2022/23 into `player_past_matches`, `past_fixtures` and `past_teams`, keyed by the stable player and club `code`.
 
 Grade a family, not every wording. `uv run pytest -q tests/test_chat_coverage.py tests/test_team_results.py` checks the grader and the summary without a model. `uv run python -m evals.chat.runner --mode live --suite coverage` asks the model, with the real tools, on the frozen database. It checks the tool, the arguments, and that every score in the answer came back from the tool. The manual `chat-live` job runs that command. The scripted cases in `evals/chat/cases/` stay as a loop and wording check. They do not choose the tool.
 
@@ -290,8 +290,8 @@ A few intents are unambiguous from keywords: captain, bench or lineup, deadline,
 
 | Idea | Why not |
 |---|---|
-| Web search or live team news | Completes the lethal trifecta: private squad, untrusted text, and an outbound channel (spec §12). `choose_lineup` uses web search, which is why N4 uses `lineup_from_optimiser` instead |
-| Live gameweek points | `event/{gw}/live` is not ingested. A tool would have nothing to read |
+| Web search or live team news | **Shipped since**, as `search_news` and `read_link`. A separate call reads the page, and the main model never sees a web address (`CHAT_AGENT_ARCHITECTURE.md` §3.4). The original reason: completes the lethal trifecta: private squad, untrusted text, and an outbound channel (spec §12). `choose_lineup` uses web search, which is why N4 uses `lineup_from_optimiser` instead |
+| Live gameweek points | **Shipped 27 Dec 2026** as `get_live_gameweek`, which reads FPL's feed when asked instead of ingesting it |
 | Rival or mini-league analysis | Needs other managers' entries. That is a product and privacy decision first |
 | A model-written "what-if" simulator | Points have to come from the optimiser and the projection maths, not the model |
 | A planner/verifier multi-agent split | Costs several times the tokens for questions that share one squad context (spec P3). Revisit only if evals show the single loop failing |

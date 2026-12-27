@@ -177,6 +177,10 @@ class ToolContext:
     open_conn: Any = None
     hours_to_deadline: float | None = None
     cache: Any = None
+    # Pages the user linked in this chat. The model asks for them by number and never sees the address.
+    links: list[str] = field(default_factory=list)
+    # Whether this user's client can draw charts. The terminal app cannot.
+    draws_charts: bool = False
     # Figures this turn has really seen, from CONTEXT and tool results. calculate refuses others.
     figures: set[float] = field(default_factory=set)
     # What tools spent on their own model calls. It counts towards the daily spend cap.

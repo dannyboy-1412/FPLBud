@@ -178,6 +178,47 @@ class Fixture(FplModel):
     finished: bool = False
 
 
+class FixtureStatValue(FplModel):
+    element: int
+    value: int
+
+
+class FixtureStat(FplModel):
+    identifier: str
+    h: list[FixtureStatValue] = Field(default_factory=list)
+    a: list[FixtureStatValue] = Field(default_factory=list)
+
+
+class LiveFixture(Fixture):
+    """A fixture with what FPL adds once it has kicked off."""
+
+    minutes: int = 0
+    # The match is over but FPL has not confirmed the points yet.
+    finished_provisional: bool = False
+    stats: list[FixtureStat] = Field(default_factory=list)
+
+
+class LiveStats(FplModel):
+    minutes: int = 0
+    total_points: int = 0
+    goals_scored: int = 0
+    assists: int = 0
+    clean_sheets: int = 0
+    saves: int = 0
+    bonus: int = 0
+    yellow_cards: int = 0
+    red_cards: int = 0
+
+
+class LiveElement(FplModel):
+    id: int
+    stats: LiveStats
+
+
+class LiveEvent(FplModel):
+    elements: list[LiveElement]
+
+
 class HistoryRow(FplModel):
     fixture: int
     round: int

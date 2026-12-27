@@ -7,6 +7,19 @@ export type Citation = {
 
 export type ToolUse = { name: string; args_brief: string };
 
+export type ChartMatch = { opponent: string; home: boolean; fdr: number };
+
+/** A line per player, or a grid of fixtures. Every figure comes from the server. */
+export type Chart = {
+  kind: "line" | "fixtures";
+  title: string;
+  unit: string;
+  labels: string[];
+  /** One value per label. Null is a gameweek without a match. */
+  series: { name: string; team: string | null; values: (number | null)[] }[];
+  rows: { name: string; cells: ChartMatch[][] }[];
+};
+
 export type ParsedEvent = { name: string; data: Record<string, unknown> };
 
 export type WorkStep = { label: string; done: boolean };
@@ -28,6 +41,7 @@ export type LiveTurn = {
   grounding: string | null;
   dataAsOf: string | null;
   disclaimers: string[];
+  charts: Chart[];
   error: string | null;
   turnsLeft: number | null;
   done: boolean;
@@ -49,6 +63,7 @@ export type StoredMessage = {
   role: "user" | "assistant";
   content: string;
   citations: Citation[];
+  charts: Chart[];
   feedback: 1 | -1 | null;
   created_at: string | null;
 };
@@ -61,6 +76,7 @@ export type ChatBubble = {
   dataAsOf: string | null;
   messageId: number | null;
   disclaimers: string[];
+  charts: Chart[];
   createdAt: string | null;
   feedback: 1 | -1 | null;
   stopped: boolean;
@@ -96,6 +112,7 @@ export function emptyTurn(): LiveTurn {
     grounding: null,
     dataAsOf: null,
     disclaimers: [],
+    charts: [],
     error: null,
     turnsLeft: null,
     done: false,
@@ -181,6 +198,7 @@ export function reduceTurn(state: LiveTurn, event: ParsedEvent): LiveTurn {
       grounding: stringOf(data.grounding),
       dataAsOf: data.data_as_of == null ? null : stringOf(data.data_as_of),
       disclaimers: stringsOf(data.disclaimers),
+      charts: chartsOf(data.charts),
       messageId: numberOf(data.message_id),
       steps: finishSteps(state.steps),
     };
@@ -296,6 +314,7 @@ export function messageFrom(value: unknown): StoredMessage | null {
     role: row.role,
     content: typeof row.content === "string" ? row.content : "",
     citations: citationsOf(row.citations),
+    charts: chartsOf(row.charts),
     feedback: row.feedback === 1 || row.feedback === -1 ? row.feedback : null,
     created_at: typeof row.created_at === "string" ? row.created_at : null,
   };
@@ -330,6 +349,7 @@ export function bubbleFromStored(message: StoredMessage): ChatBubble {
     dataAsOf: null,
     messageId: message.role === "assistant" ? message.id : null,
     disclaimers: [],
+    charts: message.charts,
     createdAt: message.created_at,
     feedback: message.feedback,
     stopped: false,
@@ -364,6 +384,43 @@ function citationsOf(value: unknown): Citation[] {
         price_m: typeof row.price_m === "number" ? row.price_m : null,
       },
     ];
+  });
+}
+
+function rowsOf(value: unknown): Record<string, unknown>[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter((item): item is Record<string, unknown> => item !== null && typeof item === "object");
+}
+
+function chartsOf(value: unknown): Chart[] {
+  return rowsOf(value).flatMap((row) => {
+    if (row.kind !== "line" && row.kind !== "fixtures") return [];
+    const labels = stringsOf(row.labels);
+    const chart: Chart = {
+      kind: row.kind,
+      title: stringOf(row.title),
+      unit: stringOf(row.unit),
+      labels,
+      series: rowsOf(row.series).map((line) => ({
+        name: stringOf(line.name),
+        team: typeof line.team === "string" ? line.team : null,
+        values: Array.isArray(line.values) ? line.values.map(numberOf) : [],
+      })),
+      rows: rowsOf(row.rows).map((club) => ({
+        name: stringOf(club.name),
+        cells: Array.isArray(club.cells) ? club.cells.map(matchesOf) : [],
+      })),
+    };
+    const drawn = chart.kind === "line" ? chart.series.length : chart.rows.length;
+    return labels.length > 0 && drawn > 0 ? [chart] : [];
+  });
+}
+
+function matchesOf(value: unknown): ChartMatch[] {
+  return rowsOf(value).flatMap((match) => {
+    const fdr = numberOf(match.fdr);
+    if (fdr == null || typeof match.opponent !== "string") return [];
+    return [{ opponent: match.opponent, home: match.home === true, fdr }];
   });
 }
 

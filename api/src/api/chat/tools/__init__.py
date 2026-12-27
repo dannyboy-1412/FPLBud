@@ -8,6 +8,7 @@ from typing import Any
 
 from api.chat.tools.analysis import analyse_player
 from api.chat.tools.captain import get_captain_options
+from api.chat.tools.chart import show_chart
 from api.chat.tools.common import limit_queries
 from api.chat.tools.compare import compare_players
 from api.chat.tools.fixtures import get_fixtures
@@ -16,9 +17,12 @@ from api.chat.tools.head_to_head import get_head_to_head
 from api.chat.tools.insights import get_insights
 from api.chat.tools.leaders import rank_players
 from api.chat.tools.lineup import get_best_lineup
+from api.chat.tools.link import read_link
+from api.chat.tools.live import get_live_gameweek
 from api.chat.tools.market import get_market_movers
 from api.chat.tools.my_team import get_my_team
 from api.chat.tools.news import search_news
+from api.chat.tools.past_chats import search_past_chats
 from api.chat.tools.player import get_player
 from api.chat.tools.preference import save_preference
 from api.chat.tools.record import get_player_record
@@ -68,6 +72,10 @@ def tool_set() -> list[BoundTool]:
         load_skill,
         calculate,
         search_news,
+        get_live_gameweek,
+        read_link,
+        search_past_chats,
+        show_chart,
     ]
 
 
@@ -80,7 +88,7 @@ def build_registry(
     tools = [
         tool
         for tool in tool_set()
-        if settings.chat_web_search_enabled or tool.name != search_news.name
+        if settings.chat_web_search_enabled or tool.name not in {search_news.name, read_link.name}
     ]
     return ToolRegistry(
         tools,

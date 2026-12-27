@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from pydantic import BaseModel
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 
@@ -14,14 +15,16 @@ from api.chat import runtime as runtime_mod
 from api.chat.auth_dep import chat_user
 from api.chat.runtime import ChatRuntime
 from api.chat.sse import frames
+from api.chat.tools.common import NoArgs
 from api.limiter import limiter
 from api.routers import chat
 from fplcore.chat.events import DoneEvent
 from fplcore.chat.guard import IdentityFinaliser
 from fplcore.chat.model import LlmError
 from fplcore.chat.prompt import ContextView
-from fplcore.chat.registry import ToolRegistry, null_connection
-from fplcore.chat.testing import ScriptedLlm, text_turn
+from fplcore.chat.registry import BoundTool, ToolRegistry, null_connection
+from fplcore.chat.testing import ScriptedLlm, text_turn, tool_turn
+from fplcore.chat.types import ToolContext, ToolResult, failure
 from fplcore.settings import Settings
 
 THREAD = "11111111-1111-1111-1111-111111111111"
@@ -30,6 +33,9 @@ THREAD = "11111111-1111-1111-1111-111111111111"
 class Conn:
     def execute(self, *_args: object, **_kwargs: object) -> "Conn":
         return self
+
+    def fetchall(self) -> list[dict[str, object]]:
+        return []
 
     def commit(self) -> None:
         return None
@@ -181,6 +187,65 @@ def test_replay_does_not_call_the_model(monkeypatch: pytest.MonkeyPatch) -> None
     names = [name for name, _payload in _parse(response.text)]
     assert names == ["turn.start", "message.final", "usage", "done"]
     assert script.seen == []
+
+
+CHART = {
+    "kind": "line",
+    "title": "FPL points by gameweek",
+    "unit": "points",
+    "labels": ["GW 1", "GW 2"],
+    "series": [{"name": "Haaland", "team": "MCI", "values": [2.0, 13.0]}],
+    "rows": [],
+}
+
+
+@pytest.mark.parametrize(("client_name", "drawn"), [("web", [CHART]), ("tui", [])])
+def test_a_chart_reaches_the_web_app_only(
+    monkeypatch: pytest.MonkeyPatch, client_name: str, drawn: list[dict]
+) -> None:
+    seen: list[ToolContext] = []
+
+    def draw(ctx: ToolContext, args: BaseModel, conn: object) -> ToolResult:
+        del args, conn
+        seen.append(ctx)
+        if not ctx.draws_charts:
+            return failure("UNAVAILABLE", "No charts here.")
+        return ToolResult(ok=True, data={"chart": CHART})
+
+    script = ScriptedLlm([tool_turn(("c1", "show_chart", {})), text_turn("Here it is.")])
+    runtime, _opens, _script = _wire(monkeypatch, _start, llm=script)
+    runtime.tools = ToolRegistry([BoundTool("show_chart", "Draw.", NoArgs, draw)], open_conn=null_connection)
+    with TestClient(_app(runtime)) as client:
+        response = client.post(
+            f"/chat/threads/{THREAD}/messages",
+            json={"text": f"Chart https://www.bbc.co.uk/{client_name} please", "client_msg_id": f"m-{client_name}"},
+            headers={**_auth(f"chart-{client_name}-aaaaaa"), "X-FPLBud-Client": client_name},
+        )
+    final = next(payload for name, payload in _parse(response.text) if name == "message.final")
+    assert final["charts"] == drawn
+    # The model is told a link is there, never its address.
+    assert seen[0].links == [f"https://www.bbc.co.uk/{client_name}"]
+    assert "https://" not in str([message.content for message in script.seen[0] if message.role == "user"])
+
+
+def test_a_reopened_chat_shows_its_charts(monkeypatch: pytest.MonkeyPatch) -> None:
+    runtime, _opens, _script = _wire(monkeypatch, _start)
+    row = {"turn_id": 4, "citations": [], "feedback": None, "created_at": None}
+    monkeypatch.setattr(chat.chat_repo, "latest_turn", lambda *_a, **_k: None)
+    monkeypatch.setattr(
+        chat.chat_repo,
+        "visible_messages",
+        lambda *_a, **_k: [
+            {**row, "id": 1, "role": "user", "content": "Chart?"},
+            {**row, "id": 2, "role": "assistant", "content": "Here."},
+            {**row, "id": 3, "role": "assistant", "content": "Older.", "turn_id": None},
+        ],
+    )
+    saved = json.dumps({"ok": True, "data": {"chart": CHART}})
+    monkeypatch.setattr(chat.chat_repo, "chart_results", lambda *_a, **_k: [{"turn_id": 4, "content": saved}])
+    with TestClient(_app(runtime)) as client:
+        body = client.get(f"/chat/threads/{THREAD}", headers=_auth("reopen-chart-aaaa")).json()
+    assert [message["charts"] for message in body["messages"]] == [[], [CHART], []]
 
 
 def test_provider_error_then_done(monkeypatch: pytest.MonkeyPatch) -> None:

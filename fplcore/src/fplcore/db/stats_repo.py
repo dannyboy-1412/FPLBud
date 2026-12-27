@@ -317,6 +317,63 @@ def player_match_rows(
     return [dict(row) for row in conn.execute(sql, params)]
 
 
+# Column and table for each figure a chart can show. The xG columns only cover the latest rounds, because
+# player_gameweek_stats is pruned.
+_ROUND_VALUES = {
+    "points": ("total_points", "player_match_points"),
+    "minutes": ("minutes", "player_match_points"),
+    "xg": ("expected_goals", "player_gameweek_stats"),
+    "xa": ("expected_assists", "player_gameweek_stats"),
+    "xgi": ("expected_goal_involvements", "player_gameweek_stats"),
+}
+
+
+def round_values(conn: Connection, season: str, player_ids: list[int], figure: str) -> dict[int, dict[int, float]]:
+    """One figure per player per finished gameweek, a double added up. A gameweek with no match is left out.
+
+    FPL lists a match before it is played, with zeros, so an unfinished gameweek would show false blanks.
+    The nightly sync skips players whose minutes have not changed, so an injured player's zeros are not stored.
+    Those are filled in here, for gameweeks after the last stored one in which the club did play.
+    """
+    column, table = _ROUND_VALUES[figure]
+    rows = conn.execute(
+        f"""
+        select s.player_id, s.round, sum(s.{column}) as value
+          from {table} s
+          join gameweeks g on g.season_id = s.season_id and g.id = s.round and g.finished
+         where s.season_id = %s and s.player_id = any(%s)
+         group by s.player_id, s.round
+        """,
+        [season, player_ids],
+    ).fetchall()
+    found: dict[int, dict[int, float]] = {}
+    for row in map(dict, rows):
+        found.setdefault(int(row["player_id"]), {})[int(row["round"])] = round(float(row["value"]), 2)
+    missed = conn.execute(
+        f"""
+        select p.id, g.id as round
+          from players p
+          join gameweeks g on g.season_id = p.season_id and g.finished
+         where p.season_id = %(season)s and p.id = any(%(ids)s)
+           -- Synced and unchanged since, so every later match was missed. Otherwise the sync is only behind.
+           and p.minutes > 0 and p.history_minutes = p.minutes
+           and g.id >= (select min(round) from {table} where season_id = %(season)s)
+           and g.id > coalesce(
+               (select max(s.round) from {table} s where s.season_id = p.season_id and s.player_id = p.id), 0
+           )
+           and exists (
+               select 1 from fixtures f
+                where f.season_id = p.season_id and f.event = g.id and f.finished
+                  and p.team_id in (f.team_h, f.team_a)
+           )
+        """,
+        {"season": season, "ids": player_ids},
+    ).fetchall()
+    for row in map(dict, missed):
+        found.setdefault(int(row["id"]), {})[int(row["round"])] = 0.0
+    return found
+
+
 def player_round_points(
     conn: Connection, player_ids: list[int], rounds: list[int]
 ) -> dict[tuple[int, int], int]:

@@ -25,6 +25,11 @@
   --fdr-3: #8fb89e;
   --fdr-4: #3c5a49;
   --fdr-5: #10241a;
+  /* Lines in a chart, in this fixed order. Checked for colour-blind readers on both papers. */
+  --series-1: #257de0;
+  --series-2: #d9381e;
+  --series-3: #00a07f;
+  --series-4: #b8860b;
   --ease: cubic-bezier(0.2, 0, 0, 1);
   --radius-control: 10px;
   --radius-card: 16px;
@@ -59,6 +64,10 @@
   --fdr-3: #3d5c4a;
   --fdr-4: #b7d0c0;
   --fdr-5: #e7f6ec;
+  --series-1: #338ced;
+  --series-2: #f0553a;
+  --series-3: #00a888;
+  --series-4: #d28e05;
 }
 
 @theme inline {
@@ -1865,6 +1874,49 @@ a.section-tab:hover { color: var(--ink); }
 .chat-chip-price {
   font-variant-numeric: tabular-nums lining-nums;
 }
+
+.chat-chart { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; min-width: 0; margin: 6px 0 2px; }
+.chat-chart figcaption { font-size: 0.875rem; font-weight: 600; line-height: 1.4; }
+.series-1 { --series: var(--series-1); }
+.series-2 { --series: var(--series-2); }
+.series-3 { --series: var(--series-3); }
+.series-4 { --series: var(--series-4); }
+.chat-chart-legend { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 0; padding: 0; list-style: none; font-size: 0.8125rem; line-height: 1.4; }
+.chat-chart-legend li { display: flex; align-items: center; gap: 6px; }
+.chart-team { color: var(--ink-soft); }
+.chart-key { flex: none; width: 14px; height: 2px; border-radius: 2px; background: var(--series); }
+.chat-chart-plot { position: relative; height: 220px; border-radius: 6px; touch-action: pan-y; }
+.chat-chart-plot svg { position: absolute; inset: 0; overflow: visible; }
+.chart-grid { stroke: var(--rule); stroke-width: 1; }
+.chart-cross { stroke: var(--ink-faint); stroke-width: 1; }
+.chart-axis { fill: var(--ink-soft); font-size: 0.75rem; font-variant-numeric: tabular-nums lining-nums; }
+.chart-line { fill: none; stroke: var(--series); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.chart-dot { fill: var(--series); stroke: var(--paper); stroke-width: 2; paint-order: stroke; }
+.chat-chart-tip {
+  position: absolute;
+  top: 8px;
+  display: grid;
+  gap: 2px;
+  padding: 8px 10px;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-control);
+  background: var(--paper-bright);
+  font-size: 0.8125rem;
+  line-height: 1.4;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.chat-chart-tip > span { color: var(--ink-soft); }
+.chat-chart-tip p { display: flex; align-items: center; gap: 6px; margin: 0; color: var(--ink-soft); }
+.chat-chart-tip strong { color: var(--ink); font-variant-numeric: tabular-nums lining-nums; }
+.chat-chart-scroll { overflow-x: auto; }
+.chat-chart-table { border-collapse: collapse; font-size: 0.8125rem; line-height: 1.4; font-variant-numeric: tabular-nums lining-nums; }
+.chat-chart-table th, .chat-chart-table td { padding: 5px 10px 5px 0; border-bottom: 1px solid var(--rule); text-align: left; white-space: nowrap; }
+.chat-chart-table thead th { color: var(--ink-soft); font-weight: 500; }
+.chat-chart-table tbody th { font-weight: 600; }
+.is-fixtures td .fixture-chip { display: block; width: fit-content; }
+.is-fixtures td .fixture-chip + .fixture-chip { margin-top: 3px; }
+.is-fixtures small { font-size: 0.6875rem; font-weight: 500; }
 
 .chat-footnotes {
   display: grid;

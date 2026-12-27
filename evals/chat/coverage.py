@@ -102,6 +102,18 @@ def coverage_cases() -> list[dict[str, Any]]:
             "no_forecast": True,
         },
         {
+            "id": "fixture-chart",
+            "question": "Show me Arsenal and Chelsea's next five gameweeks of fixtures in a chart",
+            "tools_all": ["show_chart"],
+            "tools_forbidden": ["evaluate_transfers"],
+        },
+        {
+            "id": "earlier-chat",
+            "question": "What did you tell me about Isak last week?",
+            "tools_all": ["search_past_chats"],
+            "tools_forbidden": ["evaluate_transfers"],
+        },
+        {
             "id": "old-season",
             "question": "What was Newcastle's away record in the 2019/20 season?",
             "tools_forbidden": ["evaluate_transfers"],

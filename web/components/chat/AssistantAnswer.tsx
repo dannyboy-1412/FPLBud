@@ -1,4 +1,5 @@
 import { AnswerActions } from "@/components/chat/AnswerActions";
+import { AnswerChart } from "@/components/chat/AnswerChart";
 import { SafeMarkdown } from "@/components/chat/SafeMarkdown";
 import { SourcesLedger } from "@/components/chat/SourcesLedger";
 import { clockTime, londonStamp } from "@/components/chat/stamps";
@@ -53,6 +54,9 @@ export function AssistantAnswer({
       <DeskByline createdAt={message.createdAt} stopped={message.stopped} />
       <Checked message={message} />
       {message.text ? <SafeMarkdown text={message.text} citations={message.citations} /> : null}
+      {message.charts.map((chart, index) => (
+        <AnswerChart key={index} chart={chart} />
+      ))}
       {message.disclaimers.length > 0 || message.dataAsOf ? (
         <footer className="chat-footnotes">
           {message.disclaimers.map((line) => (

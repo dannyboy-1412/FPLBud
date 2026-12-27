@@ -141,7 +141,7 @@ def replace_context(
 def visible_messages(conn: Connection, thread_id: str) -> list[dict[str, Any]]:
     rows = conn.execute(
         """
-        select id, role, content, citations, feedback, created_at, seq
+        select id, turn_id, role, content, citations, feedback, created_at, seq
           from chat_messages
          where thread_id = %s
            and role in ('user', 'assistant')
@@ -149,6 +149,85 @@ def visible_messages(conn: Connection, thread_id: str) -> list[dict[str, Any]]:
          order by seq
         """,
         [thread_id],
+    ).fetchall()
+    return [_mapped(row) for row in rows]
+
+
+def chart_results(conn: Connection, thread_id: str, *, turn_id: int | None = None) -> list[dict[str, Any]]:
+    """Saved show_chart results in a thread, or in one turn of it, oldest first."""
+    rows = conn.execute(
+        """
+        select result.turn_id, result.content
+          from chat_messages result
+         where result.thread_id = %(thread)s
+           and result.role = 'tool'
+           and (%(turn)s::bigint is null or result.turn_id = %(turn)s)
+           and exists (
+               select 1
+                 from chat_messages asked,
+                      jsonb_array_elements(
+                          case when jsonb_typeof(asked.tool_calls) = 'array' then asked.tool_calls else '[]' end
+                      ) as call
+                where asked.thread_id = result.thread_id
+                  and asked.turn_id = result.turn_id
+                  and asked.role = 'assistant'
+                  and call ->> 'name' = 'show_chart'
+                  and call ->> 'id' = result.tool_call_id
+           )
+         order by result.seq
+        """,
+        {"thread": thread_id, "turn": turn_id},
+    ).fetchall()
+    return [_mapped(row) for row in rows]
+
+
+def search_past_answers(
+    conn: Connection,
+    user_id: str,
+    *,
+    words: list[str],
+    exclude_thread: str | None,
+    days: int | None,
+    limit: int,
+) -> list[dict[str, Any]]:
+    """A user's questions and answers from other threads. Best match first, or newest first without words.
+
+    Any word can match, so "Isak transfer plan" still finds a chat that only names Isak. Only this user's
+    threads are read, and those are pruned, so no text index is needed.
+    """
+    rows = conn.execute(
+        """
+        with mine as (
+            select t.title, asked.content as question, answer.content as answer, asked.created_at as asked_at,
+                   setweight(to_tsvector('english', coalesce(t.title, '')), 'A')
+                   || setweight(to_tsvector('english', asked.content), 'A')
+                   || setweight(to_tsvector('english', answer.content), 'B') as body
+              from chat_threads t
+              join chat_messages answer
+                on answer.thread_id = t.id and answer.role = 'assistant' and answer.tool_calls is null
+              join chat_messages asked
+                on asked.thread_id = t.id and asked.role = 'user' and asked.turn_id = answer.turn_id
+             where t.user_id = %(user)s
+               and t.archived_at is null
+               and (%(skip)s::uuid is null or t.id <> %(skip)s::uuid)
+               and (%(days)s::int is null or asked.created_at > now() - make_interval(days => %(days)s::int))
+        ), wanted as (
+            select to_tsquery('english', %(query)s) as query
+        )
+        select title, question, answer, asked_at
+          from mine, wanted
+         where %(query)s = '' or body @@ query
+         order by ts_rank(body, query) desc, asked_at desc
+         limit %(limit)s
+        """,
+        {
+            "user": user_id,
+            "skip": exclude_thread,
+            "days": days,
+            # Letters and digits only, so nothing in a search can be read as query syntax.
+            "query": " | ".join(word for word in words if word.isalnum()),
+            "limit": limit,
+        },
     ).fetchall()
     return [_mapped(row) for row in rows]
 

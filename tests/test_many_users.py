@@ -90,10 +90,31 @@ def world() -> str:
     return url
 
 
+class TrackedPool(ConnectionPool):
+    """Knows which connections are checked out.
+
+    `pool_available == pool_size` cannot tell: `pool_size` also counts a connection still being opened.
+    """
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        self.held: set[psycopg.Connection[Any]] = set()
+        super().__init__(*args, **kwargs)
+
+    def getconn(self, timeout: float | None = None) -> psycopg.Connection[Any]:
+        conn = super().getconn(timeout)
+        self.held.add(conn)
+        return conn
+
+    def putconn(self, conn: psycopg.Connection[Any]) -> None:
+        # Before the return, because another thread may be given the connection straight after it.
+        self.held.discard(conn)
+        super().putconn(conn)
+
+
 @pytest.fixture
-def pool(world: str) -> Iterator[ConnectionPool]:
+def pool(world: str) -> Iterator[TrackedPool]:
     # A lock wait on the event loop would hang the test, so make it an error.
-    with ConnectionPool(
+    with TrackedPool(
         world + "&options=-c%20lock_timeout%3D3000",
         min_size=1,
         max_size=4,
@@ -425,7 +446,7 @@ async def test_agent_runs_ask_the_model_at_the_same_time(monkeypatch: pytest.Mon
 
 @pytest.mark.db
 async def test_suggestions_hold_no_connection_while_the_lineup_is_worked_out(
-    monkeypatch: pytest.MonkeyPatch, pool: ConnectionPool
+    monkeypatch: pytest.MonkeyPatch, pool: TrackedPool
 ) -> None:
     with pool.connection() as conn:
         snapshot = _snapshot(conn)
@@ -446,8 +467,7 @@ async def test_suggestions_hold_no_connection_while_the_lineup_is_worked_out(
     async with _client(_app(pool)) as client:
         asked = asyncio.create_task(client.post("/me/suggested-xi", headers=_token(USER_ID)))
         assert await asyncio.to_thread(waiting.wait, 10)
-        usage = pool.get_stats()
-        assert usage["pool_available"] == usage["pool_size"]
+        assert not pool.held
         answer.set()
         reply = await asked
     assert reply.status_code == 200, reply.text
@@ -484,7 +504,7 @@ async def test_guest_plan_and_status(monkeypatch: pytest.MonkeyPatch, pool: Conn
 
 @pytest.mark.db
 async def test_stats_and_transfers_work_on_short_connections(
-    monkeypatch: pytest.MonkeyPatch, pool: ConnectionPool
+    monkeypatch: pytest.MonkeyPatch, pool: TrackedPool
 ) -> None:
     with pool.connection() as conn:
         snapshot = _snapshot(conn)
@@ -506,8 +526,7 @@ async def test_stats_and_transfers_work_on_short_connections(
             pass
 
         async def entry_picks(self, entry_id: int, event: int) -> PicksPayload:
-            stats_now = pool.get_stats()
-            assert stats_now["pool_available"] == stats_now["pool_size"]
+            assert not pool.held
             asked.append(event)
             return PicksPayload.model_validate({"picks": picks, "active_chip": None, "entry_history": weeks[0]})
 

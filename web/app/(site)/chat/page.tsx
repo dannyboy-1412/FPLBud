@@ -74,14 +74,17 @@ function DeskNotice({ kicker, title, body }: { kicker: string; title: string; bo
 
 function ChatFallback() {
   return (
-    <div className="chat-workspace" aria-hidden>
-      <div className="chat-rail">
-        <div className="skeleton h-11" />
-        <div className="skeleton mt-4 h-7" />
-        <div className="skeleton mt-2 h-7" />
+    <div className="chat-workspace has-rail" aria-hidden>
+      <div className="chat-rail-slot">
+        <div className="chat-rail">
+          <div className="skeleton h-9" />
+          <div className="skeleton h-10" />
+          <div className="skeleton mt-4 h-7" />
+          <div className="skeleton h-7" />
+        </div>
       </div>
       <div className="chat-stage">
-        <div className="skeleton mt-5 h-7 w-2/5 max-w-xs" />
+        <div className="skeleton mx-auto mt-3 h-6 w-2/5 max-w-xs" />
       </div>
     </div>
   );

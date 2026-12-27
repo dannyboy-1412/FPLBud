@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { ArrowDown, Chats } from "@phosphor-icons/react";
+import { ArrowDown, Chats, NotePencil } from "@phosphor-icons/react";
 import { AssistantAnswer } from "@/components/chat/AssistantAnswer";
 import { EmptyBriefing } from "@/components/chat/EmptyBriefing";
 import { LiveAnswer } from "@/components/chat/LiveAnswer";
@@ -20,6 +20,7 @@ export function Conversation({
   teamPromise,
   onRetry,
   onOpenNotebook,
+  onNew,
 }: {
   title: string;
   bubbles: ChatBubble[];
@@ -30,6 +31,8 @@ export function Conversation({
   teamPromise: Promise<BriefingSquad | null>;
   onRetry: () => void;
   onOpenNotebook: (() => void) | null;
+  /** Set where the sidebar, which has its own button, is out of sight. */
+  onNew: (() => void) | null;
 }) {
   const scrollerRef = useRef<HTMLDivElement>(null);
   const stickRef = useRef(true);
@@ -39,6 +42,24 @@ export function Conversation({
   const canRetry = bubbles.some((message) => message.role === "user");
   const showTop = !showBriefing || onOpenNotebook != null;
   const latestAssistant = showLive ? -1 : findLastAssistant(bubbles);
+
+  // Your own question always comes into view, even when you had scrolled up to read.
+  useEffect(() => {
+    if (bubbles[bubbles.length - 1]?.role !== "user") return;
+    stickRef.current = true;
+    setAway(false);
+  }, [bubbles]);
+
+  // Resizing the sidebar or a growing question reflows the text, which would move the latest line away.
+  useEffect(() => {
+    const el = scrollerRef.current;
+    if (!el) return;
+    const observer = new ResizeObserver(() => {
+      if (stickRef.current) el.scrollTop = el.scrollHeight;
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
 
   useEffect(() => {
     const el = scrollerRef.current;
@@ -74,26 +95,37 @@ export function Conversation({
               Chats
             </button>
           ) : null}
-          {showBriefing ? null : <h1 className="chat-title">{title}</h1>}
+          {showBriefing ? null : (
+            <h1 className="chat-title" title={title}>
+              {title}
+            </h1>
+          )}
+          {onNew ? (
+            <button type="button" className="chat-notebook chat-top-new" aria-label="New chat" onClick={onNew}>
+              <NotePencil size={18} weight="bold" />
+            </button>
+          ) : null}
         </header>
       ) : null}
-      <div className="chat-scroll" ref={scrollerRef} onScroll={onScroll}>
-        <div className="chat-stream">
-          {showBriefing ? <EmptyBriefing teamPromise={teamPromise} event={event} missing={missing} /> : null}
-          {bubbles.map((message, index) =>
-            message.role === "user" ? (
-              <UserNote key={`${message.role}-${message.createdAt}-${index}`} message={message} arrive={index === bubbles.length - 1} />
-            ) : (
-              <AssistantAnswer
-                key={`${message.role}-${message.messageId ?? index}`}
-                message={message}
-                latest={index === latestAssistant}
-                arrive={index === bubbles.length - 1}
-              />
-            ),
-          )}
-          {showLive ? <LiveAnswer live={live} busy={busy} onRetry={canRetry ? onRetry : null} /> : null}
-          {live.proposal ? <ProposalCard proposal={live.proposal} /> : null}
+      <div className="chat-scroll-area">
+        <div className="chat-scroll" ref={scrollerRef} onScroll={onScroll}>
+          <div className="chat-stream">
+            {showBriefing ? <EmptyBriefing teamPromise={teamPromise} event={event} missing={missing} /> : null}
+            {bubbles.map((message, index) =>
+              message.role === "user" ? (
+                <UserNote key={`${message.role}-${message.createdAt}-${index}`} message={message} arrive={index === bubbles.length - 1} />
+              ) : (
+                <AssistantAnswer
+                  key={`${message.role}-${message.messageId ?? index}`}
+                  message={message}
+                  latest={index === latestAssistant}
+                  arrive={index === bubbles.length - 1}
+                />
+              ),
+            )}
+            {showLive ? <LiveAnswer live={live} busy={busy} onRetry={canRetry ? onRetry : null} /> : null}
+            {live.proposal ? <ProposalCard proposal={live.proposal} /> : null}
+          </div>
         </div>
         {away ? (
           <button type="button" className="chat-jump" aria-label="Jump to latest" onClick={jump}>

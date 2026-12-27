@@ -20,7 +20,7 @@ from psycopg_pool import ConnectionPool
 from api.chat.context import build_context
 from api.chat.history import charts_from, prompt_messages, rows_for_round
 from api.chat.live import LiveTurn, LiveTurns
-from api.chat.mentions import apply_mentions
+from api.chat.mentions import add_clock, apply_mentions
 from api.chat.tools import build_registry
 from api.services import refresh_published_squad
 from fplcore import constants
@@ -475,7 +475,8 @@ class ChatRuntime:
         cache = TurnCache()
         token = activate_cache(cache)
         try:
-            view = build_context(conn, user_id, now=datetime.now(UTC))
+            now = datetime.now(UTC)
+            view = build_context(conn, user_id, now=now)
             history, links = number_history(chat_repo.model_messages(conn, thread_id))
             # The model reads links by number. The address stays in the saved message, for the user.
             asked = number_links(text, links)
@@ -500,6 +501,7 @@ class ChatRuntime:
             _stamp_version(conn, int(claim["turn_id"]), view.data_version)
             if not messages or messages[-1].role != "user" or messages[-1].content != asked:
                 messages.append(Message(role="user", content=asked))
+            add_clock(messages, now)
             apply_mentions(conn, asked, view, messages)
         finally:
             reset_cache(token)

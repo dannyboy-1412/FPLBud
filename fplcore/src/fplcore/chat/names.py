@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from collections.abc import Container
 from dataclasses import dataclass
 
 NICKNAMES = {
@@ -85,12 +86,16 @@ class NameRecord:
     team: str
     position: str
     price_m: float
+    minutes: int = 0
+    owned: float = 0.0
 
 
 @dataclass(frozen=True)
 class Mentioned:
     line: str
     resolved: dict[int, str]
+    # The players an unclear name could mean, so the question back can name them.
+    options: dict[int, str]
 
 
 _LETTER = str.maketrans(
@@ -108,7 +113,7 @@ _LETTER = str.maketrans(
 def fold(text: str) -> str:
     decomposed = unicodedata.normalize("NFKD", text.casefold().translate(_LETTER))
     stripped = "".join(char for char in decomposed if not unicodedata.combining(char))
-    return stripped.replace("-", " ")
+    return " ".join(stripped.replace("-", " ").replace(".", " ").split())
 
 
 def match_query(query: str, players: list[NameRecord]) -> list[NameRecord]:
@@ -131,18 +136,52 @@ def match_query(query: str, players: list[NameRecord]) -> list[NameRecord]:
     return found
 
 
-def mentioned_in(text: str, players: list[NameRecord]) -> Mentioned:
+# How far ahead of a namesake a player must be before a bare surname means him.
+_CLEARLY_MORE = 4
+# How many players an unclear name is offered as.
+_OPTIONS = 4
+
+
+def likeliest(players: list[NameRecord], squad: Container[int] = ()) -> NameRecord | None:
+    """The one a manager means by a shared surname, or None when it is a real question.
+
+    That is the one in their squad, or else one who plays while the others hardly do and is owned far more.
+    """
+    mine = [player for player in players if player.player_id in squad]
+    if len(mine) == 1:
+        return mine[0]
+    first, *others = sorted(players, key=lambda player: (player.minutes, player.owned), reverse=True)
+    if first.minutes and all(
+        first.minutes >= _CLEARLY_MORE * other.minutes and first.owned >= _CLEARLY_MORE * other.owned
+        for other in others
+    ):
+        return first
+    return None
+
+
+def _named_exactly(phrase: str, players: list[NameRecord]) -> NameRecord | None:
+    """The only one of several whose FPL name is what was typed."""
+    exact = [player for player in players if fold(player.web_name) == phrase]
+    return exact[0] if len(exact) == 1 else None
+
+
+def mentioned_in(text: str, players: list[NameRecord], squad: Container[int] = ()) -> Mentioned:
     """Resolved ids and any surname that matches more than one player."""
     phrases = _phrases(text)
     index = _index(players)
     resolved: dict[int, NameRecord] = {}
     order: list[int] = []
     ambiguous: list[tuple[str, list[NameRecord]]] = []
+    assumed: dict[int, list[NameRecord]] = {}
     used: list[str] = []
     for display, phrase in sorted(phrases, key=lambda item: len(item[1]), reverse=True):
         if _covered(phrase, used):
             continue
         hits = _unique(index.get(phrase, []))
+        meant = (likeliest(hits, squad) or _named_exactly(phrase, hits)) if len(hits) > 1 else None
+        if meant is not None:
+            assumed[meant.player_id] = [player for player in hits if player is not meant]
+            hits = [meant]
         if len(hits) == 1:
             player = hits[0]
             if player.player_id not in resolved:
@@ -151,10 +190,11 @@ def mentioned_in(text: str, players: list[NameRecord]) -> Mentioned:
             used.append(phrase)
             continue
         if len(hits) > 1:
-            ambiguous.append((display, hits))
+            ambiguous.append((display, sorted(hits, key=lambda player: player.minutes, reverse=True)))
             used.append(phrase)
-    line = _render([resolved[player_id] for player_id in order], ambiguous)
-    return Mentioned(line, {player_id: resolved[player_id].web_name for player_id in order})
+    line = _render([resolved[player_id] for player_id in order], ambiguous, assumed)
+    options = {player.player_id: player.web_name for _, group in ambiguous for player in group[:_OPTIONS]}
+    return Mentioned(line, {player_id: resolved[player_id].web_name for player_id in order}, options)
 
 
 def insert_mentioned(context: str, line: str) -> str:
@@ -173,7 +213,14 @@ def _query_hit(needle: str, fields: list[str]) -> bool:
 
 def _fields(player: NameRecord) -> list[str]:
     full = fold(f"{player.first_name} {player.second_name}")
-    return [fold(player.web_name), fold(player.second_name), full]
+    fields = [fold(player.web_name), fold(player.second_name), full]
+    first, last = fold(player.first_name).split(), fold(player.second_name).split()
+    if len(last) > 1:
+        # FPL's "Bruno Borges Fernandes" is Bruno Fernandes, or just Fernandes, to everybody else.
+        fields.append(last[-1])
+        if first:
+            fields.append(f"{first[0]} {last[-1]}")
+    return fields
 
 
 def _index(players: list[NameRecord]) -> dict[str, list[NameRecord]]:
@@ -218,13 +265,21 @@ def _unique(players: list[NameRecord]) -> list[NameRecord]:
     return unique
 
 
-def _render(resolved: list[NameRecord], ambiguous: list[tuple[str, list[NameRecord]]]) -> str:
-    parts = [
-        f"{player.player_id} {player.web_name} {player.team} {player.position} £{player.price_m:.1f}m"
-        for player in resolved
-    ]
+def _render(
+    resolved: list[NameRecord],
+    ambiguous: list[tuple[str, list[NameRecord]]],
+    assumed: dict[int, list[NameRecord]],
+) -> str:
+    parts = []
+    for player in resolved:
+        part = f"{player.player_id} {player.web_name} {player.team} {player.position} £{player.price_m:.1f}m"
+        others = ", ".join(f"{other.player_id} {other.team}" for other in assumed.get(player.player_id, [])[:4])
+        parts.append(f"{part} (assumed, namesakes: {others})" if others else part)
     for label, group in ambiguous:
-        bits = ", ".join(f"{player.player_id} {player.team}" for player in group[:4])
+        bits = ", ".join(
+            f"{player.player_id} {player.first_name} {player.second_name} {player.team} {player.position}"
+            for player in group[:_OPTIONS]
+        )
         parts.append(f'AMBIGUOUS "{label}": {bits}')
     if not parts:
         return ""

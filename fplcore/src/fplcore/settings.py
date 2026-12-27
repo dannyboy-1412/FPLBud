@@ -89,7 +89,7 @@ class Settings(BaseSettings):
     chat_turn_hard_stop_seconds: float = 240
     # Longest silence on the model connection before the call counts as dead.
     chat_model_silence_seconds: float = 60
-    chat_max_output_tokens: int = 6000
+    chat_max_output_tokens: int = 9000
     chat_turn_input_token_cap: int = 400_000
     chat_max_input_chars: int = 1500
     chat_history_token_budget: int = 16_000

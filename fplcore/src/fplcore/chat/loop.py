@@ -122,6 +122,7 @@ def tool_label(name: str, arguments: dict[str, Any] | None) -> str:
         "calculate": "Running the numbers",
         "search_news": "Searching the latest news",
         "get_live_gameweek": "Checking live scores",
+        "get_my_season": "Checking your season",
         "read_link": "Reading your link",
         "search_past_chats": "Looking through your earlier chats",
         "show_chart": "Drawing a chart",

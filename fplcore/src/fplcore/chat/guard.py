@@ -6,6 +6,7 @@ from typing import Any
 
 from fplcore.chat.events import Citation
 from fplcore.chat.types import Corpus, GroundingState
+from fplcore.constants import SECOND_HALF_START
 
 _CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\u200b-\u200f\u202a-\u202e\u2066-\u2069]")
 _URL = re.compile(r"(?:https?://|www\.)\S+", re.IGNORECASE)
@@ -35,6 +36,12 @@ _FORECAST = re.compile(
 )
 _PERCENT = re.compile(r"(\d+(?:\.\d+)?)\s*%")
 _GW = re.compile(r"\bGW\s*(\d{1,2})\b", re.IGNORECASE)
+# "GW19", "gameweek 19" and the ends of "gameweeks 19-22", as a user or a rule card would write them.
+_NAMED_GWS = re.compile(r"\b(?:GWs?|gameweeks?)\s*(\d{1,2})(?:\s*(?:-|–|to|and|or|,)\s*(\d{1,2}))?\b", re.IGNORECASE)
+# "GW18-22" is a run of gameweeks. "GW16 - 2-1" is a gameweek and then a score.
+_GW_RUN = re.compile(r"\b(?:GWs?|gameweeks?)\s*(\d{1,2})\s*[-–]\s*(\d{1,2})\b(?!\s*[-–]\s*\d)", re.IGNORECASE)
+# The season's own landmarks: the chip halves and the last gameweek. The rules in the prompt name them.
+_SEASON_GWS = frozenset({SECOND_HALF_START - 1, SECOND_HALF_START, 38})
 _RESULT = re.compile(
     r"(?<!\d)(?<!\d[-–])(\d{1,2})\s*[-–]\s*(\d{1,2})(?:\s*[-–]\s*(\d{1,2}))?(?!\s*[-–]\s*\d)(?!\d)"
 )
@@ -394,6 +401,10 @@ def grounding_check(text: str, corpus: Corpus, *, names_by_id: dict[int, str] | 
         if int(match.group(1)) not in corpus.gws:
             flags.append(GroundingFlag("gameweek", match.group(0)))
             hard = True
+    for match in _GW_RUN.finditer(rewritten):
+        if _is_run(match) and int(match.group(2)) not in corpus.gws:
+            flags.append(GroundingFlag("gameweek", match.group(0)))
+            hard = True
     if corpus.scores:
         for token in score_tokens(rewritten):
             if token not in corpus.scores:
@@ -428,11 +439,18 @@ def without_forecasts(text: str) -> str:
     return "".join(sentence + space for sentence, space in pairs if not _FORECAST.search(sentence)).strip()
 
 
+def _is_run(match: re.Match[str]) -> bool:
+    return int(match.group(1)) < int(match.group(2))
+
+
 def score_tokens(text: str) -> list[str]:
-    """Scorelines and W-D-L records. Dates such as 2026-10-31 are not scores."""
+    """Scorelines and W-D-L records. Dates such as 2026-10-31 and runs of gameweeks such as GW18-22 are not scores."""
     found: list[str] = []
+    text = _GW_RUN.sub(lambda match: " " if _is_run(match) else match.group(0), text)
     for match in _RESULT.finditer(text):
         parts = [match.group(1), match.group(2)]
+        if not match.group(3) and min(map(int, parts)) >= 10:
+            continue  # "the next five (18-22)": no match ends with both sides in double figures.
         if match.group(3):
             parts.append(match.group(3))
         found.append("-".join(parts))
@@ -517,13 +535,21 @@ def collect_gws(payload: Any) -> set[int]:
             if key in _GW_KEYS and isinstance(value, int) and 1 <= value <= 38:
                 found.add(value)
             elif key in _EVIDENCE_KEYS and isinstance(value, str):
-                found |= {int(gw) for gw in _GW.findall(value)}
+                found |= gws_in_text(value)
             else:
                 found |= collect_gws(value)
     elif isinstance(payload, list):
         for item in payload:
             found |= collect_gws(item)
     return found
+
+
+def gws_in_text(text: str) -> set[int]:
+    """Gameweeks written out in a sentence."""
+    found: set[int] = set()
+    for first, last in _NAMED_GWS.findall(text):
+        found.update(range(int(first), max(int(first), int(last or first)) + 1))
+    return {gw for gw in found if 1 <= gw <= 38}
 
 
 def collect_scores(payload: Any) -> set[str]:
@@ -555,7 +581,8 @@ def corpus_from_turn(
     from fplcore.chat.types import ToolResult
 
     ids = set(context_ids)
-    allowed_gws = set(gws)
+    # Repeating a gameweek the user asked about claims nothing about it.
+    allowed_gws = set(gws) | _SEASON_GWS | gws_in_text(user_text)
     numbers: set[str] = set()
     prices: set[float] = set()
     figures: set[float] = set()
@@ -612,10 +639,14 @@ def _names_in(payload: Any) -> set[str]:
     return found
 
 
+FALLBACK_LEAD = "I couldn't verify that against FPLBud's data. Here is what I can see:"
+FALLBACK_EMPTY = "I couldn't check my answer against FPLBud's data, so I've left it out. Please ask again."
+
+
 def fallback_from_results(results: list[Any]) -> str:
     from fplcore.chat.types import ToolResult
 
-    lines = ["I couldn't verify that against FPLBud's data. Here is what I can see:"]
+    lines = [FALLBACK_LEAD]
     for result in results:
         if not isinstance(result, ToolResult) or not result.ok:
             continue
@@ -629,7 +660,7 @@ def fallback_from_results(results: list[Any]) -> str:
             lines.append(f"Captain {captain.get('name') or captain.get('id')}.")
         lines.extend(_result_lines(data))
     if len(lines) == 1:
-        lines.append("Ask again in a moment, and check team news before the deadline.")
+        return FALLBACK_EMPTY
     return " ".join(lines)[:MAX_ANSWER_CHARS]
 
 
@@ -713,15 +744,17 @@ class GroundingFinaliser:
             Message(
                 role="system",
                 content=(
-                    "Rewrite the answer using only the tool data already in the conversation. "
+                    "Rewrite the answer to the user's question using only the tool data below. "
                     "Fix or remove only the claims listed as problems and keep the rest of the reasoning. Keep [[p:ID|Name]] markup. "
                     "Do not name a tool or say a tool prefers a player. FPLBud does not forecast points, so remove any "
-                    "projected or expected points and give the evidence instead. Do not call tools."
+                    "projected or expected points and give the evidence instead. Never describe the tool data or the problems. "
+                    "If the question is not about FPL advice or facts, such as a request to write code, say in one "
+                    "sentence that you can't help with that here and name something about FPL you can do. Do not call tools."
                 ),
             ),
             Message(
                 role="user",
-                content=f"Answer:\n{draft}\n\nProblems:\n{problems}\n\nTool data:\n{facts_for_repair(corpus)}",
+                content=f"Question:\n{corpus.user_text}\n\nAnswer:\n{draft}\n\nProblems:\n{problems}\n\nTool data:\n{facts_for_repair(corpus)}",
             ),
         ]
         try:

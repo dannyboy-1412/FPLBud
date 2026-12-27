@@ -27,7 +27,14 @@ from fplcore.db.repos import current_season_id
 from fplcore.db.stats_repo import started_gameweek
 from fplcore.models import LiveFixture, LiveStats, PicksPayload
 from fplcore.settings import Settings, get_settings
-from fplcore.stats.live import match_rows, match_state, player_row, provisional_bonus, squad_live
+from fplcore.stats.live import (
+    match_days,
+    match_rows,
+    match_state,
+    player_row,
+    provisional_bonus,
+    squad_live,
+)
 
 logger = logging.getLogger("fplbud.chat")
 
@@ -35,7 +42,7 @@ FEED_SECONDS = 60.0
 REQUEST_TIMEOUT_S = 6.0
 TOOL_TIMEOUT_S = 25.0
 MAX_PLAYERS = 15
-_FEED_FAULTS = (httpx.HTTPError, FplNotFoundError, ValidationError, ValueError, RuntimeError)
+FEED_FAULTS = (httpx.HTTPError, FplNotFoundError, ValidationError, ValueError, RuntimeError)
 
 ClientFactory = Callable[[Settings], FplClient]
 client_factory: ClientFactory = FplClient
@@ -67,7 +74,7 @@ class _FeedCache:
         with self._lock:
             fresh = time.monotonic() - self._stored < FEED_SECONDS
             if self._feed is None or self._feed.gameweek != gameweek or not fresh:
-                self._feed = _ask(lambda client: _read_feed(client, gameweek))
+                self._feed = ask_fpl(lambda client: _read_feed(client, gameweek))
                 self._stored = time.monotonic()
             return self._feed
 
@@ -79,7 +86,7 @@ class _FeedCache:
 feed_cache = _FeedCache()
 
 
-def _ask[T](work: Callable[[FplClient], Awaitable[T]]) -> T:
+def ask_fpl[T](work: Callable[[FplClient], Awaitable[T]]) -> T:
     async def run() -> T:
         settings = get_settings().model_copy(update={"fpl_request_timeout_seconds": REQUEST_TIMEOUT_S})
         async with client_factory(settings) as client:
@@ -106,8 +113,8 @@ async def _read_feed(client: FplClient, gameweek: int) -> Feed:
 
 def _picks(entry_id: int, gameweek: int) -> PicksPayload | None:
     try:
-        return _ask(lambda client: client.entry_picks(entry_id, gameweek))
-    except _FEED_FAULTS as exc:
+        return ask_fpl(lambda client: client.entry_picks(entry_id, gameweek))
+    except FEED_FAULTS as exc:
         logger.warning("chat live picks failed: %s", type(exc).__name__)
         return None
 
@@ -141,7 +148,7 @@ def _run(ctx: ToolContext, args: BaseModel, conn: Any) -> ToolResult:
     gameweek = int(started["id"])
     try:
         feed = feed_cache.get(gameweek)
-    except _FEED_FAULTS as exc:
+    except FEED_FAULTS as exc:
         logger.warning("chat live feed failed: %s", type(exc).__name__)
         return failure(
             "UNAVAILABLE",
@@ -165,9 +172,9 @@ def _run(ctx: ToolContext, args: BaseModel, conn: Any) -> ToolResult:
         "gw": gameweek,
         "status": "final" if confirmed else "waiting_for_final_points" if over else "in_progress",
         "average_points": started.get("average_entry_score"),
-        "matches": match_rows(feed.fixtures, teams),
+        "matches": match_rows(feed.fixtures, teams, ctx.now),
     }
-    notes = ["Points already scored, not a forecast."]
+    notes = ["Points already scored, not a forecast. Say when a match was played as its day gives it."]
     if picks is not None and all(pick.element in rows for pick in picks.picks):
         data["my_team"] = squad_live(picks, rows, confirmed=confirmed)
         if not confirmed:
@@ -178,7 +185,11 @@ def _run(ctx: ToolContext, args: BaseModel, conn: Any) -> ToolResult:
     elif ctx.has_team:
         notes.append("The manager's own picks could not be read. Say so if they asked about their team.")
     if asked:
-        data["players"] = [rows[player_id] for player_id in asked if player_id in rows]
+        data["players"] = [
+            {**rows[player_id], "match_days": match_days(int(players[player_id]["team_id"]), feed.fixtures, ctx.now)}
+            for player_id in asked
+            if player_id in rows
+        ]
     if feed.bonus:
         notes.append("Provisional bonus is how it stands now. It is included in points and can change.")
     return ToolResult(ok=True, data=data, as_of=feed.read_at.isoformat(), data_version=ctx.data_version, notes=notes)

@@ -7,7 +7,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field
 
 from api.chat.tools.common import ok
-from api.chat.tools.reading import lookup_as_of
+from api.chat.tools.reading import coverage_note, lookup_as_of
 from fplcore.chat.registry import BoundTool
 from fplcore.chat.types import ToolContext, ToolResult, failure
 from fplcore.constants import POSITION_SHORT
@@ -46,6 +46,7 @@ def _run(ctx: ToolContext, args: BaseModel, conn: Any) -> ToolResult:
         notes.append("Match list shows the latest 20. Totals cover the whole window.")
     if not rows:
         notes.append(_empty_note(player))
+    notes.extend(coverage_note(conn, season, ctx.now))
     rounds = [int(row["round"]) for row in rows]
     return ok(
         {

@@ -13,6 +13,8 @@ from fplcore.chat.types import ToolContext, ToolResult, failure
 from fplcore.constants import DEFAULT_WEIGHTS
 from fplcore.db import chat_repo
 from fplcore.db.repos import current_season_id
+from fplcore.db.stats_repo import current_player_rows
+from fplcore.stats.insights import set_piece_takers
 
 InsightView = Literal[
     "in_form",
@@ -24,6 +26,9 @@ InsightView = Literal[
     "availability",
     "injuries",
 ]
+
+
+SHOWN_INJURIES = 20
 
 
 class InsightArgs(BaseModel):
@@ -61,7 +66,14 @@ def _run(ctx: ToolContext, args: BaseModel, conn: Any) -> ToolResult:
             {"players": _injuries(conn, ctx.season_id)},
             as_of=lookup_as_of(conn),
             data_version=ctx.data_version,
-            notes=["This is the league list, not only the user's squad."],
+            notes=[f"The {SHOWN_INJURIES} most-owned flagged players in the league, not only the user's squad."],
+        )
+    if view == "set_pieces":
+        return ok(
+            {"clubs": [_takers(club) for club in set_piece_takers(current_player_rows(conn))]},
+            as_of=lookup_as_of(conn),
+            data_version=ctx.data_version,
+            notes=["FPL's own order for every club, first choice first. State it as it is. No web search is needed."],
         )
     payload = insights_payload(conn, weights=weights)
     return ok(
@@ -78,6 +90,14 @@ def _crowd(captaincy: object) -> dict[str, Any] | None:
     return {"id": int(crowd["id"]), "name": crowd.get("web_name"), "team": crowd.get("team_short")}
 
 
+def _takers(club: dict[str, Any]) -> dict[str, Any]:
+    kinds = ("penalties", "corners", "freekicks")
+    return {
+        "team": club["team_short"],
+        **{kind: [{"id": row["id"], "name": row["web_name"]} for row in club[kind]] for kind in kinds},
+    }
+
+
 def _injuries(conn: Any, season_id: str | None) -> list[dict[str, Any]]:
     try:
         season = season_id or current_season_id(conn)
@@ -90,10 +110,10 @@ def _injuries(conn: Any, season_id: str | None) -> list[dict[str, Any]]:
           from players p
           join teams t on t.season_id = p.season_id and t.id = p.team_id
          where p.season_id = %s and p.status in ('d', 'i', 's', 'u')
-         order by p.status, p.web_name
-         limit 8
+         order by p.selected_by_percent desc, p.web_name
+         limit %s
         """,
-        [season],
+        [season, SHOWN_INJURIES],
     ).fetchall()
     return [
         {
@@ -113,4 +133,5 @@ get_insights = BoundTool(
     description="Shortlists. view is in_form, differentials, defensive, bonus, set_pieces, squad, availability or injuries.",
     args_model=InsightArgs,
     handler=_run,
+    result_token_cap=4000,
 )

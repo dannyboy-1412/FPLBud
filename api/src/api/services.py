@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -702,8 +702,11 @@ def suggestion_from_opt(solved: dict[str, Any], snapshot: TeamSnapshot) -> dict[
     }
 
 
-def market_payload(conn: Connection) -> dict[str, Any]:
+def market_payload(conn: Connection, live: Mapping[int, Mapping[str, Any]] | None = None) -> dict[str, Any]:
+    """Transfers and price pressure. `live` holds newer prices and transfer counts by player id."""
     players = stats_repo.current_player_rows(conn)
+    for player in players:
+        player.update((live or {}).get(int(player["id"]), {}))
     _today, yesterday = stats_repo.snapshot_transfer_rows(conn)
     for player in players:
         prev = yesterday.get(int(player["id"]))

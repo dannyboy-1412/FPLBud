@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from api.chat.context import pounds
 from api.chat.tools.common import ok
 from api.chat.tools.reading import lookup_as_of
-from fplcore.chat.names import NameRecord, match_query
+from fplcore.chat.names import NameRecord, likeliest, match_query
 from fplcore.chat.registry import BoundTool
 from fplcore.chat.types import ToolContext, ToolResult, failure
 from fplcore.constants import POSITION_SHORT
@@ -35,6 +35,11 @@ def _run(ctx: ToolContext, args: BaseModel, conn: Any) -> ToolResult:
         found = match_query(name, players)
         if not found:
             missed.append(name.strip())
+            continue
+        meant = likeliest(found) if len(found) > 1 else None
+        if meant is not None:
+            others = [_brief(player) for player in found if player is not meant]
+            matches.append({"query": name.strip(), **_brief(meant), "assumed_over": others[:3]})
             continue
         if len(found) > 1:
             ambiguous.append(
@@ -64,8 +69,8 @@ def _run(ctx: ToolContext, args: BaseModel, conn: Any) -> ToolResult:
 def _records(conn: Any, season_id: str) -> list[NameRecord]:
     rows = conn.execute(
         """
-        select p.id, p.web_name, p.first_name, p.second_name, p.now_cost, p.position_id,
-               t.short_name as team_short
+        select p.id, p.web_name, p.first_name, p.second_name, p.now_cost, p.position_id, p.minutes,
+               p.selected_by_percent, t.short_name as team_short
           from players p
           join teams t on t.season_id = p.season_id and t.id = p.team_id
          where p.season_id = %s and p.removed = false
@@ -81,6 +86,8 @@ def _records(conn: Any, season_id: str) -> list[NameRecord]:
             team=str(row["team_short"] or ""),
             position=POSITION_SHORT.get(int(row["position_id"]), "?"),
             price_m=pounds(row["now_cost"]) or 0.0,
+            minutes=int(row["minutes"] or 0),
+            owned=float(row["selected_by_percent"] or 0),
         )
         for row in rows
     ]

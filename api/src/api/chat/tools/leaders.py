@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
 from typing import Any, Literal
 
@@ -10,15 +11,20 @@ from pydantic import BaseModel, ConfigDict, Field
 from api.chat.context import pounds
 from api.chat.tools.clubs import one_club, season_clubs
 from api.chat.tools.common import ok
+from api.chat.tools.live import FEED_FAULTS, TOOL_TIMEOUT_S
+from api.chat.tools.market import LiveMarket, market_cache
 from api.chat.tools.reading import coverage_note, lookup_as_of
 from fplcore.chat.clubs import ClubRecord
 from fplcore.chat.registry import BoundTool
 from fplcore.chat.types import ToolContext, ToolResult, failure
 from fplcore.constants import MATCH_STATS_RETENTION_ROUNDS, POSITION_IDS, POSITION_SHORT
 from fplcore.db.repos import current_season_id
-from fplcore.db.stats_repo import current_player_rows, player_window_totals
+from fplcore.db.stats_repo import current_player_rows, player_window_totals, started_gameweek
 from fplcore.stats.analysis import per90
 
+logger = logging.getLogger("fplbud.chat")
+
+MAX_LISTED = 15
 Stat = Literal[
     "total_points",
     "points_per_game",
@@ -60,7 +66,7 @@ class LeadersArgs(BaseModel):
     max_ownership: float | None = Field(default=None, ge=0, le=100)
     last_n_gws: int | None = Field(default=None, ge=1, le=MATCH_STATS_RETENTION_ROUNDS)
     lowest_first: bool = False
-    limit: int | None = Field(default=None, ge=1, le=15)
+    limit: int | None = Field(default=None, ge=1, le=MAX_LISTED)
 
 
 def _f(value: object) -> float:
@@ -108,12 +114,17 @@ def _values(row: dict[str, Any]) -> dict[str, Callable[[], float | None]]:
     }
 
 
-def _run(ctx: ToolContext, args: BaseModel, conn: Any) -> ToolResult:
-    parsed = LeadersArgs.model_validate(args.model_dump())
+def _live_totals() -> LiveMarket | None:
     try:
-        season = ctx.season_id or current_season_id(conn)
-    except RuntimeError:
-        return failure("NO_DATA", "No season is loaded.")
+        return market_cache.get()
+    except FEED_FAULTS as exc:
+        logger.warning("chat live totals failed: %s", type(exc).__name__)
+        return None
+
+
+def _run(ctx: ToolContext, args: BaseModel, conn: Any) -> ToolResult:
+    del conn
+    parsed = LeadersArgs.model_validate(args.model_dump())
     if parsed.last_n_gws and parsed.stat in SEASON_ONLY:
         return failure(
             "INVALID_ARGUMENT",
@@ -122,14 +133,27 @@ def _run(ctx: ToolContext, args: BaseModel, conn: Any) -> ToolResult:
         )
     window_n = parsed.last_n_gws or (MATCH_STATS_RETENTION_ROUNDS if parsed.stat in WINDOW_ONLY else None)
     team_id: int | None = None
-    if parsed.team:
-        club = one_club(parsed.team, season_clubs(conn, season))
-        if not isinstance(club, ClubRecord):
-            return club
-        team_id = club.team_id
     position = POSITION_IDS[parsed.position] if parsed.position else None
-    players = current_player_rows(conn, position=position)
-    window = player_window_totals(conn, season, window_n) if window_n else {}
+    with ctx.open_conn() as db:
+        try:
+            season = ctx.season_id or current_season_id(db)
+        except RuntimeError:
+            return failure("NO_DATA", "No season is loaded.")
+        if parsed.team:
+            club = one_club(parsed.team, season_clubs(db, season))
+            if not isinstance(club, ClubRecord):
+                return club
+            team_id = club.team_id
+        players = current_player_rows(db, position=position)
+        window = player_window_totals(db, season, window_n) if window_n else {}
+        behind = coverage_note(db, season, ctx.now)
+        started = started_gameweek(db, season, ctx.now) if behind else None
+        as_of = lookup_as_of(db)
+    # The stored totals miss a gameweek that is still on. FPL's own do not, but it has none per gameweek here.
+    live = _live_totals() if behind and not window_n else None
+    if live is not None:
+        players = [{**player, **live.players.get(int(player["id"]), {})} for player in players]
+        as_of = live.read_at.isoformat()
     rounds = [(int(row["from_gw"]), int(row["to_gw"])) for row in window.values()]
     min_minutes = _min_minutes(parsed.stat, window_n)
     ranked: list[tuple[float, dict[str, Any]]] = []
@@ -153,10 +177,13 @@ def _run(ctx: ToolContext, args: BaseModel, conn: Any) -> ToolResult:
             continue
         ranked.append((value, source))
     ranked.sort(key=lambda item: item[0], reverse=not parsed.lowest_first)
-    limit = parsed.limit or 10
+    # Equal values share a rank, and everyone level at the top is listed even past the limit asked for.
+    values = [value for value, _ in ranked]
+    first = values.count(values[0]) if values else 0
+    limit = max(parsed.limit or 10, min(first, MAX_LISTED))
     rows = [
         {
-            "rank": index,
+            "rank": values.index(value) + 1,
             "id": int(row["id"]),
             "name": row["web_name"],
             "team": row["team_short"],
@@ -167,23 +194,31 @@ def _run(ctx: ToolContext, args: BaseModel, conn: Any) -> ToolResult:
             "minutes": int(_f(row.get("minutes"))),
             "points": int(_f(row.get("total_points"))),
         }
-        for index, (value, row) in enumerate(ranked[:limit], start=1)
+        for value, row in ranked[:limit]
     ]
     notes = []
     span = "in the window" if window_n else "this season"
     if min_minutes > 1:
         notes.append(f"Only players with at least {min_minutes} minutes {span} are ranked.")
+    if 1 < first <= MAX_LISTED:
+        notes.append(f"{first} players are level at the top. Name all {first}, not only the first one listed.")
     level = sum(1 for value, _ in ranked[limit:] if value == ranked[limit - 1][0])
     if level:
         notes.append(f"{level} more are level with the last player listed. Say so, or raise limit to name them.")
-    notes.extend(coverage_note(conn, season, ctx.now))
+    if live is not None and started is not None:
+        notes.append(
+            f"These are FPL's own season totals, read in the last ten minutes. GW {int(started['id'])} is not "
+            "settled yet, so they can still change. Say so in one short clause."
+        )
+    else:
+        notes.extend(behind)
     if window_n:
         notes.append("minutes and points are totals in the window.")
     data: dict[str, Any] = {"stat": parsed.stat, "eligible": len(ranked), "players": rows}
     if rounds:
         data["from_gw"] = min(start for start, _ in rounds)
         data["to_gw"] = max(end for _, end in rounds)
-    return ok(data, as_of=lookup_as_of(conn), data_version=ctx.data_version, notes=notes)
+    return ok(data, as_of=as_of, data_version=ctx.data_version, notes=notes)
 
 
 def _min_minutes(stat: str, window_n: int | None) -> int:
@@ -199,9 +234,14 @@ rank_players = BoundTool(
         "xGI and their per-90 rates, goals minus xG, bonus, BPS, clean sheets, saves, defensive "
         "contribution, points per £m, minutes, starts, ownership, net transfers or price rise. Filter "
         "by position, club, max price and max ownership. last_n_gws (up to 8) ranks recent form "
-        "instead of the season. Use for 'most xG', 'best value defenders', 'top differentials'."
+        "instead of the season. Use for 'most xG', 'best value defenders', 'top differentials'. "
+        "Leave position null unless the user names one: a single call then ranks every position together, "
+        "and that answers 'who has the most assists' without reading each player."
     ),
     args_model=LeadersArgs,
     handler=_run,
+    timeout_s=TOOL_TIMEOUT_S,
     result_token_cap=1800,
+    needs_conn=False,
+    uses_web=True,
 )

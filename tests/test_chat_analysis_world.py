@@ -1,5 +1,6 @@
 """The analysis tools on the frozen chat world, with two earlier-season meetings added."""
 
+from contextlib import nullcontext
 from typing import Any
 
 import pytest
@@ -18,7 +19,7 @@ from fplcore.db.history_repo import loaded_past_seasons, replace_past_season
 ISAK, ISAK_CODE, NEW, LIV, SOU = 15, 1015, 115, 112, 999
 
 
-def _ctx() -> ToolContext:
+def _ctx(conn: Any = None) -> ToolContext:
     return ToolContext(
         user_id=USER_ID,
         entry_id=ENTRY_ID,
@@ -28,6 +29,7 @@ def _ctx() -> ToolContext:
         data_version=1,
         now=FROZEN_NOW,
         has_team=True,
+        open_conn=lambda: nullcontext(conn),
     )
 
 
@@ -74,16 +76,16 @@ def test_analysis_tools_read_this_season_and_the_archive() -> None:
         replace_past_season(conn, _past())
         replace_past_season(conn, _past())
         assert loaded_past_seasons(conn) == {"2025/26"}
-        ctx = _ctx()
+        ctx = _ctx(conn)
         report = analyse_player.handler(ctx, AnalysePlayerArgs(player_id=ISAK), conn)
         h2h = get_head_to_head.handler(ctx, HeadToHeadArgs(opponent="Liverpool", player_id=ISAK), conn)
         relegated = get_head_to_head.handler(ctx, HeadToHeadArgs(opponent="Southampton", player_id=ISAK), conn)
         clubs = get_head_to_head.handler(ctx, HeadToHeadArgs(opponent="LIV", team="Toon"), conn)
         table = get_team_stats.handler(ctx, TeamStatsArgs(sort="defence"), conn)
         preview = analyse_matchup.handler(ctx, MatchupArgs(team="Newcastle"), conn)
-        leaders = rank_players.handler(ctx, LeadersArgs(stat="total_points", position="FWD", limit=3), conn)
-        recent = rank_players.handler(ctx, LeadersArgs(stat="xgi", last_n_gws=4), conn)
-        bad = rank_players.handler(ctx, LeadersArgs(stat="ownership", last_n_gws=3), conn)
+        leaders = rank_players.handler(ctx, LeadersArgs(stat="total_points", position="FWD", limit=3), None)
+        recent = rank_players.handler(ctx, LeadersArgs(stat="xgi", last_n_gws=4), None)
+        bad = rank_players.handler(ctx, LeadersArgs(stat="ownership", last_n_gws=3), None)
 
     assert report.ok, report.error
     assert report.data["name"] == "Isak"

@@ -16,15 +16,17 @@ from psycopg.rows import dict_row
 from api.chat.mentions import add_clock
 from api.chat.tools import live, market
 from api.chat.tools.insights import get_insights
+from api.chat.tools.leaders import rank_players
 from api.chat.tools.reading import coverage_note
 from api.chat.tools.season import get_my_season, season_view
 from fplcore.chat.evidence import decision_kind
 from fplcore.chat.guard import corpus_from_turn, fallback_from_results, grounding_check
 from fplcore.chat.knowledge import TOPICS, explain
 from fplcore.chat.names import NameRecord, match_query, mentioned_in
+from fplcore.chat.registry import BoundTool, strict_schema
 from fplcore.chat.types import Corpus, Message, ToolCall, ToolContext, ToolResult
 from fplcore.client import FplNotFoundError
-from fplcore.models import Entry, EntryHistory
+from fplcore.models import Element, Entry, EntryHistory
 from fplcore.stats.live import day_label
 from fplcore.stats.market import price_pressure
 
@@ -243,9 +245,21 @@ def test_a_figure_for_a_named_player_is_a_lookup_and_not_advice() -> None:
     assert decision_kind(ran, "Should I buy Bruno Fernandes?", names_player=True) == "transfers"
 
 
+def _element(player_id: int, **totals: Any) -> Element:
+    row: dict[str, Any] = {
+        "id": player_id, "code": player_id, "web_name": "x", "team": 1, "element_type": 4, "status": "a",
+        "now_cost": 150, "cost_change_event": 1, "cost_change_start": 2, "selected_by_percent": 60.0,
+        "transfers_in_event": 900_000, "transfers_out_event": 0, "form": 5, "points_per_game": 5,
+        "total_points": 90, "minutes": 1400, "starts": 16, "expected_goals": 5, "expected_assists": 5,
+        "expected_goal_involvements": 10, "expected_goals_conceded": 10,
+    }
+    return Element.model_validate({**row, **totals})
+
+
 class FakeFpl:
     down = False
     asked: list[int] = []
+    totals: dict[int, dict[str, Any]] = {CAPTAIN_ID: {}}
 
     async def __aenter__(self) -> "FakeFpl":
         return self
@@ -256,16 +270,7 @@ class FakeFpl:
     async def bootstrap_static(self) -> Any:
         if self.down:
             raise FplNotFoundError("bootstrap")
-        element = SimpleNamespace(
-            id=CAPTAIN_ID,
-            now_cost=150,
-            cost_change_event=1,
-            cost_change_start=2,
-            selected_by_percent=60.0,
-            transfers_in_event=900_000,
-            transfers_out_event=0,
-        )
-        return SimpleNamespace(elements=[element])
+        return SimpleNamespace(elements=[_element(player_id, **row) for player_id, row in self.totals.items()])
 
     async def entry(self, entry_id: int) -> Entry:
         if self.down:
@@ -363,3 +368,60 @@ def test_season_figures_say_when_a_gameweek_is_missing(world: None) -> None:
         [note] = coverage_note(conn, SEASON, FROZEN_NOW)
         assert f"GW {started['id']}" in note
         conn.rollback()
+
+
+@pytest.mark.parametrize(("tool", "argument"), [(rank_players, "position"), (market.get_market_movers, "kind")])
+def test_the_model_can_leave_an_optional_choice_empty(tool: BoundTool, argument: str) -> None:
+    choices = strict_schema(tool.args_model)["properties"][argument]
+    assert None in choices["enum"] and len(choices["enum"]) > 1
+    assert None not in strict_schema(rank_players.args_model)["properties"]["stat"]["enum"]
+
+
+def _set_gameweek_finished(finished: bool) -> int:
+    with _open() as conn:
+        started = conn.execute(
+            "select id from gameweeks where season_id = %s and deadline_time <= %s order by id desc limit 1",
+            [SEASON, FROZEN_NOW],
+        ).fetchone()
+        conn.execute(
+            "update fixtures set finished = %s where season_id = %s and event = %s", [finished, SEASON, started["id"]]
+        )
+    return int(started["id"])
+
+
+def _most_assists(**filters: Any) -> ToolResult:
+    market.market_cache.clear()
+    return rank_players.handler(_ctx(), rank_players.args_model(stat="assists", **filters), None)
+
+
+@pytest.mark.db
+def test_most_assists_names_everyone_level_in_fpls_live_totals(world: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    with _open() as conn:
+        rows = conn.execute("select id from players where season_id = %s order by id limit 3", [SEASON]).fetchall()
+        first, second, third = (int(row["id"]) for row in rows)
+        conn.execute("update players set assists = 0, minutes = 900 where season_id = %s", [SEASON])
+        conn.execute("update players set assists = 8 where season_id = %s and id = %s", [SEASON, first])
+    fake = FakeFpl()
+    fake.totals = {first: {"assists": 8}, second: {"assists": 8}, third: {"assists": 7}}
+    monkeypatch.setattr(live, "client_factory", lambda settings: fake)
+
+    gameweek = _set_gameweek_finished(False)
+    result = _most_assists(limit=1)
+    assert result.data is not None
+    assert {row["id"] for row in result.data["players"]} == {first, second}
+    assert [row["rank"] for row in result.data["players"]] == [1, 1]
+    assert any("Name all 2" in note for note in result.notes)
+    assert any(f"GW {gameweek} is not settled" in note for note in result.notes)
+    assert [row["rank"] for row in _most_assists(limit=3).data["players"]] == [1, 1, 3]
+
+    fake.down = True
+    stored = _most_assists(limit=1)
+    assert stored.data is not None and [row["id"] for row in stored.data["players"]] == [first]
+    assert any("not all in these figures" in note for note in stored.notes)
+
+    fake.down = False
+    _set_gameweek_finished(True)
+    settled = _most_assists(limit=1)
+    assert settled.data is not None and [row["id"] for row in settled.data["players"]] == [first]
+    assert not any("GW" in note for note in settled.notes)
+    market.market_cache.clear()

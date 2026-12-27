@@ -47,6 +47,20 @@ _LIVE_FIELDS = (
     "selected_by_percent",
     "transfers_in_event",
     "transfers_out_event",
+    "form",
+    "points_per_game",
+    "total_points",
+    "goals_scored",
+    "assists",
+    "clean_sheets",
+    "bonus",
+    "bps",
+    "defensive_contribution",
+    "minutes",
+    "starts",
+    "expected_goals",
+    "expected_assists",
+    "expected_goal_involvements",
 )
 
 
@@ -57,7 +71,7 @@ class LiveMarket:
 
 
 class _MarketCache:
-    """One copy of FPL's prices and transfer counts, shared for a few minutes. The feed is large."""
+    """One copy of FPL's prices, transfer counts and season totals, shared for a few minutes. The feed is large."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()

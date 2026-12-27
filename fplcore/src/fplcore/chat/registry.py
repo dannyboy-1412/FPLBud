@@ -115,6 +115,9 @@ def _collapse_null(prop: dict[str, Any]) -> None:
         return
     prop.pop("anyOf", None)
     prop["type"] = types if len(types) > 1 else types[0]
+    # Without null among the choices the model has to pick one, so it can never leave the argument out.
+    if "null" in types and "enum" in prop:
+        prop["enum"] = [*prop["enum"], None]
 
 
 def openai_tool(tool: BoundTool) -> dict[str, Any]:

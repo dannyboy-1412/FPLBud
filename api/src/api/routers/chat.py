@@ -13,9 +13,11 @@ from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from api.chat.auth_dep import chat_user
+from api.chat.history import charts_from
 from api.chat.runtime import ChatRuntime, Prepared, Refuse, unanswered
 from api.chat.sse import frames
 from api.limiter import is_super_request, limiter
+from fplcore.chat.events import Chart
 from fplcore.db import chat_repo, stats_repo
 from fplcore.gameweeks import gameweek_id_at
 
@@ -133,12 +135,17 @@ def get_thread(request: Request, thread_id: str, user: dict[str, Any] = Depends(
         # The turn first: if it ends in between, its answer is in the messages.
         turn = chat_repo.latest_turn(conn, str(thread["id"]))
         messages = chat_repo.visible_messages(conn, str(thread["id"]))
+        chart_rows = chat_repo.chart_results(conn, str(thread["id"]))
+    drawn: dict[int, list[str]] = {}
+    for row in chart_rows:
+        drawn.setdefault(int(row["turn_id"]), []).append(str(row["content"]))
+    charts = {turn_id: charts_from(contents) for turn_id, contents in drawn.items()}
     running = turn is not None and turn["status"] == "running"
     # A question left at the end with nothing after it needs an explanation.
     open_ended = turn is not None and bool(messages) and messages[-1]["role"] == "user"
     return {
         "thread": _thread(thread),
-        "messages": [_message(row) for row in messages],
+        "messages": [_message(row, charts.get(row["turn_id"], [])) for row in messages],
         "running_turn": int(turn["id"]) if running and open_ended else None,
         "unanswered": unanswered(turn) if open_ended and not running else None,
     }
@@ -352,13 +359,14 @@ def _thread(row: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _message(row: dict[str, Any]) -> dict[str, Any]:
+def _message(row: dict[str, Any], charts: list[Chart]) -> dict[str, Any]:
     created = row.get("created_at")
     return {
         "id": int(row["id"]),
         "role": row["role"],
         "content": row["content"],
         "citations": row.get("citations") or [],
+        "charts": [chart.model_dump(mode="json") for chart in charts] if row["role"] == "assistant" else [],
         "feedback": row.get("feedback"),
         "created_at": created.isoformat() if isinstance(created, datetime) else created,
     }

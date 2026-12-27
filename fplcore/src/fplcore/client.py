@@ -12,6 +12,8 @@ from fplcore.models import (
     Entry,
     EntryHistory,
     Fixture,
+    LiveEvent,
+    LiveFixture,
     PicksPayload,
     TransferRow,
 )
@@ -99,6 +101,13 @@ class FplClient:
     async def fixtures(self) -> list[Fixture]:
         payload = await self._get("fixtures/")
         return [Fixture.model_validate(row) for row in payload]
+
+    async def event_fixtures(self, event: int) -> list[LiveFixture]:
+        payload = await self._get(f"fixtures/?event={event}")
+        return [LiveFixture.model_validate(row) for row in payload]
+
+    async def event_live(self, event: int) -> LiveEvent:
+        return LiveEvent.model_validate(await self._get(f"event/{event}/live/"))
 
     async def element_summary(self, player_id: int) -> ElementSummary:
         return ElementSummary.model_validate(await self._get(f"element-summary/{player_id}/"))

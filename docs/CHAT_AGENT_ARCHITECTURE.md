@@ -119,6 +119,24 @@ To add expertise, add a file and its name to `SkillName`. A test checks that eve
 `BoundTool` gained `trusted`, `long_text_keys`, `max_per_turn`, `needs_conn` and `label`. `explain_topic` is now
 trusted, so rule cards arrive whole.
 
+**Added 27 Dec 2026.** Four things ChatGPT or Claude can do that this agent could not.
+
+| Tool | Where | What it does |
+|---|---|---|
+| `get_live_gameweek(player_ids)` | `api/chat/tools/live.py`, `fplcore/stats/live.py` | Scores and points so far, from FPL's live feed. One copy of the feed is kept for 60 seconds per process. FPL adds bonus only when a match ends, so before that it is worked out from the bonus points system. These are points already scored, never a forecast |
+| `show_chart(kind, player_ids, teams, gameweeks)` | `api/chat/tools/chart.py`, `web/components/chat/AnswerChart.tsx` | A line per player, or a fixture grid, under the answer. The model picks what to show and the server reads the figures, so a chart cannot hold an invented number. Only finished gameweeks are drawn. Counts such as "gameweeks with 6 or more" come with the result, because the model miscounted them |
+| `search_past_chats(query, days)` | `api/chat/tools/past_chats.py` | Full-text search over this user's other chats. The user id comes from the session, never from the model |
+| `read_link(link, about)` | `api/chat/tools/link.py`, `fplcore/chat/links.py` | Opens a page the user pasted and returns a digest. Off with `CHAT_WEB_SEARCH_ENABLED=false` |
+
+**Links.** The model never sees a web address. A pasted link reads as `[link 1: bbc.co.uk]` and the model asks for
+link 1, so it cannot be talked into sending data out in a URL. A separate call opens the page, limited to that
+one site, and private or odd addresses are refused. It uses OpenRouter's `exa` engine: the default one sends raw
+HTML, and on BBC Sport the styles used up the token limit before the article began.
+
+**Charts are not stored twice.** `message.final` carries them, and a reopened chat reads them back from the saved
+tool results (`chart_results`). Only the web app draws them. The terminal app sends its own client name, so the
+tool tells the model to answer in words.
+
 ### 3.5 Prompt (`fplcore/chat/prompt.py`)
 
 The prompt keeps the ground rules, the FPL rules block, the tool map and the answer rules. What changed:
@@ -225,6 +243,9 @@ pass as FPL data.
 - Claude docs, Context editing: https://platform.claude.com/docs/en/build-with-claude/context-editing
 - OpenAI, GPT-5 prompting guide: https://developers.openai.com/cookbook/examples/gpt-5/gpt-5_prompting_guide
 - OpenAI Agents SDK, Running agents: https://openai.github.io/openai-agents-python/running_agents/
+- Claude help, Visual and interactive content: https://support.claude.com/en/articles/13641943-visual-and-interactive-content
+- Claude help, Chat search and memory: https://support.claude.com/en/articles/11817273
+- OpenRouter, Web fetch: https://openrouter.ai/docs/guides/features/server-tools/web-fetch
 - OpenRouter, Reasoning tokens: https://openrouter.ai/docs/guides/best-practices/reasoning-tokens
 
 ## 6. Many users at once (22 Dec 2026)

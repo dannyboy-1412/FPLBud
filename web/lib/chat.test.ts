@@ -112,6 +112,37 @@ describe("chat sse", () => {
     expect(plainChatText(bubble.text)).toBe("Captain Haaland.");
   });
 
+  it("keeps the charts of an answer, live and after a reload", () => {
+    const line = {
+      kind: "line",
+      title: "FPL points by gameweek",
+      unit: "points",
+      labels: ["GW 1", "GW 2"],
+      series: [{ name: "Haaland", team: "MCI", values: [2, null] }],
+      rows: [],
+    };
+    const grid = {
+      kind: "fixtures",
+      title: "Fixture difficulty",
+      unit: "fdr",
+      labels: ["GW 3"],
+      series: [],
+      rows: [{ name: "ARS", cells: [[{ opponent: "CHE", home: true, fdr: 3 }, { opponent: 4 }]] }],
+    };
+    const broken = [{ kind: "pie", labels: ["GW 1"] }, { ...line, series: [] }, null, "chart"];
+    const turn = reduceTurn(emptyTurn(), {
+      name: "message.final",
+      data: { text: "Here.", message_id: 3, charts: [line, grid, ...broken] },
+    });
+    expect(turn.charts).toHaveLength(2);
+    expect(turn.charts[0]?.series[0]?.values).toEqual([2, null]);
+    expect(turn.charts[1]?.rows[0]?.cells).toEqual([[{ opponent: "CHE", home: true, fdr: 3 }]]);
+    const stored = messageFrom({ id: 3, role: "assistant", content: "Here.", charts: [line] });
+    expect(bubbleFromStored(stored!).charts).toEqual([line]);
+    const older = messageFrom({ id: 4, role: "assistant", content: "Before charts." });
+    expect(bubbleFromStored(older!).charts).toEqual([]);
+  });
+
   it("replaces a provisional thread title and leaves the others", () => {
     const threads = [
       { id: "a", title: "should i captain haaland", message_count: 1, updated_at: null, gameweek: 10 },

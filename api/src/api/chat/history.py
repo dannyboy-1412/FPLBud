@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable
 from typing import Any
+
+from pydantic import ValidationError
 
 from api.chat.context import fingerprint, view_from_fingerprint
 from fplcore.chat.budget import trim_history
+from fplcore.chat.events import Chart
 from fplcore.chat.guard import without_forecasts
 from fplcore.chat.prompt import ContextView, render_context, render_context_update, system_prompt
 from fplcore.chat.types import Message, ToolCall
@@ -83,6 +87,20 @@ def rows_for_round(assistant: Message, tool_messages: list[Message]) -> list[dic
         for message in tool_messages
     ]
     return [assistant_row, *tool_rows]
+
+
+def charts_from(contents: Iterable[str]) -> list[Chart]:
+    """The charts in saved show_chart results. A failed lookup, or a shape from an older version, has none."""
+    charts: list[Chart] = []
+    for content in contents:
+        try:
+            body = json.loads(content)
+            chart = Chart.model_validate(body["data"]["chart"])
+        except (json.JSONDecodeError, KeyError, TypeError, ValidationError):
+            continue
+        if chart not in charts:
+            charts.append(chart)
+    return charts
 
 
 def prompt_messages(

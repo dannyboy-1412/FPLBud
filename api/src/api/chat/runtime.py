@@ -18,7 +18,7 @@ from typing import Any
 from psycopg_pool import ConnectionPool
 
 from api.chat.context import build_context
-from api.chat.history import prompt_messages, rows_for_round
+from api.chat.history import charts_from, prompt_messages, rows_for_round
 from api.chat.live import LiveTurn, LiveTurns
 from api.chat.mentions import apply_mentions
 from api.chat.tools import build_registry
@@ -26,6 +26,7 @@ from api.services import refresh_published_squad
 from fplcore import constants
 from fplcore.chat.cache import TurnCache, activate_cache, reset_cache
 from fplcore.chat.events import (
+    Chart,
     ChatEvent,
     Citation,
     DoneEvent,
@@ -37,7 +38,8 @@ from fplcore.chat.events import (
     TurnStart,
     UsageEvent,
 )
-from fplcore.chat.guard import GroundingFinaliser, input_check, sanitise_text
+from fplcore.chat.guard import GroundingFinaliser, input_check
+from fplcore.chat.links import number_history, number_links, sanitise_question
 from fplcore.chat.loop import LoopFailed, LoopFinished, run_turn
 from fplcore.chat.model import OpenAICompatClient
 from fplcore.chat.prompt import PROMPT_VERSION, RULES_VERSION
@@ -98,6 +100,9 @@ class Prepared:
     message_id: int = 0
     data_as_of: str | None = None
     needs_title: bool = False
+    charts: list[Chart] = field(default_factory=list)
+    links: list[str] = field(default_factory=list)
+    draws_charts: bool = False
     charged: bool = False
     # False while the question is still waiting in line for a slot.
     active: bool = True
@@ -209,7 +214,7 @@ class ChatRuntime:
                 self._block, user_id, thread_id, text[:500], client_msg_id, client, checked.code or "INPUT"
             )
             return Refuse(400, checked.code or "INPUT", checked.message)
-        clean, suspected = sanitise_text(checked.text, limit=self.settings.chat_max_input_chars)
+        clean, suspected = sanitise_question(checked.text, limit=self.settings.chat_max_input_chars)
         if suspected:
             logger.warning("chat injection suspected user=%s", _hash(user_id, self.settings))
         if not clean:
@@ -224,6 +229,8 @@ class ChatRuntime:
             client,
             super_user,
         )
+        if isinstance(prepared, Prepared):
+            prepared.draws_charts = client == "web"
         if isinstance(prepared, Prepared) and prepared.needs_title:
             self.schedule_title(prepared.thread_id, prepared.user_id, prepared.text)
         return prepared
@@ -306,6 +313,7 @@ class ChatRuntime:
                     citations=answer["citations"] or [],
                     grounding=str(turn["grounding"]),
                     message_id=int(answer["id"]),
+                    charts=_saved_charts(conn, str(turn["thread_id"]), turn_id),
                 )
             return {"status": turn["status"], "error_code": turn["error_code"], "answer": answer}
 
@@ -435,6 +443,7 @@ class ChatRuntime:
                     citations=list(claim.get("citations") or []),
                     grounding=str(claim.get("grounding") or "ok"),
                     message_id=int(claim.get("message_id") or 0),
+                    charts=_saved_charts(conn, thread_id, int(claim["turn_id"])),
                     tools_used=used,
                 )
         try:
@@ -467,7 +476,9 @@ class ChatRuntime:
         token = activate_cache(cache)
         try:
             view = build_context(conn, user_id, now=datetime.now(UTC))
-            history = chat_repo.model_messages(conn, thread_id)
+            history, links = number_history(chat_repo.model_messages(conn, thread_id))
+            # The model reads links by number. The address stays in the saved message, for the user.
+            asked = number_links(text, links)
             stored = thread.get("context") if isinstance(thread.get("context"), dict) else None
             messages, _pinned, to_pin, update = prompt_messages(
                 canary=self.canary,
@@ -487,9 +498,9 @@ class ChatRuntime:
                     [{"role": "system", "content": update}],
                 )
             _stamp_version(conn, int(claim["turn_id"]), view.data_version)
-            if not messages or messages[-1].role != "user" or messages[-1].content != text:
-                messages.append(Message(role="user", content=text))
-            apply_mentions(conn, text, view, messages)
+            if not messages or messages[-1].role != "user" or messages[-1].content != asked:
+                messages.append(Message(role="user", content=asked))
+            apply_mentions(conn, asked, view, messages)
         finally:
             reset_cache(token)
         return Prepared(
@@ -504,6 +515,7 @@ class ChatRuntime:
             messages=messages,
             view=view,
             cache=cache,
+            links=links,
             data_as_of=view.data_as_of,
             needs_title=bool(claim.get("needs_title")),
             charged=bool(claim.get("charged")),
@@ -564,6 +576,7 @@ class ChatRuntime:
 
             async def on_round(assistant: Message, tool_messages: list[Message]) -> None:
                 proposals.extend(_memory_proposals(assistant, tool_messages))
+                prepared.charts.extend(_new_charts(assistant, tool_messages, prepared.charts))
                 await self._persist_round(prepared, assistant, tool_messages)
 
             async for item in run_turn(
@@ -623,6 +636,7 @@ class ChatRuntime:
                 tools_used=[ToolUse(name=item["name"], args_brief=item["args_brief"]) for item in outcome.tools_used],
                 grounding=outcome.grounding,
                 disclaimers=list(outcome.disclaimers),
+                charts=prepared.charts,
             )
             for proposal in proposals:
                 yield proposal
@@ -925,7 +939,19 @@ def _tool_context(prepared: Prepared, settings: Settings, open_conn: OpenConn) -
         open_conn=open_conn,
         hours_to_deadline=view.hours_to_deadline,
         cache=cache,
+        links=prepared.links,
+        draws_charts=prepared.draws_charts,
     )
+
+
+def _new_charts(assistant: Message, tool_messages: list[Message], shown: list[Chart]) -> list[Chart]:
+    asked = {call.id for call in assistant.tool_calls if call.name == "show_chart"}
+    found = charts_from(message.content for message in tool_messages if message.tool_call_id in asked)
+    return [chart for chart in found if chart not in shown]
+
+
+def _saved_charts(conn: Any, thread_id: str, turn_id: int) -> list[Chart]:
+    return charts_from(str(row["content"]) for row in chat_repo.chart_results(conn, thread_id, turn_id=turn_id))
 
 
 def _memory_proposals(assistant: Message, tool_messages: list[Message]) -> list[MemoryProposalEvent]:
@@ -1063,6 +1089,7 @@ async def _replay(prepared: Prepared) -> AsyncIterator[ChatEvent]:
         citations=_citations(prepared.citations),
         tools_used=[ToolUse(name=item["name"], args_brief=item["args_brief"]) for item in prepared.tools_used],
         grounding=grounding,  # type: ignore[arg-type]
+        charts=prepared.charts,
     )
     yield UsageEvent(turns_left_today=prepared.turns_left, tokens={"input": 0, "output": 0, "cached": 0})
     yield DoneEvent(turn_id=prepared.turn_id, status="ok" if grounding != "fallback" else "fallback")

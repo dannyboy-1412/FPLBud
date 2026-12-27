@@ -158,6 +158,149 @@
     },
     "message.final": {
       "$defs": {
+        "Chart": {
+          "additionalProperties": false,
+          "description": "Drawn by the client from FPLBud's own data. The model picks what to show, never the figures.",
+          "properties": {
+            "kind": {
+              "enum": [
+                "line",
+                "fixtures"
+              ],
+              "title": "Kind",
+              "type": "string"
+            },
+            "title": {
+              "title": "Title",
+              "type": "string"
+            },
+            "unit": {
+              "title": "Unit",
+              "type": "string"
+            },
+            "labels": {
+              "items": {
+                "type": "string"
+              },
+              "title": "Labels",
+              "type": "array"
+            },
+            "series": {
+              "default": [],
+              "items": {
+                "$ref": "#/$defs/ChartSeries"
+              },
+              "title": "Series",
+              "type": "array"
+            },
+            "rows": {
+              "default": [],
+              "items": {
+                "$ref": "#/$defs/ChartRow"
+              },
+              "title": "Rows",
+              "type": "array"
+            }
+          },
+          "required": [
+            "kind",
+            "title",
+            "unit",
+            "labels"
+          ],
+          "title": "Chart",
+          "type": "object"
+        },
+        "ChartMatch": {
+          "additionalProperties": false,
+          "properties": {
+            "opponent": {
+              "title": "Opponent",
+              "type": "string"
+            },
+            "home": {
+              "title": "Home",
+              "type": "boolean"
+            },
+            "fdr": {
+              "title": "Fdr",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "opponent",
+            "home",
+            "fdr"
+          ],
+          "title": "ChartMatch",
+          "type": "object"
+        },
+        "ChartRow": {
+          "additionalProperties": false,
+          "properties": {
+            "name": {
+              "title": "Name",
+              "type": "string"
+            },
+            "cells": {
+              "items": {
+                "items": {
+                  "$ref": "#/$defs/ChartMatch"
+                },
+                "type": "array"
+              },
+              "title": "Cells",
+              "type": "array"
+            }
+          },
+          "required": [
+            "name",
+            "cells"
+          ],
+          "title": "ChartRow",
+          "type": "object"
+        },
+        "ChartSeries": {
+          "additionalProperties": false,
+          "properties": {
+            "name": {
+              "title": "Name",
+              "type": "string"
+            },
+            "team": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Team"
+            },
+            "values": {
+              "items": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "title": "Values",
+              "type": "array"
+            }
+          },
+          "required": [
+            "name",
+            "values"
+          ],
+          "title": "ChartSeries",
+          "type": "object"
+        },
         "Citation": {
           "additionalProperties": false,
           "properties": {
@@ -272,6 +415,14 @@
             "type": "string"
           },
           "title": "Disclaimers",
+          "type": "array"
+        },
+        "charts": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Chart"
+          },
+          "title": "Charts",
           "type": "array"
         }
       },

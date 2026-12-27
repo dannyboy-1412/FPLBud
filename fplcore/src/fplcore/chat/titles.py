@@ -10,6 +10,7 @@ from typing import Any
 
 import httpx
 
+from fplcore.chat.links import without_links
 from fplcore.db import chat_repo
 from fplcore.settings import Settings
 
@@ -37,7 +38,7 @@ OpenConn = Callable[[], AbstractContextManager[Any]]
 
 
 def title_source(text: str) -> str:
-    return " ".join(text.split())[:TITLE_SOURCE_CHARS]
+    return without_links(text)[:TITLE_SOURCE_CHARS]
 
 
 def sanitise_title(raw: str) -> str | None:

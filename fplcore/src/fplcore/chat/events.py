@@ -73,6 +73,36 @@ class ToolUse(_Event):
     args_brief: str
 
 
+class ChartSeries(_Event):
+    name: str
+    team: str | None = None
+    # One value for each label. None is a gameweek without a match.
+    values: list[float | None]
+
+
+class ChartMatch(_Event):
+    opponent: str
+    home: bool
+    fdr: int
+
+
+class ChartRow(_Event):
+    name: str
+    # One list of matches for each label. Empty is a blank, two is a double.
+    cells: list[list[ChartMatch]]
+
+
+class Chart(_Event):
+    """Drawn by the client from FPLBud's own data. The model picks what to show, never the figures."""
+
+    kind: Literal["line", "fixtures"]
+    title: str
+    unit: str
+    labels: list[str]
+    series: list[ChartSeries] = []
+    rows: list[ChartRow] = []
+
+
 @_event("message.final")
 class MessageFinal(_Event):
     message_id: int
@@ -82,6 +112,7 @@ class MessageFinal(_Event):
     tools_used: list[ToolUse]
     grounding: Literal["ok", "repaired", "fallback"]
     disclaimers: list[str] = []
+    charts: list[Chart] = []
 
 
 @_event("memory.proposal")

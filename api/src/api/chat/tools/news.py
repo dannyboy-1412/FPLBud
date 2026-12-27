@@ -263,7 +263,7 @@ def _clean_sources(raw: Any, cited: list[dict[str, Any]]) -> list[dict[str, Any]
     return sources
 
 
-def _reported_gameweeks(summary: str, facts: list[dict[str, Any]]) -> list[dict[str, int]]:
+def reported_gameweeks(summary: str, facts: list[dict[str, Any]]) -> list[dict[str, int]]:
     """Gameweeks the reports name, as data, so an answer quoting one passes the grounding check."""
     text = " ".join([summary, *(fact["claim"] for fact in facts)])
     found = {int(raw) for raw in _GAMEWEEK.findall(text)}
@@ -302,18 +302,45 @@ def search(
     timeout_s: float = SEARCH_TIMEOUT_S,
 ) -> dict[str, Any]:
     """One searched completion, billed to spend. Raises LlmError when the call or its JSON fails."""
+    message, _ = web_completion(
+        settings,
+        system=SEARCH_SYSTEM,
+        user=f"Today is {today}. Find the latest on: {query}",
+        tool={
+            "type": "openrouter:web_search",
+            "parameters": {"max_results": 5, "max_uses": 1, "search_context_size": "low"},
+        },
+        hold_usd=SEARCH_HOLD_USD,
+        spend=spend,
+        timeout_s=timeout_s,
+    )
+    parsed = _parse_json_content(message.get("content"))
+    summary = re.sub(r"\s+", " ", str(parsed.get("summary") or "")).strip()
+    facts = _clean_facts(parsed.get("facts"))
+    return {
+        "searched_on": today,
+        "summary": summary,
+        "facts": facts,
+        "reported_gameweeks": reported_gameweeks(summary, facts),
+        "sources": _clean_sources(parsed.get("sources"), _citations(message)),
+    }
+
+
+def web_completion(
+    settings: Settings,
+    *,
+    system: str,
+    user: str,
+    tool: dict[str, Any],
+    hold_usd: float,
+    spend: Usage | None,
+    timeout_s: float,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """One completion with a server-side web tool. Returns its message and raw usage, and bills spend."""
     payload = {
         "model": settings.resolved_chat_model,
-        "messages": [
-            {"role": "system", "content": SEARCH_SYSTEM},
-            {"role": "user", "content": f"Today is {today}. Find the latest on: {query}"},
-        ],
-        "tools": [
-            {
-                "type": "openrouter:web_search",
-                "parameters": {"max_results": 5, "max_uses": 1, "search_context_size": "low"},
-            }
-        ],
+        "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
+        "tools": [tool],
         # Reasoning shares max_tokens. At the default effort it used most of 1,200 and cut the JSON off.
         "reasoning": {"effort": "low"},
         "max_tokens": 3000,
@@ -323,8 +350,8 @@ def search(
         "HTTP-Referer": settings.next_public_site_url,
         "X-Title": "FPLBud",
     }
-    _bill(spend, Usage(cost_usd=SEARCH_HOLD_USD))
-    release = Usage(cost_usd=-SEARCH_HOLD_USD)
+    _bill(spend, Usage(cost_usd=hold_usd))
+    release = Usage(cost_usd=-hold_usd)
     try:
         with client_factory(settings) as client:
             response = client.post(
@@ -350,16 +377,7 @@ def search(
         _bill(spend, release)
     _bill(spend, usage)
     message = (body.get("choices") or [{}])[0].get("message") or {}
-    parsed = _parse_json_content(message.get("content"))
-    summary = re.sub(r"\s+", " ", str(parsed.get("summary") or "")).strip()
-    facts = _clean_facts(parsed.get("facts"))
-    return {
-        "searched_on": today,
-        "summary": summary,
-        "facts": facts,
-        "reported_gameweeks": _reported_gameweeks(summary, facts),
-        "sources": _clean_sources(parsed.get("sources"), _citations(message)),
-    }
+    return message, body.get("usage") or {}
 
 
 def _shared_search(

@@ -56,9 +56,11 @@ export function RailResizer({ onChange }: { onChange: (rail: Rail, done: boolean
       onChange({ ...rail, collapsed: !rail.collapsed }, true);
       return;
     }
+    // The saved width, because the one on screen may still be moving from the last press.
+    const from = rail.width == null ? slotWidth() : clampRail(rail.width, window.innerWidth);
     const wanted = {
-      ArrowLeft: slotWidth() - RAIL_STEP,
-      ArrowRight: slotWidth() + RAIL_STEP,
+      ArrowLeft: from - RAIL_STEP,
+      ArrowRight: from + RAIL_STEP,
       Home: RAIL_MIN,
       End: railMax(window.innerWidth),
     }[event.key];

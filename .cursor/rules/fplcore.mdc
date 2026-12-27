@@ -36,8 +36,8 @@ Source root: `fplcore/src/fplcore/`.
 | `models.py` | Pydantic types for those payloads. `FplModel` ignores unknown fields. String numerics (`form`, `expected_*`, `selected_by_percent`, …) are coerced in validators. `now_cost` stays an int in tenths of £m. |
 | `team_import.py` | `derive_free_transfers`, `estimate_selling_price`, `chips_available_this_half`, `player_flags`, `build_snapshot`, `apply_overrides`, `TeamSnapshot`. |
 | `metrics/compute.py` | Offline component scores. `compute_player_metrics` writes one `MetricRow` per player for `next_gw` through `next_gw+5`, `horizon=1`. |
-| `metrics/combine.py` | Per-request maths: `availability`, `playing_share`, `projected_points`. |
-| `metrics/expected_points.py` | Expected FPL points per fixture from the scoring rules. `compute_expected_points` feeds `MetricRow.expected_points`. |
+| `metrics/combine.py` | Per-request maths: `availability`, `playing_share`, `week_rating`. |
+| `metrics/pick_rating.py` | How good a pick each player is per gameweek, fitted to past starts. `compute_pick_ratings` feeds `MetricRow.expected_points`. `mark` and `tier` turn a rating into what people see. |
 | `metrics/matches.py` | One row per club and finished match, with xG for and against. |
 | `optimise.py` | PuLP/CBC. `PlayerOpt` in, `optimise_horizon` out (`best`, `roll`, `fewer`, `all`). |
 | `agent/queue.py` | `enqueue_run`, `claim_run` (`FOR UPDATE SKIP LOCKED`), `fail_stale_runs`, `finish_run`. A worker whose run was claimed again gets `RunTakenOver` and writes nothing. |
@@ -45,10 +45,10 @@ Source root: `fplcore/src/fplcore/`.
 | `agent/chips.py` | Rule thresholds for bench boost, triple captain, free hit, wildcard. |
 | `explain/` | `Explainer` protocol, `TemplateExplainer` (default), `LLMExplainer` (when `LLM_API_KEY` and `LLM_MODEL` are set), `get_explainer`. |
 | `llm.py` | `OpenRouterClient` for squad-score sentences and the explainer. `grounding_ok` checks numbers only. Chat answers are checked in `chat/guard.py`. |
-| `lineup.py` | Suggested XI for a saved squad, with a reason for each change. Projections only, no model. |
+| `lineup.py` | Suggested XI for a saved squad, with a reason for each change. Ratings only, no model. |
 | `transfer_advice.py` | This-week transfer advice over three gameweeks, no hits: verdict, options, and the case for each move. |
 | `transfer_search.py`, `squad_value.py` | Searches sets of transfers and values a squad by its best XI, captain and bench cover each gameweek. |
-| `player_case.py`, `reasons.py` | The evidence behind a projection, and the plain-English reasons and warnings built from it. |
+| `player_case.py`, `reasons.py` | The evidence on a player (`PlayerCase`, `Lens`), and the plain-English reasons and warnings built from it. |
 | `stats/` | Market, insights, squad, season, and the 0–10 squad score (`stats/report.py`, `stats/score_reason.py`). Pure functions over rows the API loads. |
 | `db/connection.py` | `connect`, pool, `pooled_connection`. |
 | `rules.py` | `check_transfer`: position, selling-price budget, three per club, already owned, `can_transact`. |
@@ -66,12 +66,14 @@ Source root: `fplcore/src/fplcore/`.
 
 **Metrics (offline).** `compute_player_metrics` builds raw values, then scores. Form, xGI and value are percentile ranks within position among players with at least one appearance in the last 5 rounds; everyone else scores 0. Trend is a percentile across all players. Fixture, home and minutes are already on 0–1. `fixture_score` blends FDR ease `(5-FDR)/4` with opponent form (xG for / xG against over the last 6 finished matches, shrunk with a 3-match prior). Attackers use the opponent's xG-against percentile; defenders and keepers use one minus the opponent's xG-for percentile. With no finished matches the score is FDR ease only. `minutes_score` is an EWMA of starts over the last 6 matches (α=0.4) times `0.35 + 0.65 ×` the weighted share of the match played on those starts. Rows are stored by ingest via `replace_metrics`, which also inserts a `data_versions` row.
 
-**Projection (per request).** `combine.py`:
+**Pick rating.** `metrics/pick_rating.py` and `combine.py`. A rating is never sent to the browser or to the chat model. Show a tier, a mark out of 10, or the real figures instead:
 
-- `expected_points` is stored per player and gameweek, summed over fixtures and assuming the player is available. Scores and saved weights do not change it.
+- The rating is stored in the `expected_points` column (the name predates it) per player and gameweek, summed over fixtures and assuming the player is available. Scores and saved weights do not change it.
 - `avail` decays a doubtful player by `0.5^(k-1)` as the gameweek index moves out. Status `u` is 0. Null chance and status `a` is 1.
-- A player with no minutes this season is stored as 0. An easy fixture is not evidence they will start.
-- `proj = avail · expected_points`. A blank gameweek is 0. A double adds both fixtures.
+- A player with no minutes this season is rated 0. An easy fixture is not evidence they will start.
+- `proj = avail · rating`. A blank gameweek is 0. A double adds both fixtures.
+- The Team page and chat use `rate_options` / `rate_projections`, which rate players from the stored matches at request time, so they do not wait for the next metrics run.
+- The captain is chosen on `SquadOption.armband`, which leans on the chance of a big score and rules out defenders and goalkeepers.
 
 **Team import.** Public endpoints only. `my-team` is never called (it needs an FPL login). Free transfers are derived from `history.current` and chips: start at 1 going into GW2; wildcard/free hit keeps the count; otherwise `FT = clamp(FT - free_used + 1, 1, 1+max_extra)`. Selling price uses the latest `element_in_cost`, or `now_cost - cost_change_start` if held from GW1, then the half-up rule when price has risen. `build_snapshot` hashes the squad so a repeat import can reuse the row (`save_snapshot` in `db/repos.py`). User overrides for FT, bank and the 15 picks are applied in `apply_overrides` and stored on the snapshot.
 
@@ -81,7 +83,7 @@ Source root: `fplcore/src/fplcore/`.
 
 **Chips (`advise_chips`).** Bench boost recommends when bench projection ≥ 12. Triple captain when captain projection ≥ 10. Free hit when a one-week unlimited solve gains ≥ 12 or 4+ squad players blank. Wildcard only at horizon 5, when gain ≥ 20. Horizon 1 collapses `consider_gw_*` to `play_now` or `hold`. `expires_soon` is true when `stop_event` is within 3 gameweeks. The bench-boost loops that look for a double gameweek are empty; that advice is the points threshold only.
 
-**Lineup and transfer advice (separate from the three-horizon agent).** Neither calls a model. `advise_transfers` compares every option with waiting a week and moving then, and recommends a move only when it beats that by `TUNING.margin`. Every reason must come from a figure in the `CaseBook`, so the text cannot disagree with the projection. A stored row is current only while `inputs_hash` (projections, prices, flags) matches. Bump `LINEUP_RULES_VERSION` or `TRANSFER_RULES_VERSION` when the rules or the payload change. Chat's transfer tools and the background agent still use `optimise_horizon`.
+**Lineup and transfer advice (separate from the three-horizon agent).** Neither calls a model. `advise_transfers` compares every option with waiting a week and moving then, and recommends a move only when it beats that by `TUNING.margin`. Every reason must come from a figure in the `CaseBook`, so the text cannot disagree with the choice. Neither payload may hold a points forecast; `tests/test_transfer_advice.py` checks this. A stored row is current only while `inputs_hash` (projections, prices, flags) matches. Bump `LINEUP_RULES_VERSION` or `TRANSFER_RULES_VERSION` when the rules or the payload change. Chat's transfer tools and the background agent still use `optimise_horizon`.
 
 ## Boundaries
 

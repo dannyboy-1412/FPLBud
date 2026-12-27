@@ -1,10 +1,12 @@
+from dataclasses import replace
+
 import pytest
 
 from fplcore.constants import SQUAD_MAX_PLAY, SQUAD_MIN_PLAY
 from fplcore.lineup import (
     LineupRejected,
     lineup_cache_hash,
-    lineup_from_projections,
+    lineup_from_ratings,
     validate_lineup,
 )
 from fplcore.optimise import PlayerOpt
@@ -32,7 +34,7 @@ def _legal() -> dict:
 
 def test_legal_lineup_passes() -> None:
     lineup = validate_lineup(_legal(), _positions())
-    assert lineup.source == "projection"
+    assert lineup.source == "rating"
     assert len(lineup.starters) == 11
     assert lineup.captain_id == 13
     assert lineup.vice_id == 8
@@ -93,11 +95,11 @@ def _fifteen() -> list[PlayerOpt]:
     return players
 
 
-def test_projected_xi_is_legal() -> None:
+def test_the_best_xi_is_legal() -> None:
     players = _fifteen()
-    lineup = lineup_from_projections(players)
+    lineup = lineup_from_ratings(players)
     positions = {player.id: player.position_id for player in players}
-    assert lineup.source == "projection"
+    assert lineup.source == "rating"
     assert len(lineup.starters) == 11
     assert lineup.captain_id in lineup.starters
     assert lineup.vice_id in lineup.starters
@@ -119,3 +121,13 @@ def test_lineup_cache_hash_tracks_squad_and_weights_only() -> None:
     assert lineup_cache_hash([3, 1, 2], weights) == lineup_cache_hash([1, 2, 3], reordered)
     assert lineup_cache_hash([1, 2, 3], weights) != lineup_cache_hash([1, 2, 4], weights)
     assert lineup_cache_hash([1, 2, 3], weights) != lineup_cache_hash([1, 2, 3], {**weights, "form": 0.4})
+
+
+def test_the_armband_follows_the_captain_score_and_not_the_rating() -> None:
+    players = [replace(player, armband=[player.proj[0] - 15 * (player.position_id < 3)]) for player in _fifteen()]
+    defender = next(player for player in players if player.position_id == 2)
+    players[players.index(defender)] = replace(defender, proj=[9.0, 1.0], armband=[-6.0])
+    lineup = lineup_from_ratings(players)
+    positions = {player.id: player.position_id for player in players}
+    assert defender.id in lineup.starters
+    assert positions[lineup.captain_id] > 2 and positions[lineup.vice_id] > 2

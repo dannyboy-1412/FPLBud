@@ -21,3 +21,4 @@ def test_template_mentions_transfer() -> None:
     )
     assert "Saka" in text and "Palmer" in text
     assert "Haaland" in text
+    assert "point" not in text and "6.4" not in text and "8.1" not in text

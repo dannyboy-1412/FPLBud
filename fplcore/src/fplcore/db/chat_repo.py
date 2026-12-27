@@ -625,7 +625,7 @@ def usage_today(conn: Connection, user_id: str) -> dict[str, Any]:
     row = _one(
         conn,
         """
-        select turns, input_tokens, output_tokens, cost_usd, optimiser_calls
+        select turns, input_tokens, output_tokens, cost_usd
           from chat_usage
          where user_id = %s and day = current_date
         """,
@@ -637,7 +637,6 @@ def usage_today(conn: Connection, user_id: str) -> dict[str, Any]:
             "input_tokens": 0,
             "output_tokens": 0,
             "cost_usd": 0.0,
-            "optimiser_calls": 0,
         }
     row["cost_usd"] = float(row["cost_usd"])
     return row
@@ -670,39 +669,6 @@ def global_spend(conn: Connection) -> float:
     if row is None:
         return 0.0
     return float(row["cost_usd"])
-
-
-def consume_optimiser(conn: Connection, user_id: str, hourly_cap: int | None) -> bool:
-    """Refuse once this user has started `hourly_cap` optimiser calls in the last hour. None never refuses."""
-    if hourly_cap is not None and count_optimiser_calls(conn, user_id, within_seconds=3600) >= hourly_cap:
-        return False
-    row = conn.execute(
-        """
-        insert into chat_usage (user_id, day, optimiser_calls)
-        values (%s, current_date, 1)
-        on conflict (user_id, day) do update
-          set optimiser_calls = chat_usage.optimiser_calls + 1
-        returning optimiser_calls
-        """,
-        [user_id],
-    ).fetchone()
-    return row is not None
-
-
-def count_optimiser_calls(conn: Connection, user_id: str, *, within_seconds: int) -> int:
-    row = conn.execute(
-        """
-        select count(*) as n
-          from chat_tool_calls c
-         where c.user_id = %s
-           and c.name = 'run_transfer_optimiser'
-           and not c.cached
-           and coalesce(c.error_code, '') not in ('INVALID_ARGUMENT', 'UNKNOWN_TOOL', 'RATE_LIMITED')
-           and c.created_at > now() - (%s || ' seconds')::interval
-        """,
-        [user_id, within_seconds],
-    ).fetchone()
-    return int(_mapped(row)["n"]) if row is not None else 0
 
 
 def list_memory(conn: Connection, user_id: str) -> list[dict[str, Any]]:

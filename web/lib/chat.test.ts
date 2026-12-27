@@ -201,7 +201,7 @@ describe("refused questions", () => {
 });
 
 describe("question limits", () => {
-  const base = { turns_used: 3, optimiser_calls: 0, resets_at: "00:00 UTC" };
+  const base = { turns_used: 3, resets_at: "00:00 UTC" };
 
   it("keeps a null limit as unlimited", () => {
     const usage = usageFrom({ ...base, plan: "super", turns_left: null, daily_cap: null });

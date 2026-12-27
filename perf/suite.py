@@ -28,13 +28,13 @@ from fplcore.explain.factory import get_explainer
 from fplcore.explain.protocol import HorizonResult
 from fplcore.explain.template import TemplateExplainer
 from fplcore.gameweeks import pick_started_gameweek, pick_upcoming_gameweek
-from fplcore.lineup import lineup_cache_hash, lineup_from_projections, validate_lineup
+from fplcore.lineup import lineup_cache_hash, lineup_from_ratings, validate_lineup
 from fplcore.llm import _parse_json_content, grounding_ok
 from fplcore.metrics.combine import (
     availability,
     playing_share,
     poisson_clean_sheet,
-    projected_points,
+    week_rating,
 )
 from fplcore.metrics.compute import (
     compute_form_raw,
@@ -62,7 +62,7 @@ from fplcore.optimise import (
     pick_best_plan,
     solve_for_transfers,
 )
-from fplcore.projections import GameweekProjection, PlayerProjection
+from fplcore.player_case import CaseBook, model_data
 from fplcore.settings import Settings
 from fplcore.stats.attention import fixture_runs, squad_attention
 from fplcore.stats.insights import (
@@ -76,7 +76,6 @@ from fplcore.stats.market import movers_24h, price_movers, price_pressure, top_t
 from fplcore.stats.report import (
     performing_players,
     score_starting_xi,
-    xi_expected_points,
 )
 from fplcore.stats.season import captain_returns, season_rows, season_summary
 from fplcore.stats.squad import (
@@ -350,12 +349,12 @@ def _metric_jobs(world: World) -> list[Job]:
             last = fixture_features_for_gw(players, world.fixtures_frame, world.next_gw + offset)
         return last
 
-    def project() -> float:
+    def rate() -> float:
         total = 0.0
         for card in world.cards:
             chance = card["chance_of_playing_next_round"]
-            total += projected_points(
-                expected_points=float(card["minutes_score"]) * 4.0 * int(card["fixture_count"]),
+            total += week_rating(
+                rating=float(card["minutes_score"]) * 4.0 * int(card["fixture_count"]),
                 avail=availability(
                     chance_of_playing_next_round=None if chance is None else int(chance),
                     status=str(card["status"]),
@@ -392,10 +391,10 @@ def _metric_jobs(world: World) -> list[Job]:
             "Python loop over players. Suspected hot spot inside metric compute.",
         ),
         _job(
-            "score_and_project",
+            "rate_a_week",
             "fplcore.metrics.combine",
-            f"availability, playing share and projected points for {len(world.cards)} players",
-            project,
+            f"availability, playing share and rating for {len(world.cards)} players",
+            rate,
         ),
     ]
 
@@ -630,50 +629,27 @@ def _stats_jobs(world: World) -> list[Job]:
             ),
         )
 
-    projections = [
-        PlayerProjection(
-            id=int(row["id"]),
-            web_name=str(row["web_name"]),
-            first_name="",
-            second_name="",
-            team_id=int(row["team_id"]),
-            team_short=str(row["team_short"]),
-            position_id=int(row["position_id"]),
-            now_cost=int(row["now_cost"]),
-            selected_by_percent=float(row.get("selected_by_percent") or 0.0),
-            form=float(row.get("form") or 0.0),
-            status=str(row.get("status") or "a"),
-            news="",
-            chance_of_playing_next_round=row.get("chance_of_playing_next_round"),
-            can_transact=True,
-            removed=False,
-            proj=float(row.get("proj") or 0.0),
-            by_gw=(
-                GameweekProjection(
-                    gw=world.next_gw,
-                    proj=float(row.get("proj") or 0.0),
-                    fixture_count=int(row.get("fixture_count") or 1),
-                    availability=1.0,
-                    playing_share=1.0 if int(row.get("minutes") or 0) > 0 else 0.0,
-                    scores={
-                        "form": float(row.get("form_score") or 0.0),
-                        "fixture": float(row.get("fixture_score") or 0.0),
-                        "home": float(row.get("home_score") or 0.0),
-                        "xgi": float(row.get("xgi_score") or 0.0),
-                        "value": float(row.get("value_score") or 0.0),
-                        "minutes": float(row.get("minutes_score") or 0.0),
-                        "trend": float(row.get("trend_score") or 0.0),
-                    },
-                ),
-            ),
-        )
-        for row in world.rows_by_id.values()
-    ]
+    book = CaseBook.of(
+        model_data(
+            world.players.to_dict("records"),
+            world.history.to_dict("records"),
+            [
+                {
+                    **row,
+                    "home_short": world.team_names[int(row["team_h"])],
+                    "away_short": world.team_names[int(row["team_a"])],
+                }
+                for row in world.fixtures_frame.to_dict("records")
+            ],
+            next_gw=world.next_gw,
+            weeks=1,
+        ),
+        world.opt_players,
+    )
 
     def report() -> object:
         return (
-            score_starting_xi(world.starters, projections),
-            xi_expected_points(world.starters, projections),
+            score_starting_xi(world.starters, book),
             performing_players(cards, squad_ids),
             squad_attention(cards, squad_ids, gameweeks=run_weeks, fixtures_by_team=runs_by_team),
         )
@@ -698,7 +674,7 @@ def _stats_jobs(world: World) -> list[Job]:
         _job(
             "squad_report",
             "fplcore.stats.report",
-            f"XI projection and squad score against {count} players",
+            f"squad score and attention list against {count} players",
             report,
         ),
     ]
@@ -756,7 +732,7 @@ def _lineup_jobs(world: World) -> list[Job]:
     squad = [player for player in world.opt_players if player.in_squad]
 
     def lineup() -> object:
-        suggested = lineup_from_projections(squad)
+        suggested = lineup_from_ratings(squad)
         validated = validate_lineup(suggested.to_dict(), world.positions)
         if not lineup_cache_hash(world.squad_ids, {"form": 0.3, "xgi": 0.35}):
             raise RuntimeError("the lineup has no cache key")

@@ -1,11 +1,19 @@
 import { describe, expect, it } from "vitest";
-import type { AdvicePlayer, PublicTeam, TransferMove, TransferOption } from "./api";
-import { applyOption, nextMoveLine, optionLabel, optionTitle, placeSquad, signed, sourceRows } from "./squad-advice";
+import type { AdvicePlayer, Lens, PublicTeam, TransferMove, TransferOption } from "./api";
+import {
+  applyOption,
+  lensPairs,
+  nextMoveLine,
+  optionLabel,
+  optionStamp,
+  optionTitle,
+  placeSquad,
+  signed,
+  weeksBetter,
+} from "./squad-advice";
 
-const NO_POINTS = { goals: 0, assists: 0, clean_sheets: 0, saves: 0, defensive: 0, bonus: 0, minutes: 0 };
-
-function player(element: number, sources = {}): AdvicePlayer {
-  return { element, web_name: `P${element}`, sources: { ...NO_POINTS, ...sources } } as AdvicePlayer;
+function player(element: number): AdvicePlayer {
+  return { element, web_name: `P${element}` } as AdvicePlayer;
 }
 
 const team = {
@@ -68,13 +76,36 @@ describe("option wording", () => {
   });
 });
 
-describe("figures", () => {
-  it("signs a gain and leaves nothing unsigned", () => {
-    expect([signed(1.25), signed(-0.8), signed(-0.04)]).toEqual(["+1.3", "−0.8", "0.0"]);
+describe("how strong an option is", () => {
+  it("only says hold about waiting", () => {
+    expect(optionStamp(option([], { verdict: "hold" }))).toBe("Hold");
+    expect(optionStamp(option([[1, 98]], { verdict: "hold" }))).toBe("Not worth it");
+    expect(optionStamp(option([[1, 98]], { verdict: "strong" }))).toBe("Strong move");
   });
 
-  it("drops empty sources and keeps playing time last", () => {
-    const rows = sourceRows(player(1, { goals: 1, minutes: 6 }), player(2, { goals: 2, bonus: 3, minutes: 6 }));
-    expect(rows.map((row) => row.key)).toEqual(["bonus", "goals", "minutes"]);
+  it("counts the gameweeks that get better", () => {
+    const weeks = (...changes: TransferOption["weeks"][number]["change"][]) =>
+      weeksBetter(option([], { weeks: changes.map((change, index) => ({ gw: index + 1, change })) }));
+    expect(weeks("up", "same", "down")).toBe("Better in 1 of 3 gameweeks");
+    expect(weeks("up", "up")).toBe("Better every gameweek");
+    expect(weeks("same", "down")).toBe("No gameweek gets better");
+  });
+});
+
+describe("comparing two players", () => {
+  it("lines up the same lens and keeps one that only one player has", () => {
+    const lens = (key: Lens["key"], grade: Lens["grade"]): Lens => ({ key, label: key, grade, text: "" });
+    const rows = lensPairs([lens("defence", 2), lens("minutes", 5)], [lens("minutes", 4), lens("chances", 3)]);
+    expect(rows.map((row) => [row.key, row.out?.grade ?? null, row.in?.grade ?? null])).toEqual([
+      ["minutes", 5, 4],
+      ["chances", null, 3],
+      ["defence", 2, null],
+    ]);
+  });
+});
+
+describe("figures", () => {
+  it("signs a change and leaves nothing unsigned", () => {
+    expect([signed(1.25), signed(-0.8), signed(-0.04)]).toEqual(["+1.3", "−0.8", "0.0"]);
   });
 });

@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-RULES_VERSION = "2026-27-c"
-LAST_VERIFIED = "2026-10-12"
+RULES_VERSION = "2026-27-d"
+LAST_VERIFIED = "2026-12-26"
 
 TOPICS: dict[str, str] = {
     "squad": (
@@ -21,14 +21,14 @@ TOPICS: dict[str, str] = {
     ),
     "hits": (
         "A hit is −4 points per extra transfer. "
-        "FPLBud only suggests a hit when the projected gain clears that cost with a margin. "
-        "The margin is a model setting, not a guarantee."
+        "It is worth taking to replace a starter who will not play, or for a clear upgrade you will keep for several "
+        "gameweeks. It is not worth taking for a slight upgrade or a player who will sit on the bench."
     ),
     "chips": (
         "Each half of the season (gameweeks 1–19 and 20–38) has its own Wildcard, Free Hit, Bench Boost and Triple Captain. "
         "Wildcard and Free Hit allow unlimited transfers for that week. A Free Hit squad reverts afterwards. "
         "Bench Boost scores your bench. Triple Captain triples the captain. "
-        "Chip timing in FPLBud is a heuristic, not a solved plan."
+        "The right week depends on blanks, doubles, who is nailed and what the squad needs, so it is a judgement."
     ),
     "deadlines": (
         "The gameweek deadline is the first kickoff. After it, transfers and chips apply to the next gameweek. "
@@ -38,14 +38,18 @@ TOPICS: dict[str, str] = {
         "Prices are in tenths of a million internally and shown as £m to one decimal. "
         "Price-rise lists are pressure signals, not confirmed changes."
     ),
-    "projections": (
-        "FPLBud adds up the points a player is expected to score under the FPL rules: appearance, goals and "
-        "assists from xG and xA, clean sheets, goals conceded, saves, defensive contributions, bonus and an "
-        "average allowance for cards. Each part allows for expected minutes, the opponent's strength and home "
-        "advantage. Price, ownership and transfers play no part. "
-        "The total is scaled down by the chance of playing and is zero for a player with no minutes this season. "
-        "A blank gameweek projects zero and a double gameweek counts both fixtures. "
-        "It is a model estimate, not a prediction."
+    "ratings": (
+        "FPLBud does not forecast points. It judges each player the way a manager would, on separate questions: is he "
+        "fit and starting, how good are his chances (xG and xA per 90, penalties), what has he returned over the "
+        "season, how strong is the opponent, is he at home, and for goalkeepers and defenders how good his own "
+        "club's defence is. Each gets a grade from 1 to 5 with the evidence beside it, and together they give a tier: "
+        "great, good, fair, weak or out. "
+        "The weights were set on five past seasons and checked on seasons left out of the setting. What held up: "
+        "goalkeepers and defenders are decided by the opponent's attack and their own club's defence, and being at "
+        "home helps. How many saves a goalkeeper makes and how much bonus a player has had did not help to pick him. "
+        "Midfielders and forwards are decided by xG and xA per 90, then points per game, then the opponent's defence "
+        "and being at home. Points in the last five matches add nothing once those are known. "
+        "A tier compares players. It does not say how many points anyone will score."
     ),
 }
 

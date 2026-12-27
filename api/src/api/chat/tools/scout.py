@@ -1,7 +1,7 @@
 """Scouting evidence for a whole squad, and for the players who could come in.
 
 These are the first reads for advice. They return what a manager weighs (minutes, chances, opponents,
-set pieces, planning window) and leave the FPLBud projection out.
+set pieces, planning window) and no rating or forecast.
 """
 
 from __future__ import annotations
@@ -107,6 +107,8 @@ def cards_for(conn: Any, board: ScoutBoard, player_ids: list[int]) -> dict[int, 
             club=board.clubs.get(team_id),
             season_hauls=hauls.get(player_id, 0),
         )
+        # Past saves did not help to pick a goalkeeper, so the agent is not handed them as if they did.
+        cards[player_id].pop("saves_per_app", None)
     return cards
 
 
@@ -241,7 +243,7 @@ scout_my_squad = BoundTool(
         "season and lately, finishing against xG, set pieces, clean-sheet record, defensive contribution, "
         "the next 4 opponents rated by their real xG, news flags and warning signals, plus the planning "
         "window (free transfers, bank, when new chips arrive). The first read for any transfer, captain, "
-        "bench or squad question. It does not include projections."
+        "bench, chip or squad question."
     ),
     args_model=NoArgs,
     handler=_squad_run,
@@ -253,7 +255,7 @@ scout_targets = BoundTool(
     name="scout_targets",
     description=(
         "Players to bring in at one position, with the same evidence as scout_my_squad. Ranked across several "
-        "measures, not by projection, and leads_on says where each stands out. Set max_price_m to the selling "
+        "measures, and leads_on says where each stands out. Set max_price_m to the selling "
         "price plus the bank. max_ownership finds differentials. Pass player_ids to get the evidence for named "
         "players instead of a shortlist."
     ),

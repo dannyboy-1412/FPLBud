@@ -7,13 +7,11 @@ from pydantic import BaseModel, ConfigDict
 
 from api.chat.context import pounds
 from api.chat.tools.common import ok
-from api.chat.tools.reading import lookup_as_of, matches_by_team, with_matches
+from api.chat.tools.reading import lookup_as_of, upcoming_matches
 from api.services import player_detail, ranked_players
 from fplcore.chat.registry import BoundTool
 from fplcore.chat.types import ToolContext, ToolResult, failure
 from fplcore.constants import DEFAULT_WEIGHTS, POSITION_SHORT
-from fplcore.db.repos import current_season_id
-from fplcore.db.stats_repo import fixtures_for, next_gw_id
 
 Horizon = Literal[1, 2, 3, 4, 5]
 
@@ -30,12 +28,8 @@ def _run(ctx: ToolContext, args: BaseModel, conn: Any) -> ToolResult:
     if detail is None:
         return failure("NOT_FOUND", "No player with that id.", hint="Use search_players.")
     player = detail["player"]
-    ranked = {
-        int(row["id"]): row
-        for row in ranked_players(conn, weights=ctx.weights or DEFAULT_WEIGHTS, horizon=parsed.horizon)
-    }
-    row = ranked.get(int(player["id"]), {})
-    by_gw = _with_fixtures(conn, int(player["team_id"]), list(row.get("by_gw") or []), parsed.horizon)
+    ranked = ranked_players(conn, weights=ctx.weights or DEFAULT_WEIGHTS, horizon=1)
+    row = next((item for item in ranked if int(item["id"]) == int(player["id"])), {})
     history = [
         {
             "round": item.get("round"),
@@ -57,23 +51,14 @@ def _run(ctx: ToolContext, args: BaseModel, conn: Any) -> ToolResult:
             "status": player.get("status"),
             "chance": player.get("chance_of_playing_next_round"),
             "news": player.get("news") or "",
-            "proj": row.get("proj"),
-            "by_gw": by_gw,
+            "tier_next_gw": row.get("tier"),
+            "fixtures": upcoming_matches(conn, int(player["team_id"]), parsed.horizon),
             "recent": history,
         },
         as_of=lookup_as_of(conn),
         data_version=ctx.data_version,
+        notes=["This is a lookup. It does not hold enough to judge whether to buy, sell, start or bench him."],
     )
-
-
-def _with_fixtures(conn: Any, team_id: int, by_gw: list[dict[str, Any]], horizon: int) -> list[dict[str, Any]]:
-    try:
-        season = current_season_id(conn)
-        start = next_gw_id(conn, season)
-    except RuntimeError:
-        return by_gw[:horizon]
-    rows = fixtures_for(conn, season, [start + offset for offset in range(horizon)], team_id)
-    return with_matches(by_gw[:horizon], team_id, matches_by_team(rows))
 
 
 def _float(value: object) -> float | None:
@@ -88,8 +73,8 @@ def _float(value: object) -> float | None:
 get_player = BoundTool(
     name="get_player",
     description=(
-        "Quick lookup of one player: price, status, news, last few matches and FPLBud's projection. "
-        "For a decision use scout_targets or analyse_player, which carry the evidence."
+        "Quick lookup of one player: price, status, news, next opponents and last few matches. "
+        "For a decision use analyse_player, compare_players or scout_targets, which carry the evidence."
     ),
     args_model=PlayerArgs,
     handler=_run,

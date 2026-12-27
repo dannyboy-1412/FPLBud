@@ -1,4 +1,4 @@
-"""The advice explains the search's decision with figures that match the projection."""
+"""The advice explains the search's decision with real figures, and never with a points forecast."""
 
 from __future__ import annotations
 
@@ -10,9 +10,9 @@ import pytest
 
 from fplcore.constants import SQUAD_SELECT
 from fplcore.lineup import advise_lineup
-from fplcore.player_case import SOURCES, CaseBook, ModelData, PlayerCase, model_data
+from fplcore.player_case import SOURCES, CaseBook, ModelData, PlayerCase, model_data, rate_options
 from fplcore.projections import GameweekProjection, PlayerProjection, SquadOption
-from fplcore.reasons import payoff_odds, reasons_for, warnings_for
+from fplcore.reasons import is_close, reasons_for, shortfall, warnings_for
 from fplcore.transfer_advice import (
     advise_transfers,
     inputs_hash,
@@ -35,7 +35,8 @@ def _rows() -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, 
         players.append(
             {
                 "id": player_id, "team_id": team_id, "position_id": position, "minutes": 630, "starts": 7,
-                "expected_goals": 7 * goals, "expected_assists": 1.0, "assists": 1, "bonus": 2,
+                "expected_goals": 7 * goals, "expected_assists": 1.0, "assists": 1,
+                "points_per_game": 6.5 if goals > 0.5 else 3.0, "total_points": 45 if goals > 0.5 else 21,
                 "penalties_order": 1 if player_id == STAR else None,
             }
         )
@@ -43,8 +44,8 @@ def _rows() -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, 
             history.append(
                 {
                     "player_id": player_id, "round": gw, "opponent_team": _opponent(team_id, gw), "minutes": 90,
-                    "starts": 1, "expected_goals": goals, "expected_assists": 0.14, "bonus": 0, "saves": 3,
-                    "defensive_contribution": 5,
+                    "starts": 1, "expected_goals": goals, "expected_assists": 0.14,
+                    "defensive_contribution": 5, "total_points": 6 if goals > 0.5 else 3,
                 }
             )
     fixtures = []
@@ -79,28 +80,24 @@ def _options(data: ModelData, hurt: Sequence[int] = ()) -> list[SquadOption]:
     for row in _rows()[0]:
         player_id, team_id = int(row["id"]), int(row["team_id"])
         fit = 0.0 if player_id in hurt else 1.0
-        points = [fit * data.model.expected(player_id, team_id, gw).total for gw in data.gameweeks]
         name = {STAR: "Star", DEAR: "Dear"}.get(player_id, f"P{player_id}")
         projection = PlayerProjection(
             id=player_id, web_name=name, first_name="", second_name="", team_id=team_id, team_short=f"T{team_id}",
             position_id=int(row["position_id"]), now_cost=50, selected_by_percent=0.0, form=0.0,
             status="i" if player_id in hurt else "a", news="Knee injury - Unknown return date" if player_id in hurt else "",
             chance_of_playing_next_round=0 if player_id in hurt else None, can_transact=True, removed=False,
-            proj=sum(points),
-            by_gw=tuple(
-                GameweekProjection(gw, value, 1, fit, 1.0, {})
-                for gw, value in zip(data.gameweeks, points, strict=True)
-            ),
+            proj=0.0,
+            by_gw=tuple(GameweekProjection(gw, 0.0, 1, fit, 1.0, {}) for gw in data.gameweeks),
         )
         options.append(
             SquadOption(
                 id=player_id, web_name=name, team_id=team_id, position_id=projection.position_id,
                 cost=90 if player_id == DEAR else 55 if player_id == STAR else 50, sell=50,
-                in_squad=player_id < STAR, can_in=True, locked=False, proj=tuple(points), scores_gw1={},
+                in_squad=player_id < STAR, can_in=True, locked=False, proj=(0.0,) * WEEKS, scores_gw1={},
                 projection=projection, appear=(0.97 * fit,) * WEEKS,
             )
         )
-    return options
+    return rate_options(data, options)
 
 
 def _squad_players(options: Sequence[SquadOption]) -> list[dict[str, Any]]:
@@ -112,14 +109,45 @@ def _squad_players(options: Sequence[SquadOption]) -> list[dict[str, Any]]:
     ]
 
 
-def test_the_sources_add_up_to_the_projection(data: ModelData) -> None:
+def _keys(value: object) -> set[str]:
+    if isinstance(value, dict):
+        return {str(key) for key in value} | {found for item in value.values() for found in _keys(item)}
+    if isinstance(value, list | tuple):
+        return {found for item in value for found in _keys(item)}
+    return set()
+
+
+FORECASTS = {"proj", "points", "gain", "edge", "odds", "roll", "current_points", "expected_points", "sources"}
+
+
+def test_a_case_holds_the_week_ahead_and_the_real_record(data: ModelData) -> None:
     options = _options(data)
     book = CaseBook.of(data, options)
     for option in options:
         case = book[option.id]
-        assert sum(case.source(key, WEEKS) for key in SOURCES) == pytest.approx(sum(option.proj))
+        assert case.rating(WEEKS) == pytest.approx(sum(option.proj))
+        assert set(case.weeks[0].sources) == set(SOURCES)
         assert [week.gw for week in case.weeks] == [8, 9, 10]
         assert all(len(week.fixtures) == 1 for week in case.weeks)
+    star = book[STAR]
+    assert star.record.last_points == (6,) * 7
+    assert star.record.points_per_game == 6.5
+    assert star.record.xgi_per_90 == pytest.approx(90 * 5.9 / 630)
+    assert star.takes_penalties
+
+
+def test_every_lens_has_a_grade_and_says_what_it_is_based_on(data: ModelData) -> None:
+    book = CaseBook.of(data, _options(data))
+    star = {lens.key: lens for lens in book[STAR].lenses()}
+    assert list(star) == ["minutes", "chances", "fixture", "returns", "ceiling"]
+    assert all(1 <= lens.grade <= 5 and lens.text.endswith(".") for lens in star.values())
+    assert star["minutes"].text == "Started 6 of the last 6 matches."
+    assert star["chances"].text.startswith("0.84 expected goals and assists per 90")
+    assert star["chances"].text.endswith("First choice for penalties.")
+    assert star["returns"].text == "6.5 points a game this season. Latest first: 6, 6, 6, 6, 6, 6."
+    assert star["returns"].grade > {lens.key: lens for lens in book[9].lenses()}["returns"].grade
+    keeper = [lens.key for lens in book[1].lenses()]
+    assert keeper == ["minutes", "defence", "fixture", "returns"]
 
 
 def test_a_clear_upgrade_comes_with_its_reasons(data: ModelData) -> None:
@@ -129,23 +157,35 @@ def test_a_clear_upgrade_comes_with_its_reasons(data: ModelData) -> None:
     assert advice["gameweeks"] == [8, 9, 10]
     chosen = advice["options"][0]
     assert chosen["chosen"] and [option["chosen"] for option in advice["options"]].count(True) == 1
+    assert chosen["verdict"] == advice["verdict"] and advice["verdict"] in {"strong", "good", "close"}
     (move,) = chosen["moves"]
-    assert move["in_name"] == "Star" and move["gain"] > 0
-    assert 0.5 < move["odds"] < 1
-    goals = next(reason for reason in move["reasons"] if reason["kind"] == "goals")
-    assert goals["versus"]["in_value"] > goals["versus"]["out_value"]
-    assert "first choice for penalties" in goals["detail"]
+    assert (move["in_name"], move["strength"], move["close"]) == ("Star", "clear", False)
+    chances = next(reason for reason in move["reasons"] if reason["kind"] == "chances")
+    assert chances["versus"]["in_value"] > chances["versus"]["out_value"]
+    assert "first choice for penalties" in chances["detail"]
     assert set(advice["players"]) >= {str(move["out_id"]), str(move["in_id"])}
     assert len(chosen["starters"]) == 11 and STAR in chosen["starters"]
-    # The page draws both squads week by week, and the difference has to be the gain it states.
-    assert sum(w["points"] - w["roll"] for w in chosen["by_gw"]) == pytest.approx(chosen["gain"], abs=0.05)
-    assert any(option["action"] == "roll" for option in advice["options"])
+    assert [week["gw"] for week in chosen["weeks"]] == [8, 9, 10]
+    assert {week["change"] for week in chosen["weeks"]} == {"up"}
+    roll = next(option for option in advice["options"] if option["action"] == "roll")
+    assert roll["verdict"] == "hold" and {week["change"] for week in roll["weeks"]} == {"same"}
+
+
+def test_no_advice_carries_a_points_forecast(data: ModelData) -> None:
+    options = _options(data)
+    book = CaseBook.of(data, options)
+    transfers = advise_transfers(options, bank=5, free_transfers=1, book=book)
+    owned = [option for option in options if option.in_squad]
+    lineup = advise_lineup(owned, _squad_players(owned), book)
+    for answer in (transfers, lineup):
+        assert not _keys(answer) & FORECASTS
+        assert "xP" not in str(answer) and "project" not in str(answer)
 
 
 def test_a_better_player_out_of_reach_is_shown_with_the_reason(data: ModelData) -> None:
     options = _options(data)
     options = [
-        replace(option, proj=tuple(1.5 * points for points in option.proj)) if option.id == DEAR else option
+        replace(option, proj=tuple(1.5 * rating for rating in option.proj)) if option.id == DEAR else option
         for option in options
     ]
     advice = advise_transfers(options, bank=5, free_transfers=1, book=CaseBook.of(data, options))
@@ -176,26 +216,37 @@ def test_no_free_transfer_and_no_better_player(data: ModelData) -> None:
     assert (hold["action"], hold["verdict"], len(hold["options"])) == ("roll", "hold", 1)
 
 
-def test_payoff_odds_are_even_for_equal_players_and_grow_with_the_gap(data: ModelData) -> None:
-    options = _options(data)
-    book = CaseBook.of(data, options)
-    assert payoff_odds([book[8]], [book[8]], WEEKS) == pytest.approx(0.5)
-    ahead = payoff_odds([book[STAR]], [book[8]], WEEKS)
-    assert ahead > 0.55
-    assert payoff_odds([book[8]], [book[STAR]], WEEKS) == pytest.approx(1 - ahead)
+def test_a_close_pair_is_called_close_and_a_rival_says_what_it_lacks(data: ModelData) -> None:
+    book = CaseBook.of(data, _options(data))
+    assert is_close(book[8], book[8], WEEKS)
+    assert not is_close(book[8], book[STAR], WEEKS)
+    assert shortfall(book[8], book[STAR], WEEKS).startswith("Less goal threat, 0.24 xG")
+
+
+def test_form_built_on_one_match_is_a_warning(data: ModelData) -> None:
+    book = CaseBook.of(data, _options(data))
+    lucky = replace(book[STAR], record=replace(book[STAR].record, last_points=(2, 20, 1, 2, 2, 2, 11)))
+    steady = replace(book[STAR], record=replace(book[STAR].record, last_points=(9, 13, 8, 6, 5, 7)))
+
+    def kinds(player: PlayerCase) -> list[str]:
+        return [warning.kind for warning in warnings_for(book[8], player, 1)]
+
+    assert "form" in kinds(lucky) and "form" not in kinds(steady)
 
 
 def test_the_suggested_xi_explains_every_change(data: ModelData) -> None:
     options = [option for option in _options(data, hurt=[3]) if option.in_squad]
     squad = _squad_players(options)
     advice = advise_lineup(options, squad, CaseBook.of(data, options))
-    assert advice["gain"] == pytest.approx(advice["points"] - advice["current_points"], abs=0.02)
-    assert advice["gain"] > 0 and not advice["matches_current"]
+    assert advice["verdict"] == "clear" and not advice["matches_current"]
+    assert advice["score"] > advice["current_score"]
     ins = {change["in_id"] for change in advice["changes"]}
     assert ins == set(advice["starters"]) - {player["element"] for player in squad[:11]}
     hurt = next(change for change in advice["changes"] if change["out_id"] == 3)
     assert hurt["reasons"][0]["title"] == "P3 is out"
     assert advice["captain"][0]["id"] == advice["captain_id"]
+    # The armband goes to somebody who can score big, not to the goalkeeper who has it now.
+    assert advice["players"][str(advice["captain_id"])]["position_id"] > 2
     assert len(advice["bench_notes"]) == 4
     assert [note["id"] for note in advice["bench_notes"]] == advice["bench"]
 
@@ -208,7 +259,8 @@ def test_the_suggested_xi_explains_every_change(data: ModelData) -> None:
         for i, at in placed.items()
     ]
     again = advise_lineup(options, same, CaseBook.of(data, options))
-    assert again["matches_current"] and again["changes"] == [] and again["gain"] == 0
+    assert again["matches_current"] and again["changes"] == []
+    assert again["verdict"] == "settled" and again["score"] == again["current_score"]
     assert again["summary"].startswith("Your 11 and captain are already the best")
 
 
@@ -230,21 +282,24 @@ def test_cache_hash_changes_with_bank_transfers_and_selling_price() -> None:
     assert base != transfer_cache_hash([1, 2], {"form": 1}, 1, 10, {"1": 51})
 
 
-def _rated(case: PlayerCase, fdr: int, effect: float) -> PlayerCase:
+def _against(case: PlayerCase, fdr: int, source: float) -> PlayerCase:
     weeks = tuple(
-        replace(week, fixture_effect=effect, fixtures=tuple(replace(f, fdr=fdr) for f in week.fixtures))
+        replace(
+            week,
+            sources={**week.sources, "fixture": source / len(case.weeks)},
+            fixtures=tuple(replace(f, fdr=fdr) for f in week.fixtures),
+        )
         for week in case.weeks
     )
     return replace(case, weeks=weeks)
 
 
-def test_fixtures_are_only_called_kinder_when_the_ratings_agree(data: ModelData) -> None:
-    options = _options(data)
-    book = CaseBook.of(data, options)
-    out, star = _rated(book[13], 3, 0.0), book[STAR]
+def test_fixtures_are_only_called_kinder_when_the_difficulty_agrees(data: ModelData) -> None:
+    book = CaseBook.of(data, _options(data))
+    out, star = _against(book[13], 3, 0.0), book[STAR]
 
-    def titles(fdr: int, effect: float) -> list[str]:
-        into = _rated(star, fdr, effect)
+    def titles(fdr: int, source: float) -> list[str]:
+        into = _against(star, fdr, source)
         found = [*reasons_for(out, into, WEEKS), *warnings_for(out, into, WEEKS)]
         return [reason.title for reason in found if reason.kind == "fixtures"]
 
@@ -255,8 +310,7 @@ def test_fixtures_are_only_called_kinder_when_the_ratings_agree(data: ModelData)
 
 
 def test_a_weaker_player_is_not_sold_as_level(data: ModelData) -> None:
-    options = _options(data)
-    book = CaseBook.of(data, options)
-    (reason, *_rest) = reasons_for(book[STAR], book[13], WEEKS)
-    assert reason.title == "Weaker on points alone"
-    assert "fewer points than Star" in reason.detail
+    book = CaseBook.of(data, _options(data))
+    (reason, *_rest) = reasons_for(book[STAR], book[9], WEEKS)
+    assert reason.title == "Not an upgrade alone"
+    assert "Star is the stronger pick" in reason.detail

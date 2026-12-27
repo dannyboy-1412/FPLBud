@@ -62,7 +62,6 @@ class SolvedPlan:
     vice_id: int | None
     bank_after: int
     moves: list[TransferMove] = field(default_factory=list)
-    projected_points_by_gw: dict[int, float] = field(default_factory=dict)
 
 
 def _prefilter(players: list[PlayerOpt], current_ids: set[int]) -> list[PlayerOpt]:
@@ -219,10 +218,6 @@ def solve_for_transfers(
     proceeds = sum(by_id[pid].sell for pid in current if pid not in set(squad_ids))
     bank_after = bank + proceeds - spend
 
-    gw_proj: dict[int, float] = {}
-    for k in range(horizon):
-        gw_proj[k + 1] = round(sum((by_id[pid].proj[k] if k < len(by_id[pid].proj) else 0.0) for pid in squad_ids), 2)
-
     gw1 = 0.0
     for pid in xi_ids:
         gw1 += by_id[pid].proj[0] if by_id[pid].proj else 0.0
@@ -243,7 +238,6 @@ def solve_for_transfers(
         vice_id=vice_id,
         bank_after=bank_after,
         moves=_pair_transfers(current, set(squad_ids), by_id),
-        projected_points_by_gw=gw_proj,
     )
 
 

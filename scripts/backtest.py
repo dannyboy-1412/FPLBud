@@ -1,12 +1,13 @@
-"""Compare the old weighted-percentile projection with the expected-points model.
+"""Check the pick rating against the simple things a manager could sort by instead.
 
 Replays finished gameweeks of the current season from FPL's public API. Each
 gameweek only sees matches from earlier ones. Nothing touches the database.
 
     uv run python scripts/backtest.py [cache_dir]
 
-Injury flags are not archived, so every player is treated as available for both
-models. Penalty order is only known as of today, so the new model runs without it.
+Injury flags are not archived, so every player is treated as available. Penalty
+order is only known as of today, so the rating runs without it. One season is a
+small sample and football is noisy, so read small gaps as a tie.
 """
 
 from __future__ import annotations
@@ -25,13 +26,13 @@ import pandas as pd
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "fplcore" / "src"))
 
-from fplcore.constants import DEFAULT_WEIGHTS, MATCH_STATS_RETENTION_ROUNDS  # noqa: E402
-from fplcore.metrics.compute import compute_player_metrics  # noqa: E402
-from fplcore.metrics.expected_points import TUNING, Tuning, compute_expected_points  # noqa: E402
+from fplcore.constants import MATCH_STATS_RETENTION_ROUNDS  # noqa: E402
+from fplcore.metrics.pick_rating import compute_pick_ratings  # noqa: E402
 
 API = "https://fantasy.premierleague.com/api/"
 FIRST_GW = 6
-HOLDOUT_FROM = 11
+POSITIONS = {1: "goalkeepers", 2: "defenders", 3: "midfielders", 4: "forwards"}
+MODELS = ("rating", "form", "points_per_game", "fixture")
 STATS = (
     "minutes", "starts", "total_points", "goals_scored", "assists", "bonus", "saves",
     "defensive_contribution", "expected_goals", "expected_assists", "expected_goals_conceded",
@@ -133,74 +134,51 @@ def as_of(
     return frame, known, before[before["round"] >= gw - MATCH_STATS_RETENTION_ROUNDS]
 
 
-def old_projection(frame: pd.DataFrame, fixtures: pd.DataFrame, history: pd.DataFrame, gw: int) -> dict[int, float]:
-    """The retired formula: 1 + 6 x a weighted blend of percentiles, scaled by start rate."""
-    minutes = dict(zip(frame["id"], frame["minutes"], strict=True))
-    rows = compute_player_metrics(
-        players=frame, history=history, fixtures=fixtures, snapshots=pd.DataFrame(), next_gw=gw,
-        last_rounds=list(range(max(1, gw - 5), gw)), total_players=len(frame), hours_since_deadline=24.0,
-    )
-    total = sum(DEFAULT_WEIGHTS.values())
-    found: dict[int, float] = {}
-    for row in rows:
-        if row.computed_for_gw != gw:
-            continue
-        blend = sum(w * float(getattr(row, f"{key}_score")) for key, w in DEFAULT_WEIGHTS.items()) / total
-        playing = row.minutes_score if minutes[row.player_id] > 0 else 0.0
-        found[row.player_id] = row.fixture_count * playing * (1.0 + 6.0 * blend)
-    return found
-
-
-def new_projection(
-    frame: pd.DataFrame, fixtures: pd.DataFrame, history: pd.DataFrame, gw: int, tuning: Tuning = TUNING
-) -> dict[int, float]:
-    found = compute_expected_points(
-        players=frame, history=history, fixtures=fixtures, next_gw=gw, weeks=1, tuning=tuning
-    )
+def pick_ratings(frame: pd.DataFrame, fixtures: pd.DataFrame, history: pd.DataFrame, gw: int) -> dict[int, float]:
+    found = compute_pick_ratings(players=frame, history=history, fixtures=fixtures, next_gw=gw, weeks=1)
     return {player_id: item.total for (player_id, _gw), item in found.items()}
+
+
+def easiest_fixtures(fixtures: pd.DataFrame, gw: int) -> dict[int, float]:
+    """Each club's opponent difficulty, turned round so that higher is better."""
+    week = fixtures[fixtures["event"] == gw]
+    home = dict(zip(week["team_h"], 6.0 - week["team_h_difficulty"], strict=True))
+    away = dict(zip(week["team_a"], 6.0 - week["team_a_difficulty"], strict=True))
+    return {**home, **away}
 
 
 def replay_week(args: tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, int, pd.Timestamp]) -> pd.DataFrame:
     players, fixtures, history, gw, deadline = args
     frame, known, before = as_of(players, fixtures, history, gw, deadline)
     now = history[history["round"] == gw].set_index("player_id")
-    result = frame[["id", "web_name", "position_id"]].copy()
+    result = frame[["id", "web_name", "position_id", "form", "points_per_game"]].copy()
     result["gw"] = gw
-    result["old"] = result["id"].map(old_projection(frame, known, before, gw))
-    result["new"] = result["id"].map(new_projection(frame, known, before, gw))
+    result["rating"] = result["id"].map(pick_ratings(frame, known, before, gw))
+    result["fixture"] = frame["team_id"].map(easiest_fixtures(fixtures, gw))
     result["actual"] = result["id"].map(now["total_points"]).fillna(0.0)
-    result["played"] = result["id"].map(now["minutes"]).fillna(0.0) > 0
-    recent = before[(before["round"] >= gw - 5) & (before["minutes"] > 0)]["player_id"]
-    result["active"] = result["id"].isin(set(recent))
+    recent = before[before["round"] >= gw - 5].groupby("player_id")["starts"].sum()
+    # The players a manager would be choosing between: regulars who then started.
+    regular = result["id"].map(recent).fillna(0) >= min(3, gw - 1)
+    result["choice"] = regular & (result["id"].map(now["starts"]).fillna(0) > 0)
     return result
 
 
 def score(rows: pd.DataFrame, column: str) -> dict[str, float]:
-    error = rows[column] - rows["actual"]
-    weekly = [week[column].rank().corr(week["actual"].rank()) for _, week in rows.groupby("gw")]
-    best = [week.nlargest(20, column)["actual"].mean() for _, week in rows.groupby("gw")]
+    weeks = [week.dropna(subset=[column]) for _, week in rows.groupby("gw")]
     return {
-        "mae": float(error.abs().mean()),
-        "rmse": float(np.sqrt((error**2).mean())),
-        "bias": float(error.mean()),
-        "rank_corr": float(np.mean(weekly)),
-        "top20_actual": float(np.mean(best)),
+        "rank_corr": float(np.nanmean([week[column].rank().corr(week["actual"].rank()) for week in weeks])),
+        "top5_points": float(np.mean([week.nlargest(5, column)["actual"].mean() for week in weeks])),
     }
 
 
 def report(rows: pd.DataFrame) -> pd.DataFrame:
-    spans = {
-        "tuning": rows["gw"] < HOLDOUT_FROM,
-        "holdout": rows["gw"] >= HOLDOUT_FROM,
-    }
-    groups = {"played last 5": rows["active"], "played that week": rows["active"] & rows["played"]}
+    rows = rows[rows["choice"]]
+    groups = {"everyone": rows, **{name: rows[rows["position_id"] == key] for key, name in POSITIONS.items()}}
     return pd.DataFrame(
         [
-            {"gameweeks": span, "players": group, "model": model, "n": int((sm & gm).sum()),
-             **score(rows[sm & gm], model)}
-            for span, sm in spans.items()
-            for group, gm in groups.items()
-            for model in ("old", "new")
+            {"players": name, "sorted_by": model, "starts": len(group), **score(group, model)}
+            for name, group in groups.items()
+            for model in MODELS
         ]
     )
 
@@ -215,8 +193,8 @@ def main() -> None:
         rows = pd.concat(
             pool.map(replay_week, [(players, fixtures, history, gw, deadlines[gw]) for gw in weeks])
         )
-    rows.to_csv(cache / "projections.csv", index=False)
-    print(f"gameweeks {weeks[0]}-{weeks[-1]}, held out from {HOLDOUT_FROM}")
+    rows.to_csv(cache / "ratings.csv", index=False)
+    print(f"gameweeks {weeks[0]}-{weeks[-1]}, regulars who started")
     print(report(rows).round(3).to_string(index=False))
 
 

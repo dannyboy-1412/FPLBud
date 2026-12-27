@@ -1,11 +1,23 @@
 # FPLBud
 
-Fantasy Premier League planning domain: turning public FPL player and fixture data into projections, squad options, and transfer plans.
+Fantasy Premier League planning domain: turning public FPL player and fixture data into pick ratings, squad options, and transfer plans.
 
 ## Language
 
+**Pick Rating**:
+How good a pick a player is in one gameweek, from their minutes, chances, club defence, opponent, season record and defensive work. It only orders players. It is not a points forecast and nobody is shown it.
+_Avoid_: Expected points, xP, projected points
+
+**Tier**:
+What people see in place of a **Pick Rating**: great, good, fair or weak, or out when the player cannot play.
+_Avoid_: Score, projection
+
+**Lens**:
+One thing a player is judged on, such as minutes or fixture, with a grade from 1 to 5 and the real figures behind it.
+_Avoid_: Metric, percentile
+
 **Player Projection**:
-A player's expected FPL points per upcoming gameweek under the scoring rules, adjusted for live playing status.
+A player's **Pick Rating** for each upcoming gameweek, adjusted for live playing status.
 _Avoid_: Ranked player, metric row, projected points dict
 
 **Squad Option**:

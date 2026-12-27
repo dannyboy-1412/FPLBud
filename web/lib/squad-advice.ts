@@ -1,15 +1,5 @@
-import type { AdvicePlayer, PointsSource, PublicTeam, SuggestedXi, TransferOption } from "@/lib/api";
+import type { AdvicePlayer, Lens, PublicTeam, SuggestedXi, TransferOption } from "@/lib/api";
 import type { SquadPlayer } from "@/lib/lineup";
-
-const SOURCE_LABELS: Record<PointsSource, string> = {
-  goals: "Goals",
-  assists: "Assists",
-  clean_sheets: "Clean sheets",
-  saves: "Saves",
-  defensive: "Defending",
-  bonus: "Bonus",
-  minutes: "Playing time",
-};
 
 type Placing = {
   starters: number[];
@@ -84,25 +74,38 @@ export function money(tenths: number): string {
   return `£${(tenths / 10).toFixed(1)}m`;
 }
 
-/** Points with a sign, such as +2.1. Anything that rounds to nothing has none. */
-export function signed(points: number): string {
-  const shown = Math.abs(points).toFixed(1);
+/** What to stamp on an option. "Hold" only makes sense for the option that waits. */
+export function optionStamp(option: TransferOption): string {
+  if (option.verdict === "hold") return option.moves.length ? "Not worth it" : "Hold";
+  return { strong: "Strong move", good: "Good move", close: "Close call" }[option.verdict];
+}
+
+/** How many of the gameweeks shown an option makes better, in words. */
+export function weeksBetter(option: TransferOption): string {
+  const better = option.weeks.filter((week) => week.change === "up").length;
+  if (!better) return "No gameweek gets better";
+  if (better === option.weeks.length) return "Better every gameweek";
+  return `Better in ${better} of ${option.weeks.length} gameweeks`;
+}
+
+/** The two players' lenses side by side, in the order the player arriving has them. */
+export function lensPairs(out: Lens[], into: Lens[]) {
+  const labels = new Map([...into, ...out].map((lens) => [lens.key, lens.label]));
+  return [...labels].map(([key, label]) => ({
+    key,
+    label,
+    out: out.find((lens) => lens.key === key) ?? null,
+    in: into.find((lens) => lens.key === key) ?? null,
+  }));
+}
+
+/** A change with its sign, such as +0.4. Anything that rounds to nothing has none. */
+export function signed(change: number): string {
+  const shown = Math.abs(change).toFixed(1);
   if (shown === "0.0") return shown;
-  return `${points > 0 ? "+" : "−"}${shown}`;
+  return `${change > 0 ? "+" : "−"}${shown}`;
 }
 
 export function percent(share: number): string {
   return `${Math.round(share * 100)}%`;
-}
-
-/** Scoring sources worth drawing for a pair of players, biggest first. Playing time goes last. */
-export function sourceRows(out: AdvicePlayer, into: AdvicePlayer) {
-  return (Object.keys(SOURCE_LABELS) as PointsSource[])
-    .map((key) => ({ key, label: SOURCE_LABELS[key], out: out.sources[key], in: into.sources[key] }))
-    .filter((row) => Math.max(Math.abs(row.out), Math.abs(row.in)) >= 0.1)
-    .sort(
-      (a, b) =>
-        Number(a.key === "minutes") - Number(b.key === "minutes") ||
-        Math.max(b.out, b.in) - Math.max(a.out, a.in),
-    );
 }

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { bookmarkHref } from "./fpl-bookmark";
-import { lineupKey, lineupPoints, parseSyncHash, setArmband, swapPlayers, toPicks, type SquadPlayer } from "./lineup";
+import { lineupKey, parseSyncHash, setArmband, squadScore, swapPlayers, toPicks, type SquadPlayer } from "./lineup";
 
 const NOW = Date.UTC(2026, 11, 23, 5);
 
@@ -27,13 +27,19 @@ const starting = (players: SquadPlayer[]) => players.filter((p) => p.squad_posit
 const captain = (players: SquadPlayer[]) => players.find((p) => p.is_captain)?.element;
 const vice = (players: SquadPlayer[]) => players.find((p) => p.is_vice_captain)?.element;
 
-describe("projected points", () => {
-  it("adds up the starters and doubles the captain", () => {
-    expect(lineupPoints(squad().map((player) => ({ ...player, proj: 2 })))).toBe(24);
+describe("squad score", () => {
+  const marked = () => squad().map((player) => ({ ...player, mark: player.squad_position <= 11 ? 6 : 0 }));
+
+  it("averages the starters and leaves the bench out", () => {
+    expect(squadScore(marked())).toBe(6);
   });
 
-  it("gives no total when a starter has no projection", () => {
-    expect(lineupPoints(squad())).toBeNull();
+  it("drops when a weaker player comes on", () => {
+    expect(squadScore(swapPlayers(marked(), 303, 403)!)).toBeCloseTo(60 / 11);
+  });
+
+  it("gives no score when a starter has no mark", () => {
+    expect(squadScore(squad())).toBeNull();
   });
 });
 

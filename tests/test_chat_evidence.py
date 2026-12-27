@@ -9,21 +9,21 @@ import pytest
 from pydantic import BaseModel, ConfigDict
 
 from fplcore.chat.events import MessageDelta
-from fplcore.chat.evidence import REVIEW_MARK, decision_kind, missing_lenses, review_message
-from fplcore.chat.loop import LoopFinished, run_turn
-from fplcore.chat.moves import (
-    MoveInput,
-    ProjectedPlayer,
-    order_moves,
-    quote_transfers,
-    xi_gains,
-    xi_points,
+from fplcore.chat.evidence import (
+    REVIEW_MARK,
+    asks_for_advice,
+    decision_kind,
+    gap_message,
+    missing_lenses,
+    review_message,
 )
-from fplcore.chat.prompt import SYSTEM_PROMPT, ContextView, SquadRow, render_context
+from fplcore.chat.loop import LoopFinished, run_turn
+from fplcore.chat.moves import MoveInput, order_moves, quote_transfers, read_moves
+from fplcore.chat.prompt import ContextView, SquadRow, render_context
 from fplcore.chat.registry import BoundTool, ToolRegistry, null_connection
-from fplcore.chat.skills import all_skills
 from fplcore.chat.testing import ScriptedLlm, text_turn, tool_turn
 from fplcore.chat.types import ChatCfg, Message, ToolCall, ToolContext, ToolResult, failure
+from fplcore.projections import SquadOption
 from fplcore.rules import IncomingPlayer, SquadSlot
 from fplcore.stats.scouting import (
     ClubStrength,
@@ -50,10 +50,12 @@ def _ctx() -> ToolContext:
     )
 
 
-async def _turn(llm: Any, *names: str, **cfg: Any) -> tuple[LoopFinished, str]:
+async def _turn(
+    llm: Any, *names: str, question: str = "Suggest transfers", **cfg: Any
+) -> tuple[LoopFinished, str]:
     shown, last = "", None
     async for event in run_turn(
-        [Message(role="user", content="Suggest transfers")],
+        [Message(role="user", content=question)],
         llm=llm,
         tools=ToolRegistry([_tool(name) for name in names], open_conn=null_connection),
         cfg=ChatCfg(**{"max_rounds": 8, **cfg}),
@@ -67,16 +69,16 @@ async def _turn(llm: Any, *names: str, **cfg: Any) -> tuple[LoopFinished, str]:
     return last, shown
 
 
-async def test_projection_only_advice_is_held_back_and_told_what_it_skipped() -> None:
+async def test_advice_without_research_is_held_back_and_told_what_it_skipped() -> None:
     llm = ScriptedLlm(
         [
-            tool_turn(("a", "get_plan_suggestions", {}), ("b", "evaluate_transfers", {})),
+            tool_turn(("a", "get_best_lineup", {})),
             text_turn("Use all five."),
             tool_turn(("c", "scout_my_squad", {}), ("d", "search_news", {})),
             text_turn("Make one move."),
         ]
     )
-    done, shown = await _turn(llm, "get_plan_suggestions", "evaluate_transfers", "scout_my_squad", "search_news")
+    done, shown = await _turn(llm, "get_best_lineup", "scout_my_squad", "search_news")
     assert done.text == "Make one move."
     assert "Use all five" not in shown
     review = llm.seen[2][-1].content
@@ -85,9 +87,41 @@ async def test_projection_only_advice_is_held_back_and_told_what_it_skipped() ->
     assert "Use all five." in [message.content for message in llm.seen[2]]
 
 
+async def test_a_buy_verdict_is_researched_like_any_other_decision() -> None:
+    llm = ScriptedLlm(
+        [
+            tool_turn(("a", "get_player", {})),
+            text_turn("Yes, buy him."),
+            tool_turn(("b", "analyse_player", {}), ("c", "search_news", {})),
+            text_turn("No, wait a week."),
+        ]
+    )
+    done, shown = await _turn(
+        llm, "get_player", "analyse_player", "search_news", question="Should I buy Isak?"
+    )
+    assert done.text == shown == "No, wait a week."
+    review = llm.seen[2][-1].content
+    assert "Chances:" in review and "best argument against" in review
+
+
+async def test_skipping_the_missing_evidence_twice_gets_one_last_reminder() -> None:
+    llm = ScriptedLlm(
+        [
+            tool_turn(("a", "evaluate_transfers", {})),
+            text_turn("Sell him."),
+            text_turn("Still sell him."),
+            tool_turn(("b", "search_news", {})),
+            text_turn("Sell him, he is out for a month."),
+        ]
+    )
+    done, _ = await _turn(llm, "evaluate_transfers", "search_news")
+    assert done.text == "Sell him, he is out for a month."
+    assert "still have not looked" in llm.seen[3][-1].content
+
+
 async def test_a_lookup_is_never_reviewed() -> None:
     llm = ScriptedLlm([tool_turn(("a", "get_player", {})), text_turn("He costs what he costs.")])
-    done, shown = await _turn(llm, "get_player")
+    done, shown = await _turn(llm, "get_player", question="How much does Isak cost?")
     assert done.rounds == 2 and shown == done.text
 
 
@@ -118,12 +152,39 @@ def test_evidence_gaps_follow_the_kind_of_decision() -> None:
     assert decision_kind(ran("get_team_results")) is None
     assert decision_kind(ran("evaluate_transfers", ok=False)) is None
     assert decision_kind([(ToolCall("x", "load_skill", {"name": "captaincy"}), ToolResult(ok=True))]) == "captain"
-    assert missing_lenses("transfers", ran("scout_my_squad"), news_available=True) == ["news"]
-    assert missing_lenses("transfers", ran("scout_my_squad"), news_available=False) == []
-    assert missing_lenses("captain", ran("get_captain_options"), news_available=True) == []
+    assert missing_lenses("transfers", ran("scout_my_squad")) == ["news"]
+    assert missing_lenses("transfers", ran("scout_my_squad"), has_tool=lambda name: name != "search_news") == []
+    assert missing_lenses("captain", ran("get_captain_options")) == ["news"]
+    assert missing_lenses("captain", ran("get_captain_options", "search_news")) == []
+    assert missing_lenses("chips", ran("scout_my_squad", "search_news")) == ["calendar"]
+    assert "ticker" in gap_message("chips", ["calendar"])
     assert "Evidence you have not" not in review_message("captain", [])
     assert "throws one away" in review_message("transfers", [], free_transfers=5)
     assert "throws one away" not in review_message("transfers", [], free_transfers=4)
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Should I buy Isak?", "Is Isak worth it?", "Isak or Haaland?", "Do you rate Isak?", "Thoughts on Isak?",
+        "Who should I captain?", "Best midfielder under 7?", "Bench Isak?",
+    ],
+)
+def test_questions_that_want_a_judgement(question: str) -> None:
+    assert asks_for_advice(question)
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "How many points does Isak have?", "When is the deadline?", "What is Isak's price?",
+        "How does the wildcard work?", "Who has the most goals?", "Is Isak injured?", "Show my team",
+    ],
+)
+def test_questions_that_want_a_fact(question: str) -> None:
+    assert not asks_for_advice(question)
+    report = [(ToolCall("x", "analyse_player", {}), ToolResult(ok=True))]
+    assert decision_kind(report, question, names_player=True) is None
 
 
 async def test_a_follow_up_can_quote_what_an_earlier_question_looked_up() -> None:
@@ -162,47 +223,50 @@ async def test_a_follow_up_can_quote_what_an_earlier_question_looked_up() -> Non
 # ---------- the package and the starting eleven ----------
 
 
-def _squad() -> list[ProjectedPlayer]:
-    shape = [(1, 2), (2, 5), (3, 5), (4, 3)]
-    players, player_id = [], 1
-    for position, count in shape:
-        for index in range(count):
-            players.append(ProjectedPlayer(player_id, position, (6.0 - index,)))
-            player_id += 1
-    return players
-
-
-def test_a_bench_upgrade_gains_nothing_for_the_eleven() -> None:
-    squad = _squad()
-    spare_keeper = next(player for player in squad if player.position_id == 1 and player.proj == (5.0,))
-    total, each = xi_gains(squad, [(spare_keeper.player_id, ProjectedPlayer(99, 1, (5.9,)))], 1)
-    assert total == 0 and each == [0]
-    starter = next(player for player in squad if player.position_id == 4)
-    total, each = xi_gains(
-        squad,
-        [(spare_keeper.player_id, ProjectedPlayer(99, 1, (5.9,))), (starter.player_id, ProjectedPlayer(98, 4, (8.0,)))],
-        1,
+def _option(player_id: int, position: int, *rating: float) -> SquadOption:
+    return SquadOption(
+        id=player_id, web_name=f"P{player_id}", team_id=player_id, position_id=position, cost=50, sell=50,
+        in_squad=player_id <= 15, can_in=True, locked=False, proj=rating, scores_gw1={},
     )
-    assert total == 2 and each == [0, 2]
 
 
-def test_the_eleven_is_always_a_legal_formation() -> None:
-    strong_defence = [
-        ProjectedPlayer(player.player_id, player.position_id, (20.0 if player.position_id <= 2 else 1.0,))
-        for player in _squad()
-    ]
-    # One keeper, five defenders, then the five best of the rest.
-    assert xi_points(strong_defence, 1) == 20 + 5 * 20 + 5 * 1
+def _squad() -> list[SquadOption]:
+    """Two goalkeepers, five defenders, five midfielders and three forwards, the best first in each position."""
+    positions = [1] * 2 + [2] * 5 + [3] * 5 + [4] * 3
+    return [_option(at + 1, position, 6.0 - positions[:at].count(position)) for at, position in enumerate(positions)]
+
+
+def test_a_better_bench_player_is_not_an_upgrade() -> None:
+    squad = _squad()
+    keeper, forward = squad[1], squad[12]
+    alone = read_moves(squad, [(keeper, _option(99, 1, 5.9))], weeks=1, hits=0)
+    assert alone.roles[0].read == "bench_only" and alone.roles[0].out_starts == alone.roles[0].in_starts == 0
+    both = read_moves(
+        squad, [(keeper, _option(99, 1, 5.9)), (forward, _option(98, 4, 8.0))], weeks=1, hits=1
+    )
+    assert [role.read for role in both.roles] == ["bench_only", "clear_upgrade"]
+    assert both.roles[1].in_starts == 1
+
+
+def test_a_hit_has_to_be_covered_by_the_eleven() -> None:
+    squad = _squad()
+    forward = squad[12]
+    small = read_moves(squad, [(forward, _option(98, 4, 6.4))], weeks=1, hits=1)
+    assert small.roles[0].read == "slight" and small.hit == "not_justified"
+    out_injured = [*squad[:12], _option(13, 4, 0.0), *squad[13:]]
+    covered = read_moves(out_injured, [(out_injured[12], _option(98, 4, 9.0))], weeks=1, hits=1)
+    assert covered.hit == "justified"
+    assert read_moves(squad, [(forward, _option(98, 4, 3.0))], weeks=1, hits=0).roles[0].read in {"downgrade", "bench_only"}
 
 
 def test_a_sale_later_in_the_list_can_pay_for_an_earlier_buy() -> None:
     squad = [SquadSlot(1, 3, 1, 60), SquadSlot(2, 4, 2, 90)]
     moves = [
-        MoveInput(1, IncomingPlayer(3, 3, 3, 80, True), "A", "C", 1, 2),
-        MoveInput(2, IncomingPlayer(4, 4, 4, 65, True), "B", "D", 1, 2),
+        MoveInput(1, IncomingPlayer(3, 3, 3, 80, True), "A", "C"),
+        MoveInput(2, IncomingPlayer(4, 4, 4, 65, True), "B", "D"),
     ]
     ordered = order_moves(squad, moves, bank=0)
-    assert all(move.legal for move in quote_transfers(squad, ordered, bank=0, free_transfers=2, horizon=1).moves)
+    assert all(move.legal for move in quote_transfers(squad, ordered, bank=0, free_transfers=2).moves)
     assert order_moves(squad, moves[:1], bank=0) == moves[:1]
 
 
@@ -268,15 +332,9 @@ def test_shortlist_ranks_on_several_measures_and_names_them() -> None:
 
 
 def test_the_pinned_squad_carries_no_projection_and_names_the_chip_reset() -> None:
-    view = ContextView(decision_gw=17, has_team=True, starters=[SquadRow(7, "Isak", "LIV", "FWD", 9.2, 4.2, "a")])
+    view = ContextView(decision_gw=17, has_team=True, starters=[SquadRow(7, "Isak", "LIV", "FWD", 9.2, "a")])
     text = render_context(view)
     assert "7 Isak LIV £9.2m a" in text
-    assert "proj 4.2" not in text
+    assert "proj" not in text
     assert "new set of all four chips opens in GW 20" in text
     assert "new set" not in render_context(ContextView(decision_gw=20, has_team=True))
-
-
-def test_no_instruction_makes_the_projection_the_decision() -> None:
-    text = SYSTEM_PROMPT + "".join(skill.body for skill in all_skills().values())
-    for phrase in ("highest expected points", "move that\n  projects higher", "Start from the projections", "Default to expected points"):
-        assert phrase not in text

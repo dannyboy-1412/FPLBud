@@ -18,6 +18,21 @@ _INJECTION = re.compile(
 _MARKUP = re.compile(r"\[\[p:(\d+)\|([^\]]+)\]\]")
 _PRICE = re.compile(r"£\s*(\d+(?:\.\d+)?)m", re.IGNORECASE)
 _POINTS = re.compile(r"(\d+(?:\.\d+)?)\s*(?:pts|points)\b", re.IGNORECASE)
+# FPLBud makes no points forecast, so an answer that states one invented it. The gap stays inside one clause:
+# "FPLBud doesn't forecast points, he averages 5.4 points a game" is a good answer.
+_GAP = r"[^\w.,:\n;!?]+"
+_FORECAST = re.compile(
+    r"\b(?:project(?:s|ed|ion)?|predict(?:s|ed)|forecast(?:s|ed)?"
+    r"|(?:expected|projected|predicted) to (?:score|get|return|earn))"
+    rf"{_GAP}(?:\w+{_GAP}){{0,3}}?\d+(?:\.\d+)?\s*(?:pts|points)\b"
+    r"|\b(?:(?:projected|expected|predicted) (?:pts|points)|xp(?:ts?)?)(?:\s*\((?:GW\s*\d+)\))?"
+    r"(?:\s|of|at|is|are|were|:|=|\(|around|about|roughly)*~?\d"
+    r"|\b\d+(?:\.\d+)?\s*(?:(?:projected|expected|predicted|forecast)\s*(?:pts|points)|xp(?:ts?)?)\b"
+    # "could get 2 points for tackles" is a scoring rule and not a forecast.
+    r"|\b(?:should|could|might|likely to) (?:score|get|return) (?:\w+ ){0,2}~?\d+(?:\.\d+)?(?:\s*(?:-|–|to|or)\s*\d+)?"
+    r"\s*(?:pts|points)\b(?! (?:for|per|each|when|if|from))",
+    re.IGNORECASE,
+)
 _PERCENT = re.compile(r"(\d+(?:\.\d+)?)\s*%")
 _GW = re.compile(r"\bGW\s*(\d{1,2})\b", re.IGNORECASE)
 _RESULT = re.compile(
@@ -369,9 +384,12 @@ def grounding_check(text: str, corpus: Corpus, *, names_by_id: dict[int, str] | 
             flags.append(GroundingFlag("price", match.group(0)))
             hard = True
     for match in _POINTS.finditer(rewritten):
-        if not _number_allowed(match.group(1), corpus.numbers, corpus.projections):
-            flags.append(GroundingFlag("projection", match.group(0)))
+        if not _number_allowed(match.group(1), corpus.numbers, corpus.figures):
+            flags.append(GroundingFlag("points", match.group(0)))
             hard = True
+    for match in _FORECAST.finditer(rewritten):
+        flags.append(GroundingFlag("forecast", match.group(0)))
+        hard = True
     for match in _GW.finditer(rewritten):
         if int(match.group(1)) not in corpus.gws:
             flags.append(GroundingFlag("gameweek", match.group(0)))
@@ -395,6 +413,19 @@ def _trim_sentence(text: str, limit: int) -> str:
     if stop > limit // 2:
         return clipped[: stop + 1] + " (shortened)"
     return clipped.rstrip() + "… (shortened)"
+
+
+def states_a_forecast(text: str) -> bool:
+    """Whether an answer gives a points figure for a match not yet played."""
+    return _FORECAST.search(text) is not None
+
+
+def without_forecasts(text: str) -> str:
+    """An older answer without the sentences that gave a points forecast."""
+    # Sentences sit at the even places and the space after each one at the odd places.
+    parts = re.split(r"((?<=[.!?])\s+|\n+)", text)
+    pairs = zip(parts[::2], [*parts[1::2], ""], strict=True)
+    return "".join(sentence + space for sentence, space in pairs if not _FORECAST.search(sentence)).strip()
 
 
 def score_tokens(text: str) -> list[str]:
@@ -425,7 +456,11 @@ def collect_ids(payload: Any) -> set[int]:
 
 
 def collect_numbers(payload: Any) -> tuple[set[str], set[float], set[float]]:
-    """Return raw numeric strings, price-like floats and every float."""
+    """Return raw numeric strings, price-like floats and every float.
+
+    FPLBud's evidence is written in sentences, so the figures in those count too. A web digest has none of
+    these keys, so what a page claims stays unquotable as FPL data.
+    """
     raw: set[str] = set()
     prices: set[float] = set()
     floats: set[float] = set()
@@ -442,8 +477,13 @@ def collect_numbers(payload: Any) -> tuple[set[str], set[float], set[float]]:
             raw.add(f"{node:.1f}")
             raw.add(str(node))
             floats.add(node)
-            if key and ("price" in key or key.endswith("_m") or key == "proj"):
+            if key and ("price" in key or key.endswith("_m")):
                 prices.add(node)
+        elif isinstance(node, str) and key in _EVIDENCE_KEYS:
+            for figure in re.findall(r"\d+(?:\.\d+)?", node):
+                raw.add(figure)
+                floats.add(float(figure))
+            prices.update(float(price) for price in _PRICE.findall(node))
         elif isinstance(node, dict):
             for child_key, child in node.items():
                 # Gameweeks read off the web are quotable as gameweeks, never as points.
@@ -462,6 +502,8 @@ def figures_in_text(text: str) -> set[float]:
     return {float(raw) for raw in re.findall(r"\d+(?:\.\d+)?", text)}
 
 
+# Where the tools put FPLBud's own sentences about a player.
+_EVIDENCE_KEYS = frozenset({"text", "detail", "note", "in", "out"})
 _GW_KEYS = {"gw", "from_gw", "to_gw", "next_gw", "new_chip_set_from_gw"}
 # The repair pass rewrites from these facts, so it must see what the answer was built on.
 REPAIR_FACT_CHARS = 32_000
@@ -474,6 +516,8 @@ def collect_gws(payload: Any) -> set[int]:
         for key, value in payload.items():
             if key in _GW_KEYS and isinstance(value, int) and 1 <= value <= 38:
                 found.add(value)
+            elif key in _EVIDENCE_KEYS and isinstance(value, str):
+                found |= {int(gw) for gw in _GW.findall(value)}
             else:
                 found |= collect_gws(value)
     elif isinstance(payload, list):
@@ -514,7 +558,7 @@ def corpus_from_turn(
     allowed_gws = set(gws)
     numbers: set[str] = set()
     prices: set[float] = set()
-    projections: set[float] = set()
+    figures: set[float] = set()
     score_lines: set[str] = set()
     seen = {name for name in names.values() if name}
     # CONTEXT is FPLBud's own data: the bank, prices and deadline in it can be quoted as they are.
@@ -530,7 +574,7 @@ def corpus_from_turn(
         raw, found_prices, found_floats = collect_numbers(payload)
         numbers |= raw
         prices |= found_prices
-        projections |= found_floats
+        figures |= found_floats
         allowed_gws |= collect_gws(payload)
         score_lines |= collect_scores(payload)
         seen |= _names_in(payload)
@@ -544,7 +588,7 @@ def corpus_from_turn(
         seen_names=seen,
         numbers=numbers,
         prices=prices,
-        projections=projections,
+        figures=figures,
         gws=allowed_gws,
         scores=score_lines,
         canary=canary,
@@ -568,12 +612,10 @@ def _names_in(payload: Any) -> set[str]:
     return found
 
 
-def fallback_from_results(results: list[Any], *, headline: str | None) -> str:
+def fallback_from_results(results: list[Any]) -> str:
     from fplcore.chat.types import ToolResult
 
     lines = ["I couldn't verify that against FPLBud's data. Here is what I can see:"]
-    if headline:
-        lines.append(headline)
     for result in results:
         if not isinstance(result, ToolResult) or not result.ok:
             continue
@@ -587,7 +629,7 @@ def fallback_from_results(results: list[Any], *, headline: str | None) -> str:
             lines.append(f"Captain {captain.get('name') or captain.get('id')}.")
         lines.extend(_result_lines(data))
     if len(lines) == 1:
-        lines.append("Open the dashboard for the saved plan, and check team news before the deadline.")
+        lines.append("Ask again in a moment, and check team news before the deadline.")
     return " ".join(lines)[:MAX_ANSWER_CHARS]
 
 
@@ -673,7 +715,8 @@ class GroundingFinaliser:
                 content=(
                     "Rewrite the answer using only the tool data already in the conversation. "
                     "Fix or remove only the claims listed as problems and keep the rest of the reasoning. Keep [[p:ID|Name]] markup. "
-                    "Do not name a tool or say a tool prefers a player. Do not call tools."
+                    "Do not name a tool or say a tool prefers a player. FPLBud does not forecast points, so remove any "
+                    "projected or expected points and give the evidence instead. Do not call tools."
                 ),
             ),
             Message(
@@ -711,7 +754,7 @@ class GroundingFinaliser:
 
 def _needs_repair(report: GroundingReport) -> bool:
     return any(
-        flag.check in {"markup_id", "unknown_name", "price", "projection", "gameweek", "score", "gambling", "canary", "prompt_leak"}
+        flag.check in {"markup_id", "unknown_name", "price", "points", "forecast", "gameweek", "score", "gambling", "canary", "prompt_leak"}
         for flag in report.flags
     )
 

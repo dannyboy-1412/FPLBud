@@ -157,7 +157,7 @@ A turn now costs more: reasoning tokens, more rounds and the occasional search c
 
 The grounding check and its repair and fallback (an empty repair reply still falls back), injection sanitising of untrusted text, the
 canary, per-call spans in `chat_tool_calls`, memoised identical calls, the circuit breaker, daily caps
-and the SSE protocol are all unchanged (section 6 covers the later limits). The optimiser may now run three times per question, up from two.
+and the SSE protocol are all unchanged (section 6 covers the later limits).
 The web and TUI clients render the stream as before: deltas still reset per round, and the final message
 replaces them.
 
@@ -165,37 +165,50 @@ The web stream route's `maxDuration` is 300 seconds. A question may wait 30 seco
 for at most 240, so it always ends inside that window. A test checks the sum. A turn lost to a server
 crash is closed when its slot lapses, about 90 seconds later.
 
-## 5. Evidence before projections (22 Dec 2026)
+## 5. No points forecast, and research on every decision
 
-The first real chats still answered with projected points. "Suggest transfers" returned five moves worth
-"28.64 points". Reading that turn's trace showed the loop was fine and its inputs were not.
+The first real chats answered with projected points. "Suggest transfers" returned five moves worth "28.64
+points". On 22 December the agent was told to weigh evidence first and look at the projection last. That was
+not enough: the numbers still put Barnes at Man City above Jackson at home to Leeds, and an answer built on
+them read like a spreadsheet. Since 26 December the agent cannot see a points forecast at all.
 
-| Cause | Fix |
+| Layer | What keeps forecasts out |
 |---|---|
-| The projection is not a points estimate. It blends percentile ranks within a position and counts cheapness, so Haaland (7.1 a game) projected 5.2 and Rudoni (4.6 a game) 5.9 | The prompt says so. Projections left the pinned squad list and are a last check. The formula was replaced on 23 Dec 2026 with expected FPL points (`metrics/expected_points.py`); the agent still uses it last |
-| Every advice tool ranked by projection, and the playbooks said to follow it ("the captain is the highest expected points") | `scout_my_squad` and `scout_targets` return minutes, chances, set pieces, club defence, real opponent strength and signals, with no projection. Playbooks rewritten around diagnosis |
-| `get_player` returned `xg: null` for everyone, because it rejected `Decimal` | Fixed |
-| Transfer gains were added player by player, so a third-choice defender's upgrade counted in full | `evaluate_transfers` takes up to five moves, checks budget as one package and returns `xi_gain`, the change to the starting eleven. Those five moves came to 7.7 |
-| Nothing questioned a draft, though the model found its own mistakes when the user asked "why?" | One review per advice turn (`fplcore/chat/evidence.py`) |
-| A follow-up could not cite players or figures read for the previous question, so it fell back | Earlier lookups still in the thread count as sources (`earlier_evidence`). Earlier answers do not |
-| The repair pass saw 4,000 characters of facts. Solver headlines were cut to 40 | 32,000 characters. `long_text_keys` on the plan tools |
+| Tools | None returns one. `get_plan_suggestions`, `run_transfer_optimiser` and `find_replacements` are gone. `ToolRegistry` also drops every key in `FORECAST_KEYS` (`guard.py`) |
+| Prompt, playbooks, rules cards | They teach the order of evidence. The `projections` topic is now `ratings` |
+| Old threads | `history.py` removes projections from tool results saved before the change |
+| Answers | The grounding check rejects a stated points forecast, even when the number is real. Asked for expected points, the agent says FPLBud does not forecast points and gives the evidence and a call |
+| Tests | `tests/test_chat_no_forecasts.py` checks tools, descriptions, prompt, context, playbooks and replayed threads |
 
-**The review.** When a turn that used advice tools produces an answer, the loop holds it back, lists the
-evidence it skipped (minutes, chances, opponents, news) and asks a few questions the answer has to survive.
-The model may call more tools, then answers again. Lookups are never reviewed. The held draft is sent if
-the review fails, returns nothing, or there are under 40 seconds left. `ChatCfg.review_advice` turns it off.
+**What the agent gets.** `tools/judging.py` turns the shared scouting model into words: a tier per gameweek
+(great, good, fair, weak, out) and graded lenses (minutes, goal threat, defence, opponent, scores so far, big-score
+potential), each with the sentence behind the grade. The ratings underneath order players inside a tool and never leave it.
+
+- `evaluate_transfers` checks up to five moves as one package. Each move gets a `read` from the eleven before
+  and after: `clear_upgrade`, `slight`, `level`, `downgrade` or `bench_only`. A hit is judged in words.
+- `get_best_lineup` returns the Team page's own advice, so the page and the chat agree.
+- `get_captain_options` lists midfielders and forwards by ceiling, with the crowd's pick.
+
+**The review.** `evidence.py` decides whether the manager wants a decision, from the tools used and from the
+question's wording. "Should I buy Isak?", "Isak or Haaland?" and "Is he worth it?" count. "How many points does
+Isak have?" does not, and is answered at once. For a decision the loop holds the draft back and lists the
+evidence not yet read: minutes, chances, opponents, news, and the calendar for chips. It also asks what the answer
+has to survive: footballing reasons, the best counter-argument, both goalkeepers compared, no chasing one haul.
+If the model still skips the reads it gets one more reminder. The held draft is sent if the review fails, returns
+nothing, or there are under 40 seconds left. `ChatCfg.review_advice` turns it off.
+
+**Other fixes from the same traces.** Earlier lookups still in the thread count as sources (`earlier_evidence`).
+Earlier answers do not. Figures inside an evidence sentence can be quoted, figures from a web page cannot
+pass as FPL data.
 
 **Adding a tool.** If it returns scouting evidence or gives advice, add it to the maps in `evidence.py`.
 
 ## 6. Next steps worth taking
 
-0. **Replace the projection formula** with real expected points (minutes, xG, xA, clean sheets, bonus). It still
-   drives the dashboard, the solver and the saved plan.
 1. **Run the live eval on the frozen world** (`python -m evals.chat.runner --mode live`) with
    reasoning `low`, `medium` and `high`, and pick the effort on pass rate, latency and cost.
-2. **Add eval cases for the new behaviour**: a "should I buy" question that should load
-   `player_scouting` and call `analyse_player` with `compare_players`; a "how much better over three
-   weeks" question that needs `calculate`; a "is he fit" question that should call `search_news`.
+2. **Read the live answers to the no-forecast cases** in `evals/chat/coverage.py` (`should-i-buy`, `chip-week`,
+   `asked-for-expected-points`). They have only run against a scripted model.
 3. **Show progress in the UI.** Reasoning summaries are available (`reasoning.summary` blocks).
    A `status` phase that shows a one-line summary, as ChatGPT and Claude do, would need a protocol
    change in `events.py` and both clients.

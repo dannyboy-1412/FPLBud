@@ -8,7 +8,11 @@ from typing import Any
 from fplcore.chat.cache import current_cache
 from fplcore.chat.types import ToolContext, ToolResult, failure
 from fplcore.db import chat_repo
+from fplcore.db.repos import current_season_id
+from fplcore.db.stats_repo import fixtures_for, next_gw_id
 from fplcore.team_import import TeamSnapshot, apply_overrides, snapshot_from_row
+
+LAST_GAMEWEEK = 38
 
 
 def user_snapshot(ctx: ToolContext, conn: Any) -> TeamSnapshot | None:
@@ -61,17 +65,16 @@ def matches_by_team(fixtures: list[dict[str, Any]]) -> dict[int, dict[int, list[
     return grouped
 
 
-def with_matches(
-    by_gw: list[dict[str, Any]],
-    team_id: int,
-    lookup: dict[int, dict[int, list[dict[str, Any]]]],
-) -> list[dict[str, Any]]:
-    team = lookup.get(team_id, {})
-    decorated: list[dict[str, Any]] = []
-    for item in by_gw:
-        gw = int(item["gw"])
-        decorated.append({**item, "matches": team.get(gw, [])})
-    return decorated
+def upcoming_matches(conn: Any, team_id: int, horizon: int) -> list[dict[str, Any]]:
+    """One club's opponents in each of the next gameweeks. A blank has no matches; a double has two."""
+    try:
+        season = current_season_id(conn)
+        start = next_gw_id(conn, season)
+    except RuntimeError:
+        return []
+    window = [gw for gw in range(start, start + horizon) if gw <= LAST_GAMEWEEK]
+    played = matches_by_team(fixtures_for(conn, season, window, team_id)).get(team_id, {})
+    return [{"gw": gw, "matches": played.get(gw, [])} for gw in window]
 
 
 def _read_as_of(conn: Any) -> str | None:

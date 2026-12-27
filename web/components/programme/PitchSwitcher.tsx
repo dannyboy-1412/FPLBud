@@ -7,8 +7,9 @@ import { GoogleButton } from "@/components/programme/GoogleButton";
 import { LineupStatus } from "@/components/programme/LineupStatus";
 import { Pitch } from "@/components/programme/Pitch";
 import { DeskSkeleton } from "@/components/programme/Skeletons";
+import { WhyPitch } from "@/components/programme/WhyPitch";
 import type { PublicTeam, SuggestedTransfers, SuggestedXi } from "@/lib/api";
-import { lineupKey, lineupPoints, setArmband, swapPlayers, toPicks, type SquadPlayer } from "@/lib/lineup";
+import { lineupKey, setArmband, squadScore, swapPlayers, toPicks, type SquadPlayer } from "@/lib/lineup";
 import {
   fetchSuggestedTransfers,
   fetchSuggestedXi,
@@ -113,7 +114,7 @@ function LineupEditor({
   onCancel,
 }: {
   draft: SquadPlayer[];
-  /** Projected points of the lineup being edited, before any change. */
+  /** Squad score of the lineup being edited, before any change. */
   before: number | null;
   selected: number | null;
   changed: boolean;
@@ -123,16 +124,18 @@ function LineupEditor({
   onCancel: () => void;
 }) {
   const player = draft.find((row) => row.element === selected);
-  const points = lineupPoints(draft);
-  const change = points != null && before != null ? points - before : 0;
+  const score = squadScore(draft);
+  const change = signed(score != null && before != null ? score - before : 0);
   const starts = player != null && player.squad_position <= 11;
   return (
     <div className="lineup-status mb-4">
-      {points != null ? (
+      {score != null ? (
         <p className="lineup-total" aria-live="polite">
-          <span className="stat">{points.toFixed(1)}</span>
-          <span className="caption">projected points</span>
-          {changed ? <span className={`lineup-change${change < -0.05 ? " is-down" : ""}`}>{signed(change)}</span> : null}
+          <span className="stat">{score.toFixed(1)}</span>
+          <span className="caption">/10 squad score</span>
+          {change !== "0.0" ? (
+            <span className={`lineup-change${change.startsWith("−") ? " is-down" : ""}`}>{change}</span>
+          ) : null}
         </p>
       ) : null}
       <p className="caption" role="status">
@@ -293,7 +296,7 @@ export function PitchSwitcher({ team, lineup }: { team: PublicTeam; lineup: Pitc
             {draft ? (
               <LineupEditor
                 draft={draft}
-                before={lineupPoints(team.squad_players)}
+                before={squadScore(team.squad_players)}
                 selected={selected}
                 changed={lineupKey(draft) !== lineupKey(team.squad_players)}
                 saving={saving}
@@ -303,10 +306,19 @@ export function PitchSwitcher({ team, lineup }: { team: PublicTeam; lineup: Pitc
               />
             ) : null}
             {saveError}
-            <Pitch
-              team={draft ? { ...team, squad_players: draft } : team}
-              edit={draft && !saving ? { selected, canPick, onPick: pick } : undefined}
-            />
+            {draft ? (
+              <Pitch
+                team={{ ...team, squad_players: draft }}
+                edit={saving ? undefined : { selected, canPick, onPick: pick }}
+              />
+            ) : (
+              <>
+                {team.squad_players.some((player) => player.lenses?.length) ? (
+                  <p className="caption mb-3">Tap a player to see how we judge them.</p>
+                ) : null}
+                <WhyPitch team={team} />
+              </>
+            )}
           </>
         ) : null}
         {tab === "suggested" && !xi.loaded ? <DeskSkeleton label="Picking your best 11" /> : null}

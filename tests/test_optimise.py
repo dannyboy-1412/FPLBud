@@ -5,6 +5,7 @@ from fplcore.constants import SQUAD_SELECT
 from fplcore.optimise import (
     PlayerOpt,
     optimise_horizon,
+    roll_headline,
     solve_for_transfers,
 )
 from fplcore.rules import IncomingPlayer, SquadSlot, check_transfer
@@ -182,3 +183,9 @@ def test_rolling_at_the_free_transfer_cap_earns_nothing() -> None:
     assert best.transfers_in == 1
     best, _, _ = pick_best_plan(plans, free_transfers=1, settings=settings, max_hits=0)
     assert best.transfers_in == 0
+
+
+def test_roll_headline_names_the_count_and_the_cap() -> None:
+    assert roll_headline(1) == "Roll the free transfer"
+    assert roll_headline(3) == "Roll 3 free transfers"
+    assert "loses one" in roll_headline(5)

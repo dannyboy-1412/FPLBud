@@ -7,8 +7,8 @@ from fplcore.metrics.combine import (
     appear_odds,
     availability,
     playing_share,
-    projected_points,
     return_date,
+    week_rating,
 )
 from fplcore.metrics.compute import (
     compute_minutes_raw,
@@ -18,11 +18,11 @@ from fplcore.metrics.compute import (
 )
 
 
-def test_availability_and_projection() -> None:
+def test_availability_and_rating() -> None:
     assert availability(chance_of_playing_next_round=50, status="d", k=1) == 0.5
     assert availability(chance_of_playing_next_round=None, status="a", k=1) == 1.0
     assert availability(chance_of_playing_next_round=None, status="u", k=1) == 0.0
-    assert projected_points(expected_points=6.0, avail=0.5) == 3.0
+    assert week_rating(rating=6.0, avail=0.5) == 3.0
     assert playing_share(90.0, 2) == 0.5
     assert playing_share(0.0, 1) == 0.0
     assert playing_share(0.0, 0) == 0.0

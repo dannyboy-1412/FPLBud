@@ -49,7 +49,6 @@ def _horizon_result(
     best: SolvedPlan = solved["best"]
     roll: SolvedPlan | None = solved["roll"]
     fewer: SolvedPlan | None = solved["fewer"]
-    by_id = {p.id: p for p in players}
     season_id = snapshot["season_id"]
     gain = round(best.objective - (roll.objective if roll else 0.0), 2)
     transfers = []
@@ -79,10 +78,7 @@ def _horizon_result(
     reason_codes.append("CAPTAIN_MARGIN")
 
     def pack_player(pid: int | None) -> dict[str, Any]:
-        brief = _player_brief(conn, pid, season_id)
-        if pid in by_id:
-            brief["proj"] = round(by_id[pid].proj[0], 2)
-        return brief
+        return _player_brief(conn, pid, season_id)
 
     def pack_plan(plan: SolvedPlan) -> dict[str, Any]:
         return {
@@ -92,7 +88,6 @@ def _horizon_result(
             ],
             "hits": plan.hits,
             "gain_vs_roll": round(plan.objective - (roll.objective if roll else 0), 2),
-            "projected_points_by_gw": plan.projected_points_by_gw,
         }
 
     result: HorizonResult = HorizonResult(
@@ -110,7 +105,6 @@ def _horizon_result(
             "chips": chip_tips,
             "flags": snapshot.get("flags") or [],
             "reason_codes": reason_codes,
-            "projected_points_by_gw": best.projected_points_by_gw,
             "bank_after": best.bank_after,
             "headline": (
                 roll_headline(int(snapshot.get("free_transfers") or 1))

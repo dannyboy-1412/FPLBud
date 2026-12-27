@@ -161,62 +161,14 @@ async def test_a_tool_can_carry_a_larger_result_cap() -> None:
 
 
 @pytest.mark.db
-def test_a_stale_plan_is_resolved_with_the_live_free_transfer_count(monkeypatch: pytest.MonkeyPatch) -> None:
-    from api.chat.tools import plan as plan_module
-    from api.chat.tools.plan import PlanArgs, get_plan_suggestions
-
-    solved: list[tuple[int, int]] = []
-
-    def fake_plan(conn: Any, snapshot: Any, *, weights: Any, horizon: int, max_hits: Any) -> dict[str, Any]:
-        solved.append((horizon, snapshot.free_transfers))
-        move = {"out": 13, "in": 15, "out_name": "Haaland", "in_name": "Isak", "cost_delta": -10}
-        return {
-            "headline": "Sell Haaland, buy Isak", "transfers": [move], "hits": 0, "gain_vs_roll": 1.2,
-            "roll_alternative": {"hits": 0, "gain_vs_roll": 0, "transfers": []},
-            "projected_points_by_gw": {}, "bank_after": 0, "explanation": "x",
-        }
-
-    monkeypatch.setattr(plan_module, "build_horizon_plan", fake_plan)
-
-    url = load_world(variant="stale_data")
-    import psycopg
-    from psycopg.rows import dict_row
-
-    with psycopg.connect(url, row_factory=dict_row) as conn:
-        conn.execute("set search_path to fpl, public")
-        conn.execute("update team_snapshots set free_transfers = 5")
-        snapshot_id = conn.execute("select id from team_snapshots order by fetched_at desc limit 1").fetchone()["id"]
-        ctx = ToolContext(
-            user_id=USER_ID, entry_id=ENTRY_ID, season_id=SEASON, weights={}, snapshot_id=int(snapshot_id),
-            data_version=999, now=FROZEN_NOW, has_team=True,
-        )
-        result = get_plan_suggestions.handler(ctx, PlanArgs(), conn)
-    assert result.ok, result.error
-    assert result.data["source"] == "fresh"
-    assert result.data["transfer_rules"]["lost_if_rolled"] is True
-    assert result.data["transfer_rules"]["next_week_if_rolled"] == 5
-    assert [plan["horizon"] for plan in result.data["plans"]] == [1, 3]
-    assert solved == [(1, 5), (3, 5)]
-    assert result.data["plans"][0]["transfers"][0]["in_name"] == "Isak"
-    assert any("lost" in note for note in result.notes)
-
-
-def test_roll_headline_names_the_count_and_the_cap() -> None:
-    from fplcore.optimise import roll_headline
-
-    assert roll_headline(1) == "Roll the free transfer"
-    assert roll_headline(3) == "Roll 3 free transfers"
-    assert "loses one" in roll_headline(5)
-
-
-@pytest.mark.db
 def test_scouting_tools_read_the_squad_and_the_market(monkeypatch: pytest.MonkeyPatch) -> None:
     from api.chat.tools.captain import get_captain_options
     from api.chat.tools.common import NoArgs
-    from api.chat.tools.plan import EvaluateTransfersArgs, evaluate_transfers
+    from api.chat.tools.lineup import get_best_lineup
     from api.chat.tools.scout import TargetArgs, scout_my_squad, scout_targets
+    from api.chat.tools.transfers import EvaluateTransfersArgs, evaluate_transfers
 
-    # The world is frozen in October and has projections for that gameweek only.
+    # The world is frozen in October and has ratings for that gameweek only.
     monkeypatch.setattr("fplcore.projections.next_gw_id", lambda *_a, **_k: 9)
     url = load_world()
     import psycopg
@@ -232,6 +184,7 @@ def test_scouting_tools_read_the_squad_and_the_market(monkeypatch: pytest.Monkey
         targets = scout_targets.handler(ctx, TargetArgs(position="MID"), conn)
         named = scout_targets.handler(ctx, TargetArgs(position="MID", player_ids=[seller["id"]]), conn)
         captain = get_captain_options.handler(ctx, NoArgs(), conn)
+        lineup = get_best_lineup.handler(ctx, NoArgs(), conn)
         assert targets.ok, targets.error
         quote = evaluate_transfers.handler(
             ctx,
@@ -249,6 +202,11 @@ def test_scouting_tools_read_the_squad_and_the_market(monkeypatch: pytest.Monkey
     assert targets.data["players"] and not owned & {card["id"] for card in targets.data["players"]}
     assert [card["id"] for card in named.data["players"]] == [seller["id"]]
     assert captain.ok and any(card["in_squad"] for card in captain.data["candidates"])
+    assert {card["pos"] for card in captain.data["candidates"] if card["in_squad"]} <= {"MID", "FWD"}
+    assert lineup.ok, lineup.error
+    assert len(lineup.data["xi"]) == 11 and len(lineup.data["bench"]) == 4
     assert quote.ok, quote.error
     if quote.data["package_legal"]:
-        assert "xi_gain" in quote.data and "total_delta" not in quote.data
+        move = quote.data["moves"][0]
+        assert move["read"] in {"clear_upgrade", "slight", "level", "downgrade", "bench_only"}
+        assert {row["better"] for row in move["evidence"]} <= {"in", "out", "level"}

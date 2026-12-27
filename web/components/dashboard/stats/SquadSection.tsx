@@ -1,5 +1,6 @@
 import { loadAccount, renderApi } from "@/lib/server/render-api";
 import { getMySquadStats } from "@/lib/server/data";
+import { TierLabel } from "@/components/programme/Tier";
 import { PlayerCell, StatTable } from "./StatTable";
 
 function fixtureLabel(fixtures: { opponent: string; fdr: number; is_home: boolean }[]) {
@@ -29,7 +30,7 @@ export async function SquadSection() {
 
 async function loadSquad() {
   const data = await getMySquadStats();
-  const { board, gap, crowd } = data.captaincy;
+  const { board, crowd } = data.captaincy;
   return (
     <div className="space-y-4">
       <section className="insight-card">
@@ -39,15 +40,9 @@ async function loadSquad() {
             Last gameweek the crowd captained {crowd.web_name} ({crowd.team_short}) for {crowd.event_points} pts.
           </p>
         ) : null}
-        {board.length >= 2 ? (
-          <p className="caption mb-3">
-            {gap.toFixed(1) === "0.0"
-              ? `${board[0].web_name} and ${board[1].web_name} are level on projected points.`
-              : `${board[0].web_name} leads ${board[1].web_name} by ${gap.toFixed(1)} projected points.`}
-          </p>
-        ) : null}
+        <p className="caption mb-3">Best armband first.</p>
         <StatTable
-          headers={["Player", "Projected", "Owned by", "Fixture", "Availability"]}
+          headers={["Player", "Verdict", "Owned by", "Fixture", "Availability"]}
           rows={board.map((p) => ({
             id: p.id,
             cells: [
@@ -56,7 +51,7 @@ async function loadSquad() {
                 {p.is_captain ? <span className="badge ml-1">Captain</span> : null}
                 {p.is_vice_captain ? <span className="badge ml-1">Vice</span> : null}
               </>,
-              p.proj.toFixed(1),
+              <TierLabel key="t" tier={p.tier} />,
               `${p.selected_by_percent.toFixed(1)}%`,
               fixtureLabel(p.fixtures),
               availability(p.status, p.chance_of_playing_next_round),
@@ -84,15 +79,15 @@ async function loadSquad() {
       <div className="grid lg:grid-cols-2 gap-4">
         <section className="insight-card min-w-0">
           <h2 className="insight-title mb-2">Template threats</h2>
-          <p className="caption mb-3">High-owned players you don&apos;t have, ranked by ownership × projection.</p>
+          <p className="caption mb-3">High-owned players you don&apos;t have, ranked by how many own them and how good a pick they are.</p>
           <StatTable
-            headers={["Player", "Owned by", "Projected", "Threat"]}
+            headers={["Player", "Owned by", "Verdict", "Threat"]}
             rows={data.template_threats.map((p) => ({
               id: p.id,
               cells: [
                 <PlayerCell key="n" player={p} />,
                 `${p.selected_by_percent.toFixed(1)}%`,
-                p.proj.toFixed(1),
+                <TierLabel key="t" tier={p.tier} />,
                 p.threat.toFixed(0),
               ],
             }))}
@@ -102,13 +97,14 @@ async function loadSquad() {
           <h2 className="insight-title mb-2">Your differentials</h2>
           <p className="caption mb-3">Squad players under 10% owned.</p>
           <StatTable
-            headers={["Player", "Owned by", "Projected"]}
+            headers={["Player", "Owned by", "Fixture", "Verdict"]}
             rows={data.differentials.map((p) => ({
               id: p.id,
               cells: [
                 <PlayerCell key="n" player={p} />,
                 `${p.selected_by_percent.toFixed(1)}%`,
-                p.proj.toFixed(1),
+                p.fixture,
+                <TierLabel key="t" tier={p.tier} />,
               ],
             }))}
           />

@@ -51,7 +51,7 @@ def test_best_lineup_matches_trying_every_formation() -> None:
             if all(SQUAD_MIN_PLAY[p] <= counts[p] <= SQUAD_MAX_PLAY[p] for p in counts):
                 scores = [player.proj[0] for player in eleven]
                 best = max(best, sum(scores) + max(scores))
-        assert lineup.points == pytest.approx(best)
+        assert lineup.rating == pytest.approx(best)
         assert next(p for p in squad if p.id == lineup.bench[0]).position_id == 1
         assert lineup.captain_id != lineup.vice_id
 

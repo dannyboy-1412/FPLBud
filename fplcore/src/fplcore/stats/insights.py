@@ -48,12 +48,12 @@ def differentials(
     max_ownership: float = DIFFERENTIAL_OWNERSHIP,
     n: int = STATS_TOP_N,
 ) -> list[dict[str, Any]]:
+    """Low-owned players, in the order they are ranked."""
     rows = [
-        player_card(p, {"proj": round(float(p["proj"]), 2)})
+        player_card(p, {"tier": p["tier"], "mark": p["mark"], "fixture": p["fixture"]})
         for p in ranked
         if float(p["selected_by_percent"]) < max_ownership
     ]
-    rows.sort(key=lambda r: float(r["proj"]), reverse=True)
     return rows[:n]
 
 

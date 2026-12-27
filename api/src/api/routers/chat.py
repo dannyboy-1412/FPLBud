@@ -264,7 +264,6 @@ def usage(request: Request, user: dict[str, Any] = Depends(chat_user)) -> dict[s
         "turns_used": used,
         "turns_left": None if cap is None else 0 if broke else max(0, cap - used),
         "daily_cap": cap,
-        "optimiser_calls": int(today["optimiser_calls"]),
         "resets_at": "00:00 UTC",
     }
 

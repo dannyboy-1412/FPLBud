@@ -18,18 +18,19 @@ from fplcore.metrics.combine import (
     appear_odds,
     availability,
     playing_share,
-    projected_points,
+    week_rating,
 )
 from fplcore.team_import import TeamSnapshot
 
 _EMPTY_SCORES: Mapping[str, float] = MappingProxyType({})
-# Evidence shown beside a projection. None of these feed the points.
+# Evidence shown beside a player. None of these feed the rating.
 _SCORES = ("form", "fixture", "home", "xgi", "minutes")
 
 
 @dataclass(frozen=True)
 class GameweekProjection:
     gw: int
+    # The pick rating once fitness is allowed for. It orders players and is never shown.
     proj: float
     fixture_count: int
     availability: float
@@ -72,8 +73,10 @@ class SquadOption:
     proj: Sequence[float]
     scores_gw1: Mapping[str, float]
     projection: PlayerProjection | None = None
-    # Chance of getting on the pitch each gameweek. Empty means anyone with projected points plays.
+    # Chance of getting on the pitch each gameweek. Empty means anyone with a rating plays.
     appear: Sequence[float] = ()
+    # How good a captain each gameweek. Empty means the best rating gets the armband.
+    armband: Sequence[float] = ()
 
 
 @dataclass(frozen=True)
@@ -128,8 +131,8 @@ def project_players(
 
     Returns an empty list when no ``player_metrics`` rows exist for the
     requested gameweek window. Once metrics exist, players missing rows remain
-    in the result at 0.0 projected points via LEFT JOIN. ``weights`` is accepted
-    for callers that still pass a saved blend, and does not change the points.
+    in the result with a rating of 0.0 via LEFT JOIN. ``weights`` is accepted
+    for callers that still pass a saved blend, and does not change the rating.
     """
     if horizon < 1 or horizon > METRIC_FORWARD_GWS:
         raise ValueError(f"horizon must be between 1 and {METRIC_FORWARD_GWS}")
@@ -157,6 +160,25 @@ def project_players(
     ]
 
 
+def as_option(player: PlayerProjection) -> SquadOption:
+    """The player as somebody nobody owns yet."""
+    return SquadOption(
+        id=player.id,
+        web_name=player.web_name,
+        team_id=player.team_id,
+        position_id=player.position_id,
+        cost=player.now_cost,
+        sell=player.now_cost,
+        in_squad=False,
+        can_in=player.can_transact and not player.removed and player.status != "u",
+        locked=False,
+        proj=tuple(gw.proj for gw in player.by_gw),
+        scores_gw1=player.by_gw[0].scores if player.by_gw else _EMPTY_SCORES,
+        projection=player,
+        appear=tuple(appear_odds(gw.playing_share, gw.availability) for gw in player.by_gw),
+    )
+
+
 def to_squad_options(
     projections: Sequence[PlayerProjection],
     snapshot: TeamSnapshot,
@@ -177,28 +199,14 @@ def to_squad_options(
     options: list[SquadOption] = []
     seen: set[int] = set()
     for player in projections:
-        in_squad = player.id in current
-        can_in = (
-            player.can_transact
-            and not player.removed
-            and player.status != "u"
-            and player.id not in excludes
-        )
+        option, in_squad = as_option(player), player.id in current
         options.append(
-            SquadOption(
-                id=player.id,
-                web_name=player.web_name,
-                team_id=player.team_id,
-                position_id=player.position_id,
-                cost=player.now_cost,
+            replace(
+                option,
                 sell=selling.get(player.id, player.now_cost),
                 in_squad=in_squad,
-                can_in=can_in,
+                can_in=option.can_in and player.id not in excludes,
                 locked=in_squad and player.id in locks,
-                proj=tuple(gw.proj for gw in player.by_gw),
-                scores_gw1=player.by_gw[0].scores if player.by_gw else _EMPTY_SCORES,
-                projection=player,
-                appear=tuple(appear_odds(gw.playing_share, gw.availability) for gw in player.by_gw),
             )
         )
         seen.add(player.id)
@@ -428,7 +436,7 @@ def _fold_field(
             by_gw.append(
                 GameweekProjection(
                     gw=gw,
-                    proj=projected_points(expected_points=metric.expected_points, avail=avail),
+                    proj=week_rating(rating=metric.expected_points, avail=avail),
                     fixture_count=metric.fixture_count,
                     availability=avail,
                     playing_share=playing_share(metric.expected_minutes, metric.fixture_count),

@@ -8,25 +8,25 @@ from api.chat.context import build_context
 from api.chat.tools.common import NoArgs, ok
 from api.chat.tools.reading import lookup_as_of
 from api.services import ranked_players
-from fplcore.chat.prompt import ContextView
+from fplcore.chat.prompt import ContextView, SquadRow
 from fplcore.chat.registry import BoundTool
 from fplcore.chat.types import ToolContext, ToolResult, failure
 from fplcore.constants import DEFAULT_WEIGHTS
 
 
-def _player(row: Any, *, captain_id: int | None, vice_id: int | None, by_gw: list[float]) -> dict[str, Any]:
+def _player(row: SquadRow, view: ContextView, rated: dict[str, Any]) -> dict[str, Any]:
     return {
         "id": row.player_id,
         "name": row.name,
         "team": row.team,
         "position": row.position,
         "price_m": row.price_m,
-        "proj": row.proj,
-        "proj_by_gw": by_gw,
+        "tier_next_gw": rated.get("tier"),
+        "next_match": rated.get("fixture"),
         "status": row.status,
         "chance": row.chance,
-        "captain": row.player_id == captain_id,
-        "vice": row.player_id == vice_id,
+        "captain": row.player_id == view.captain_id,
+        "vice": row.player_id == view.vice_id,
     }
 
 
@@ -47,7 +47,7 @@ def _run(ctx: ToolContext, args: BaseModel, conn: Any) -> ToolResult:
         )
     ranked = {
         int(row["id"]): row
-        for row in ranked_players(conn, weights=ctx.weights or DEFAULT_WEIGHTS, horizon=3)
+        for row in ranked_players(conn, weights=ctx.weights or DEFAULT_WEIGHTS, horizon=1)
     }
     return ok(
         {
@@ -58,12 +58,10 @@ def _run(ctx: ToolContext, args: BaseModel, conn: Any) -> ToolResult:
             "chips_available": view.chips_available,
             "chips_used": view.chips_used,
             "starters": [
-                _player(row, captain_id=view.captain_id, vice_id=view.vice_id, by_gw=_series(ranked, row.player_id))
-                for row in view.starters
+                _player(row, view, ranked.get(row.player_id, {})) for row in view.starters
             ],
             "bench": [
-                _player(row, captain_id=view.captain_id, vice_id=view.vice_id, by_gw=_series(ranked, row.player_id))
-                for row in view.bench
+                _player(row, view, ranked.get(row.player_id, {})) for row in view.bench
             ],
             "flags": view.flags[:6],
         },
@@ -72,7 +70,7 @@ def _run(ctx: ToolContext, args: BaseModel, conn: Any) -> ToolResult:
         notes=[
             "Free transfers are an estimate.",
             _origin(view),
-            "proj_by_gw is the next three gameweeks.",
+            "tier_next_gw is how FPLBud rates him for the next gameweek. It is not a reason on its own.",
         ],
     )
 
@@ -84,14 +82,6 @@ def _origin(view: ContextView) -> str:
             "and captain changes. The manager can send their current lineup from the Team page."
         )
     return f"This is the manager's current lineup for GW {view.lineup_gw}, not yet published by FPL."
-
-
-def _series(ranked: dict[int, dict[str, Any]], player_id: int) -> list[float]:
-    by_gw = list(ranked.get(player_id, {}).get("by_gw") or [])
-    points = [float(item["proj"]) for item in by_gw[:3]]
-    while len(points) < 3:
-        points.append(0.0)
-    return points
 
 
 get_my_team = BoundTool(

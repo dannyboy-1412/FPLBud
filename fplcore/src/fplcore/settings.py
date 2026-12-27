@@ -117,7 +117,6 @@ class Settings(BaseSettings):
     chat_free_daily_cost_usd: float = 0.30
     chat_paid_daily_cost_usd: float = 3.0
     chat_user_turns_per_minute: int = 4
-    chat_user_optimiser_per_hour: int = 20
     # Emergency brake over all free and paid accounts. Super users neither count towards it nor stop at it.
     chat_global_daily_cost_usd: float = 20.0
     chat_guest_enabled: bool = False

@@ -61,7 +61,7 @@ def _ctx() -> ToolContext:
 def _player_tool() -> BoundTool:
     def handler(ctx: ToolContext, args: BaseModel, conn: object) -> ToolResult:
         del ctx, args, conn
-        return ToolResult(ok=True, data={"id": 7, "name": "Saka", "proj": 6.1})
+        return ToolResult(ok=True, data={"id": 7, "name": "Saka", "points_per_game": 6.1})
 
     return BoundTool("get_player_stub", "Player.", _Empty, handler)
 
@@ -244,7 +244,7 @@ def test_reasoning_chunks_without_an_index_join_the_open_block() -> None:
 async def test_loop_sends_reasoning_back_on_the_next_round() -> None:
     first = tool_turn(("c1", "get_player_stub", {}))
     first.reasoning_details = [{"type": "reasoning.encrypted", "data": "opaque", "index": 0}]
-    llm = ScriptedLlm([first, text_turn("Buy [[p:7|Saka]]. He projects 6.1 points.")])
+    llm = ScriptedLlm([first, text_turn("Buy [[p:7|Saka]]. He averages 6.1 points.")])
     _events, final = await _run(llm, [_player_tool()])
     assert final.grounding == "ok"
     assistant = next(m for m in llm.seen[1] if m.role == "assistant" and m.tool_calls)
@@ -272,7 +272,7 @@ async def test_round_budget_ends_with_an_answer_from_what_was_gathered() -> None
         [
             tool_turn(("c1", "get_player_stub", {})),
             tool_turn(("c2", "calculate", {"expression": "6.1 * 3", "label": None})),
-            text_turn("Over three gameweeks [[p:7|Saka]] projects 18.3 points."),
+            text_turn("Over three gameweeks [[p:7|Saka]] is worth 18.3 points at that rate."),
         ]
     )
     _events, final = await _run(llm, [_player_tool(), calculate], max_rounds=2)
@@ -288,7 +288,7 @@ async def test_a_figure_from_calculate_passes_the_grounding_check() -> None:
                 ("c1", "get_player_stub", {}),
             ),
             tool_turn(("c2", "calculate", {"expression": "6.1 * 3", "label": "three weeks"})),
-            text_turn("Start [[p:7|Saka]]. He projects 18.3 points over three gameweeks."),
+            text_turn("Start [[p:7|Saka]]. That is 18.3 points over three gameweeks at his average."),
         ]
     )
     _events, final = await _run(llm, [_player_tool(), calculate])
@@ -365,7 +365,7 @@ async def test_rule_cards_are_not_clipped() -> None:
     registry = ToolRegistry([explain_topic], open_conn=null_connection)
     result = await registry.execute(
         ToolCall(
-            id="r1", name="explain_topic", arguments={"topic": "projections"}, raw_arguments="{}"
+            id="r1", name="explain_topic", arguments={"topic": "ratings"}, raw_arguments="{}"
         ),
         _ctx(),
         {},
@@ -536,7 +536,7 @@ def test_news_search_can_be_switched_off(monkeypatch: pytest.MonkeyPatch) -> Non
 
 
 async def test_calculate_cannot_make_an_invented_figure_look_checked() -> None:
-    lie = "[[p:7|Saka]] costs £3.3m and projects 42.7 points."
+    lie = "[[p:7|Saka]] costs £3.3m and averages 42.7 points."
     llm = ScriptedLlm(
         [
             tool_turn(("c1", "get_player_stub", {})),
@@ -574,7 +574,7 @@ async def test_a_refused_sum_works_once_its_figure_was_looked_up() -> None:
             tool_turn(("c1", "calculate", call)),
             tool_turn(("c2", "get_player_stub", {})),
             tool_turn(("c3", "calculate", call)),
-            text_turn("[[p:7|Saka]] projects 12.2 points over two."),
+            text_turn("[[p:7|Saka]] makes 12.2 points over two at that rate."),
         ]
     )
     _events, final = await _run(llm, [_player_tool(), calculate], max_rounds=6)
@@ -583,7 +583,7 @@ async def test_a_refused_sum_works_once_its_figure_was_looked_up() -> None:
 
 async def test_an_empty_repair_falls_back_instead_of_showing_a_blank_answer() -> None:
     blank = ModelTurn(text="", tool_calls=[], finish_reason="length", usage=Usage(1, 1), model="m")
-    llm = ScriptedLlm([text_turn("Saka projects 42.7 points."), blank])
+    llm = ScriptedLlm([text_turn("Saka averages 42.7 points."), blank])
     _events, final = await _run(llm, [_player_tool()])
     assert final.grounding == "fallback"
     assert final.text.strip()
@@ -689,7 +689,7 @@ async def test_web_fields_cannot_pose_as_fpl_data(monkeypatch: pytest.MonkeyPatc
         news, "client_factory", _news_client(lambda request: httpx.Response(200, json=reply))
     )
     search = tool_turn(("n1", "search_news", {"query": "Saka injury"}))
-    for lie in ("Buy [[p:999|Fakeman]] at £4.2m.", "He projects 20 points."):
+    for lie in ("Buy [[p:999|Fakeman]] at £4.2m.", "He has 20 points."):
         llm = ScriptedLlm([search, text_turn(lie), text_turn(lie)])
         _events, final = await _run(llm, [news.search_news])
         assert final.grounding == "fallback", lie

@@ -1,66 +1,53 @@
 "use client";
 
 import { useId, useState } from "react";
-import { PairChart, ReasonCard, Warnings } from "@/components/programme/advice/Versus";
-import { Pitch, Shirt } from "@/components/programme/Pitch";
-import type { AdvicePlayer, PublicTeam, SuggestedTransfers, TransferMove, TransferOption } from "@/lib/api";
+import { PairTable, ReasonCard, Warnings, WeekCell } from "@/components/programme/advice/Versus";
+import { Shirt } from "@/components/programme/Pitch";
+import { LensMeter, TierLabel } from "@/components/programme/Tier";
+import { WhyPitch } from "@/components/programme/WhyPitch";
+import type { AdvicePlayer, Lens, PublicTeam, SuggestedTransfers, TransferMove, TransferOption } from "@/lib/api";
 import {
   applyOption,
+  lensPairs,
   money,
   nextMoveLine,
   optionKey,
   optionLabel,
+  optionStamp,
   optionTitle,
-  percent,
-  signed,
-  sourceRows,
+  weeksBetter,
 } from "@/lib/squad-advice";
 
-const STAMPS = { strong: "Strong move", good: "Good move", close: "Close call", hold: "Hold" };
+const CHANGES = {
+  up: { label: "Better", path: "M6 10V2M2.5 5.5 6 2l3.5 3.5" },
+  same: { label: "Same", path: "M2 6h8" },
+  down: { label: "Weaker", path: "M6 2v8M2.5 6.5 6 10l3.5-3.5" },
+};
+
+const STRENGTHS = { clear: "Clear upgrade", slight: "Slight upgrade", level: "Level", worse: "Step down" };
 
 function freeTransfers(count: number) {
   if (count === 0) return "No free transfer";
   return count === 1 ? "1 free transfer" : `${count} free transfers`;
 }
 
-function WeeklyGain({ option }: { option: TransferOption }) {
-  const gains = option.by_gw.map((week) => ({ gw: week.gw, gain: week.points - week.roll }));
-  const top = Math.max(1, ...gains.map((week) => Math.abs(week.gain)));
+function Weeks({ option }: { option: TransferOption }) {
   return (
-    <div className="weekly-gain">
-      <p className="caption">Extra points for your team</p>
-      <ul>
-        {gains.map((week) => (
-          <li key={week.gw}>
-            <span className="caption">GW{week.gw}</span>
-            <span className={`weekly-track${week.gain < 0 ? " is-down" : ""}`} aria-hidden>
-              <span style={{ width: `${(Math.abs(week.gain) / top) * 100}%` }} />
-            </span>
-            <span className="nums">{signed(week.gain)}</span>
-          </li>
-        ))}
-      </ul>
-    </div>
+    <ul className="weeks">
+      {option.weeks.map((week) => (
+        <li key={week.gw} className={`is-${week.change}`}>
+          <span>GW{week.gw}</span>
+          <svg viewBox="0 0 12 12" aria-hidden>
+            <path d={CHANGES[week.change].path} />
+          </svg>
+          <span>{CHANGES[week.change].label}</span>
+        </li>
+      ))}
+    </ul>
   );
 }
 
-function Odds({ odds }: { odds: number }) {
-  return (
-    <div className="odds">
-      <p>
-        <strong className="nums">{percent(odds)}</strong> chance this pays off
-      </p>
-      <span className="odds-track" aria-hidden>
-        <span style={{ width: percent(odds) }} />
-        <i />
-      </span>
-      <p className="caption">Halfway is a coin toss. Football is noisy, so even a strong move can lose.</p>
-    </div>
-  );
-}
-
-function Verdict({ advice, option, chosen }: { advice: SuggestedTransfers; option: TransferOption; chosen: TransferOption }) {
-  const moving = option.moves.length > 0;
+function Verdict({ advice, option }: { advice: SuggestedTransfers; option: TransferOption }) {
   const next = nextMoveLine(option, advice.gameweeks[0]);
   return (
     <section className="verdict" aria-live="polite">
@@ -84,25 +71,20 @@ function Verdict({ advice, option, chosen }: { advice: SuggestedTransfers; optio
         )}
         <p className="verdict-summary">{option.summary}</p>
         {next ? <p className="caption">{next}</p> : null}
-        {option.chosen ? <span className={`stamp is-${advice.verdict}`}>{STAMPS[advice.verdict]}</span> : null}
+        <span className={`stamp is-${option.verdict}`}>{optionStamp(option)}</span>
       </div>
       <div className="verdict-figures">
-        {moving ? (
-          <>
-            <p className="verdict-number">
-              <span className="stat-xl">{signed(option.gain)}</span>
-              <span className="caption">points over {advice.gameweeks.length} gameweeks</span>
-            </p>
-            <WeeklyGain option={option} />
-            {option.odds != null ? <Odds odds={option.odds} /> : null}
-          </>
+        {option.moves.length ? (
+          <div>
+            <h3>{weeksBetter(option)}</h3>
+            <p className="caption">Your best 11, against making no move.</p>
+            <Weeks option={option} />
+          </div>
         ) : (
           <p className="verdict-number">
-            <span className="stat-xl">{option.chosen ? option.free_next : signed(-chosen.edge)}</span>
+            <span className="stat-xl">{option.free_next}</span>
             <span className="caption">
-              {option.chosen
-                ? `free ${option.free_next === 1 ? "transfer" : "transfers"} in GW${advice.gameweeks[0] + 1}`
-                : "points against our pick"}
+              free {option.free_next === 1 ? "transfer" : "transfers"} {advice.gameweeks[0] < 38 ? `in GW${advice.gameweeks[0] + 1}` : "left"}
             </span>
           </p>
         )}
@@ -126,7 +108,6 @@ function OptionStrip({
   return (
     <section aria-label="Your options">
       <p className="kicker">Compare your options</p>
-      <p className="caption">Points against waiting a week, with next week&apos;s best moves counted either way.</p>
       <div className="option-strip">
         {options.map((option) => {
           const key = optionKey(option);
@@ -141,11 +122,9 @@ function OptionStrip({
               <span className="option-label">{optionLabel(option, chosen)}</span>
               <span className="option-title">{optionTitle(option)}</span>
               <span className="option-figure">
-                <span className="stat">{option.moves.length ? signed(option.edge) : "0.0"}</span>
+                <strong>{optionStamp(option)}</strong>
                 <span className="caption">
-                  {option.moves.length
-                    ? `${signed(option.gain)} from the ${option.moves.length === 1 ? "move" : "moves"} alone`
-                    : `${freeTransfers(option.free_next)} next week`}
+                  {option.moves.length ? weeksBetter(option) : `${freeTransfers(option.free_next)} next week`}
                 </span>
               </span>
             </button>
@@ -156,7 +135,7 @@ function OptionStrip({
   );
 }
 
-function DuelSide({ player, side, points }: { player: AdvicePlayer; side: "out" | "in"; points: number }) {
+function DuelSide({ player, side }: { player: AdvicePlayer; side: "out" | "in" }) {
   return (
     <span className={`duel-side is-${side}`}>
       <Shirt club={player.team_short} />
@@ -167,10 +146,7 @@ function DuelSide({ player, side, points }: { player: AdvicePlayer; side: "out" 
           {player.team_short}, {money(player.now_cost)}
         </span>
       </span>
-      <span className="duel-points">
-        <span className="stat">{points.toFixed(1)}</span>
-        <span className="caption">pts</span>
-      </span>
+      {player.tier ? <TierLabel tier={player.tier} /> : null}
     </span>
   );
 }
@@ -180,6 +156,16 @@ function role(move: TransferMove, weeks: number) {
   if (move.out_starts === 0) return `Joins your best 11 in ${move.in_starts} of ${weeks} gameweeks`;
   if (move.in_starts === weeks) return "Starts every gameweek for you";
   return `Starts ${move.in_starts} of ${weeks} gameweeks for you`;
+}
+
+function LensCell({ lens }: { lens: Lens | null }) {
+  if (!lens) return <p>Doesn&apos;t apply</p>;
+  return (
+    <>
+      <LensMeter grade={lens.grade} />
+      <p>{lens.text}</p>
+    </>
+  );
 }
 
 function Duel({
@@ -198,21 +184,20 @@ function Duel({
   const out = players[move.out_id];
   const into = players[move.in_id];
   if (!out || !into) return null;
-  const total = (player: AdvicePlayer) => player.weeks.reduce((sum, week) => sum + week.points, 0);
   return (
     <article className="duel">
       <button type="button" className="duel-head" aria-expanded={open} aria-controls={panel} onClick={() => setOpen(!open)}>
-        <DuelSide player={out} side="out" points={total(out)} />
+        <DuelSide player={out} side="out" />
         <span className="duel-gain">
           <svg viewBox="0 0 40 12" aria-hidden>
             <path d="M1 6h36M32 1.5l5 4.5-5 4.5" />
           </svg>
-          <span className="nums">{signed(move.gain)}</span>
+          <span>{STRENGTHS[move.strength]}</span>
         </span>
-        <DuelSide player={into} side="in" points={total(into)} />
+        <DuelSide player={into} side="in" />
         <span className="duel-foot">
           <span>
-            {role(move, weeks)}. {percent(move.odds)} chance {move.in_name} outscores {move.out_name}.
+            {role(move, weeks)}.{move.freed > 0 ? ` Frees ${money(move.freed)}.` : ""}
           </span>
           <span className="duel-more">{open ? "Hide the working" : "See why"}</span>
         </span>
@@ -228,25 +213,29 @@ function Duel({
             </ul>
           </section>
           <div className="duel-charts">
-            <PairChart
-              title="Projected points by gameweek"
-              note="The stronger the colour, the harder the fixture."
+            <PairTable
+              title="How we judge them"
+              note="Five bars is best."
+              outName={move.out_name}
+              inName={move.in_name}
+              rows={lensPairs(out.lenses, into.lenses).map((pair) => ({
+                key: pair.key,
+                label: pair.label,
+                out: <LensCell lens={pair.out} />,
+                in: <LensCell lens={pair.in} />,
+              }))}
+            />
+            <PairTable
+              title="Fixtures ahead"
+              note="The stronger the fixture colour, the harder the game."
               outName={move.out_name}
               inName={move.in_name}
               rows={out.weeks.map((week, index) => ({
                 key: String(week.gw),
                 label: `GW${week.gw}`,
-                out: week.points,
-                in: into.weeks[index]?.points ?? 0,
-                outFixtures: week.fixtures,
-                inFixtures: into.weeks[index]?.fixtures ?? [],
+                out: <WeekCell week={week} />,
+                in: <WeekCell week={into.weeks[index]} />,
               }))}
-            />
-            <PairChart
-              title="Where the points come from"
-              outName={move.out_name}
-              inName={move.in_name}
-              rows={sourceRows(out, into)}
             />
           </div>
           <div className="duel-extra">
@@ -258,7 +247,7 @@ function Duel({
                   {move.rivals.map((rival) => (
                     <li key={rival.id} className={`is-${rival.kind}`}>
                       <span className="rival-name">{rival.name}</span>
-                      <span className="nums">{rival.points.toFixed(1)}</span>
+                      <TierLabel tier={rival.tier} />
                       <span className="caption">{rival.note}</span>
                     </li>
                   ))}
@@ -279,7 +268,7 @@ export function TransferDesk({ team, advice }: { team: PublicTeam; advice: Sugge
   const after = applyOption(team, option, advice.players);
   return (
     <div className="desk">
-      <Verdict advice={advice} option={option} chosen={chosen} />
+      <Verdict advice={advice} option={option} />
       <OptionStrip options={advice.options} chosen={chosen} viewing={viewing} onView={setViewing} />
       {option.moves.length ? (
         <section className="duels" aria-label="The moves">
@@ -300,12 +289,12 @@ export function TransferDesk({ team, advice }: { team: PublicTeam; advice: Sugge
           <h3 className="desk-title">
             {option.moves.length ? "Your team after it" : "Your best team as it is"} in GW{advice.gameweeks[0]}
           </h3>
-          <Pitch team={after} incomingIds={option.moves.map((move) => move.in_id)} />
+          <WhyPitch team={after} incomingIds={option.moves.map((move) => move.in_id)} />
         </section>
       ) : null}
       <p className="caption desk-note">
-        Points come from expected goals, assists, clean sheets, minutes and fixtures. Price, ownership and transfers play
-        no part. FPLBud never suggests a points hit.
+        Moves are judged on minutes, chances, defence and fixtures. How many people own a player plays no part. FPLBud
+        never suggests a points hit.
       </p>
     </div>
   );

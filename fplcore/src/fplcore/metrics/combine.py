@@ -79,9 +79,9 @@ def appear_odds(share: float, avail: float) -> float:
     return _APPEARED[-1][1] * avail
 
 
-def projected_points(*, expected_points: float, avail: float) -> float:
-    """Expected points once the chance of being available is applied."""
-    return expected_points * avail
+def week_rating(*, rating: float, avail: float) -> float:
+    """A stored pick rating once the chance of being available is applied."""
+    return rating * avail
 
 
 def poisson_clean_sheet(xgc90: float) -> float:

@@ -1,3 +1,4 @@
+import { TIER_LABELS, TierLabel } from "@/components/programme/Tier";
 import type { FixtureChip, PublicTeam } from "@/lib/api";
 
 type SquadPlayer = PublicTeam["squad_players"][number];
@@ -65,6 +66,14 @@ function fixtureSummary(fixtures: FixtureChip[] | undefined) {
   return fixtures.map((fixture) => `${fixture.opponent} ${fixture.is_home ? "home" : "away"}`).join(", ");
 }
 
+/** The match or matches in words, such as "SUN (H)". */
+export function fixtureText(fixtures: FixtureChip[] | undefined) {
+  if (!fixtures?.length) return "no game";
+  return fixtureBars(fixtures)
+    .map((bar) => bar.label)
+    .join(" and ");
+}
+
 type PlayingChance = "fit" | "doubt" | "out";
 
 function playingChance(player: SquadPlayer): PlayingChance {
@@ -89,18 +98,33 @@ export type PitchEdit = {
   onPick: (element: number) => void;
 };
 
+/** Turns the cards into buttons that open what a player is judged on. */
+export type PitchInspect = {
+  open: number | null;
+  panelId: string;
+  onOpen: (element: number) => void;
+};
+
+export function pitchCardId(element: number) {
+  return `pitch-card-${element}`;
+}
+
 function PlayerCard({
   player,
   incoming,
   order,
   edit,
+  inspect,
 }: {
   player: SquadPlayer;
   incoming?: boolean;
   order?: number;
   edit?: PitchEdit;
+  inspect?: PitchInspect;
 }) {
   const selected = edit?.selected === player.element;
+  const explains = !edit && inspect != null && Boolean(player.lenses?.length);
+  const open = explains && inspect.open === player.element;
   const blocked = edit != null && edit.selected != null && !selected && !edit.canPick(player.element);
   const club = player.team_short?.toUpperCase() ?? "";
   const bars = fixtureBars(player.fixtures);
@@ -110,11 +134,14 @@ function PlayerCard({
   return (
     <button
       type="button"
-      className={`pitch-card${incoming || selected ? " is-in" : ""}${blocked ? " is-blocked" : ""}`}
+      id={explains ? pitchCardId(player.element) : undefined}
+      className={`pitch-card${incoming || selected ? " is-in" : ""}${open ? " is-open" : ""}${blocked ? " is-blocked" : ""}`}
       aria-pressed={edit ? selected : undefined}
+      aria-expanded={explains ? open : undefined}
+      aria-controls={open ? inspect?.panelId : undefined}
       disabled={blocked}
-      onClick={edit ? () => edit.onPick(player.element) : undefined}
-      aria-label={`${player.web_name}, ${club || "club unknown"}, ${fixtureSummary(player.fixtures)}${chanceText ? `, ${chanceText}` : ""}${role ? `, ${role}` : ""}${player.proj != null ? `, ${player.proj.toFixed(1)} projected points` : ""}`}
+      onClick={edit ? () => edit.onPick(player.element) : explains ? () => inspect.onOpen(player.element) : undefined}
+      aria-label={`${player.web_name}, ${club || "club unknown"}, ${fixtureSummary(player.fixtures)}${chanceText ? `, ${chanceText}` : ""}${role ? `, ${role}` : ""}${player.tier ? `, ${TIER_LABELS[player.tier]}` : ""}`}
     >
       {order != null ? <span className="pitch-order">{order}</span> : null}
       {player.is_captain ? <span className="pitch-badge is-c">C</span> : null}
@@ -130,7 +157,7 @@ function PlayerCard({
             {bar.label}
           </span>
         ))}
-        {player.proj != null ? <span className="pitch-proj">{player.proj.toFixed(1)} pts</span> : null}
+        {player.tier ? <TierLabel tier={player.tier} /> : null}
       </span>
     </button>
   );
@@ -156,10 +183,12 @@ export function Pitch({
   team,
   incomingIds = [],
   edit,
+  inspect,
 }: {
   team: PublicTeam;
   incomingIds?: number[];
   edit?: PitchEdit;
+  inspect?: PitchInspect;
 }) {
   const byPos: Record<number, SquadPlayer[]> = { 1: [], 2: [], 3: [], 4: [] };
   const starters = team.squad_players.filter((player) => player.squad_position <= 11);
@@ -186,6 +215,7 @@ export function Pitch({
                   player={player}
                   incoming={incomingIds.includes(player.element)}
                   edit={edit}
+                  inspect={inspect}
                 />
               ))}
             </div>
@@ -202,6 +232,7 @@ export function Pitch({
               order={index + 1}
               incoming={incomingIds.includes(player.element)}
               edit={edit}
+              inspect={inspect}
             />
           ))}
         </div>

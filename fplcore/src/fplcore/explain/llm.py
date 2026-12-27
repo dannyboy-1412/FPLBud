@@ -4,12 +4,13 @@ import json
 
 from fplcore.explain.protocol import HorizonResult
 from fplcore.explain.template import TemplateExplainer
+from fplcore.forecasts import strip_forecasts
 from fplcore.llm import LlmError, OpenRouterClient, grounding_ok
 from fplcore.settings import Settings, get_settings
 
 SYSTEM = (
     "You write a short matchday-programme style paragraph for an FPL team agent. "
-    "Use only the names and numbers in the JSON. Do not invent players, prices or points. "
+    "Use only the names and prices in the JSON. Do not invent players or prices, and never quote or forecast points. "
     "Return JSON of the form {\"1\": \"...\", \"3\": \"...\", \"5\": \"...\"}."
 )
 
@@ -39,7 +40,7 @@ class LLMExplainer:
             return template, "template"
         client = self.client or OpenRouterClient(self.settings)
         owns = self.client is None
-        payload = json.dumps(results, default=str)
+        payload = json.dumps(strip_forecasts(results), default=str)
         try:
             parsed = await client.chat_json(system=SYSTEM, user=payload)
             out: dict[str, str] = {}

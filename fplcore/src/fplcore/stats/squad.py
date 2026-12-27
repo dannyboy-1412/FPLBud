@@ -10,11 +10,10 @@ def captaincy_board(
     starters: list[dict[str, Any]],
     crowd: dict[str, Any] | None,
 ) -> dict[str, Any]:
-    ranked = sorted(starters, key=lambda p: float(p["proj"]), reverse=True)
-    gap = 0.0
-    if len(ranked) >= 2:
-        gap = float(ranked[0]["proj"]) - float(ranked[1]["proj"])
-    return {"board": ranked, "gap": round(gap, 2), "crowd": crowd}
+    """The starters as captains, best first. ``armband`` orders them and is not passed on."""
+    ranked = sorted(starters, key=lambda p: float(p["armband"]), reverse=True)
+    board = [{key: value for key, value in player.items() if key != "armband"} for player in ranked]
+    return {"board": board, "crowd": crowd}
 
 
 def template_threats(
@@ -31,13 +30,8 @@ def template_threats(
         own = float(player["selected_by_percent"])
         if own < min_ownership:
             continue
-        proj = float(player["proj"])
-        rows.append(
-            player_card(
-                player,
-                {"proj": round(proj, 2), "threat": round(own * proj, 2)},
-            )
-        )
+        mark = float(player["mark"])
+        rows.append(player_card(player, {"tier": player["tier"], "mark": mark, "threat": round(own * mark, 1)}))
     rows.sort(key=lambda r: float(r["threat"]), reverse=True)
     return rows[:n]
 
@@ -55,8 +49,9 @@ def squad_differentials(
         own = float(player["selected_by_percent"])
         if own >= max_ownership:
             continue
-        rows.append(player_card(player, {"proj": round(float(player["proj"]), 2)}))
-    rows.sort(key=lambda r: float(r["proj"]), reverse=True)
+        rows.append(
+            player_card(player, {"tier": player["tier"], "mark": player["mark"], "fixture": player["fixture"]})
+        )
     return rows
 
 

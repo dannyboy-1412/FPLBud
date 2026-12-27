@@ -142,7 +142,7 @@ def test_send_streams_final_and_does_not_hold_a_connection(monkeypatch: pytest.M
     with TestClient(_app(runtime)) as client:
         response = client.post(
             f"/chat/threads/{THREAD}/messages",
-            json={"text": "Who should I captain?", "client_msg_id": "m1"},
+            json={"text": "How many free transfers do I have?", "client_msg_id": "m1"},
             headers=_auth("stream-final-aaaa"),
         )
     assert response.status_code == 200

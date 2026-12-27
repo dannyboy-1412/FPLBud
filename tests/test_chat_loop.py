@@ -45,7 +45,7 @@ def _echo_tool(calls: list[int]) -> BoundTool:
         del ctx, conn
         assert isinstance(args, _Echo)
         calls.append(args.player_id)
-        return ToolResult(ok=True, data={"id": args.player_id, "name": "Haaland", "proj": 7.4}, as_of="2026-10-25T05:10:00Z")
+        return ToolResult(ok=True, data={"id": args.player_id, "name": "Haaland", "points_per_game": 7.4}, as_of="2026-10-25T05:10:00Z")
 
     return BoundTool("get_player", "Look up one player.", _Echo, handler)
 
@@ -82,7 +82,7 @@ async def test_tool_call_then_answer() -> None:
     llm = ScriptedLlm(
         [
             tool_turn(("c1", "get_player", {"player_id": 12})),
-            text_turn("Captain [[p:12|Haaland]] projects 7.4 points."),
+            text_turn("Captain [[p:12|Haaland]]. He averages 7.4 points."),
         ]
     )
     events = await _collect(llm, _registry(_echo_tool(seen)))

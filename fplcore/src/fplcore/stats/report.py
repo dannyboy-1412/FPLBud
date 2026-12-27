@@ -1,24 +1,25 @@
+"""The squad score out of 10, and what lifts it or holds it back."""
+
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from fplcore.constants import SQUAD_SCORE_HIGH_PERCENTILE, SQUAD_SCORE_LOW_PERCENTILE
-from fplcore.projections import PlayerProjection
+from fplcore.metrics.pick_rating import DEF, GKP
+from fplcore.player_case import CaseBook, Lens, PlayerCase
+from fplcore.reasons import joined
 from fplcore.stats.insights import in_form
 
 XI_SIZE = 11
 REPORT_TOP_N = 5
+# The mark a player needs to be called a great pick.
 _STRONG_MARK = 8.0
 _UNLIKELY_AVAILABILITY = 0.5
-_EASY_FIXTURE = 0.70
-_HARD_FIXTURE = 0.35
-_STRONG_FORM = 0.75
-_POOR_FORM = 0.30
-_STRONG_XGI = 0.75
-_WEAK_XGI = 0.30
-_SHAKY_MINUTES = 0.40
+_NAMED = 2
+# Which lens to mention first when two are graded the same.
+_LIFT_ORDER = ("chances", "fixture", "returns", "defence")
+_DRAG_ORDER = ("fixture", "minutes", "returns", "defence", "chances")
 
 
 def xi_element_ids(squad_players: list[dict[str, Any]]) -> list[int]:
@@ -34,57 +35,19 @@ def xi_element_ids(squad_players: list[dict[str, Any]]) -> list[int]:
     return [element for _, element in starters[:XI_SIZE]]
 
 
-def _percentile(values: list[float], pct: float) -> float:
-    ordered = sorted(values)
-    if not ordered:
-        return 0.0
-    if len(ordered) == 1:
-        return ordered[0]
-    rank = (len(ordered) - 1) * (pct / 100.0)
-    low = int(rank)
-    high = min(low + 1, len(ordered) - 1)
-    weight = rank - low
-    return ordered[low] * (1.0 - weight) + ordered[high] * weight
-
-
-def squad_score_for_xi(projections: list[float], field: list[float]) -> float:
-    """Rate this week's starting 11 out of 10.
-
-    Each starter is marked once, from an ordinary player with a game up to a
-    premium one. The squad score is the average of those 11 marks. An empty
-    place counts as 0.
-    """
-    playing = [float(value) for value in field if float(value) > 0]
-    if len(playing) < 2:
-        return 0.0
-    low = _percentile(playing, SQUAD_SCORE_LOW_PERCENTILE)
-    high = _percentile(playing, SQUAD_SCORE_HIGH_PERCENTILE)
-    slots = [float(value) for value in projections[:XI_SIZE]]
-    slots.extend(0.0 for _ in range(XI_SIZE - len(slots)))
-    if high <= low:
-        return 5.0 if any(value > 0 for value in slots) else 0.0
-    marks = [_player_mark(value, low, high) for value in slots]
-    return round(sum(marks) / XI_SIZE, 1)
-
-
-def _player_mark(projection: float, low: float, high: float) -> float:
-    raw = (projection - low) / (high - low) * 10.0
-    return min(10.0, max(0.0, raw))
-
-
 @dataclass(frozen=True)
 class StarterOutlook:
     """Facts about one starter that the squad-score reason is allowed to cite."""
 
     name: str
-    projection: float
+    # This player's part of the score, 0 to 10.
+    mark: float
     blank: bool = False
     unlikely: bool = False
     not_starting: bool = False
-    form: float | None = None
-    fixture: float | None = None
-    xgi: float | None = None
-    minutes_security: float | None = None
+    # What makes the player a good pick, best first, and the main thing against them.
+    strengths: tuple[str, ...] = ()
+    weakness: str = ""
 
 
 @dataclass(frozen=True)
@@ -108,362 +71,136 @@ class SquadScore:
     notes: SquadScoreNotes = SquadScoreNotes()
 
 
-def explain_squad_score(starters: list[StarterOutlook], field: list[float]) -> SquadScore:
+def squad_score(marks: Sequence[float]) -> float:
+    """The average mark of the starting 11. An empty place counts as 0."""
+    return round(sum(marks[:XI_SIZE]) / XI_SIZE, 1)
+
+
+def score_starting_xi(xi_ids: Sequence[int], book: CaseBook) -> SquadScore:
+    """Score the XI for the next gameweek, with a reason."""
+    return explain_squad_score(
+        [
+            _outlook(book[player_id]) if player_id in book else StarterOutlook(name="", mark=0.0, unlikely=True)
+            for player_id in xi_ids[:XI_SIZE]
+        ]
+    )
+
+
+def explain_squad_score(starters: Sequence[StarterOutlook]) -> SquadScore:
     """Score a starting 11 out of 10 and say who is strong, who holds it back, and why."""
     starters = starters[:XI_SIZE]
-    value = squad_score_for_xi([starter.projection for starter in starters], field)
-    notes = _score_notes(starters, field, value)
+    value = squad_score([starter.mark for starter in starters])
+    notes = SquadScoreNotes(
+        added=_strong_lines(starters), short_of_10=_short_lines(starters) if value < 10 else ()
+    )
+    lines = [*notes.added, *notes.short_of_10]
     return SquadScore(
         value=value,
-        reason=_squad_score_reason(field, value, notes),
+        reason=" ".join(lines) or "How strong your starting 11 looks this week.",
         starters=tuple(starters),
         notes=notes,
     )
 
 
-def score_starting_xi(
-    xi_ids: Sequence[int],
-    projections: Sequence[PlayerProjection],
-) -> SquadScore:
-    """Score the next-gameweek XI from player projections, with a reason."""
-    by_id = {player.id: player for player in projections}
-    field = [player.by_gw[0].proj for player in projections if player.by_gw]
-    outlooks = [_outlook(by_id.get(player_id)) for player_id in xi_ids[:XI_SIZE]]
-    return explain_squad_score(outlooks, field)
-
-
-def _outlook(player: PlayerProjection | None) -> StarterOutlook:
-    if player is None or not player.by_gw:
-        return StarterOutlook(name="", projection=0.0, unlikely=True)
-    gw1 = player.by_gw[0]
-    blank = gw1.fixture_count <= 0
-    not_starting = not blank and gw1.playing_share <= 0
-    unlikely = not blank and not not_starting and gw1.availability <= _UNLIKELY_AVAILABILITY
+def _outlook(player: PlayerCase) -> StarterOutlook:
+    if not player.weeks:
+        return StarterOutlook(name=player.name, mark=0.0, unlikely=True)
+    week = player.weeks[0]
+    blank = not week.fixtures
+    unlikely = not blank and week.fit <= _UNLIKELY_AVAILABILITY
+    lenses = {lens.key: lens for lens in player.lenses()}
+    good = [lenses[key] for key in _LIFT_ORDER if key in lenses and lenses[key].grade >= 4]
+    bad = [lenses[key] for key in _DRAG_ORDER if key in lenses and lenses[key].grade <= 2]
+    good.sort(key=lambda lens: -lens.grade)
+    bad.sort(key=lambda lens: lens.grade)
     return StarterOutlook(
-        name=player.web_name,
-        projection=gw1.proj,
+        name=player.name,
+        mark=player.mark(),
         blank=blank,
         unlikely=unlikely,
-        not_starting=not_starting,
-        form=gw1.scores.get("form"),
-        fixture=gw1.scores.get("fixture"),
-        xgi=gw1.scores.get("xgi"),
-        minutes_security=gw1.scores.get("minutes"),
+        not_starting=not blank and not unlikely and player.outlook.start <= 0,
+        strengths=tuple(_strength(player, lens) for lens in good[:2]),
+        weakness=f"{round(100 * week.fit)}% to play" if week.fit < 1 else _weakness(player, bad[0]) if bad else "",
     )
 
 
-def _playing_field(field: list[float]) -> list[float]:
-    return [float(value) for value in field if float(value) > 0]
+def _opponent(player: PlayerCase) -> str:
+    fixtures = player.matches(1)
+    if len(fixtures) != 1:
+        return joined([fixture.label for fixture in fixtures])
+    return f"{fixtures[0].opponent_name} {'at home' if fixtures[0].is_home else 'away'}"
 
 
-def _squad_score_reason(field: list[float], score: float, notes: SquadScoreNotes) -> str:
-    playing = _playing_field(field)
-    if len(playing) < 2:
-        return "Not enough players have a game this week to score this side."
-    low = _percentile(playing, SQUAD_SCORE_LOW_PERCENTILE)
-    high = _percentile(playing, SQUAD_SCORE_HIGH_PERCENTILE)
-    if high <= low:
-        if score > 0:
-            return "Players with a game all look the same this week, so this side sits in the middle."
-        return "The starting 11 has nothing this week."
-    lines = [*notes.added, *notes.short_of_10]
-    if not lines:
-        return "How strong your starting 11 looks this week."
-    return " ".join(lines)
+def _strength(player: PlayerCase, lens: Lens) -> str:
+    return {
+        "chances": f"{player.record.xgi_per_90:.2f} expected goals and assists per 90",
+        "fixture": f"a good match-up with {_opponent(player)}",
+        "returns": f"{player.record.points_per_game:.1f} points a game this season",
+        "defence": "a solid defence" if player.position in (GKP, DEF) else "regular defensive points",
+    }[lens.key]
 
 
-def _score_notes(
-    starters: list[StarterOutlook],
-    field: list[float],
-    score: float,
-) -> SquadScoreNotes:
-    playing = _playing_field(field)
-    if len(playing) < 2:
-        return SquadScoreNotes()
-    low = _percentile(playing, SQUAD_SCORE_LOW_PERCENTILE)
-    high = _percentile(playing, SQUAD_SCORE_HIGH_PERCENTILE)
-    if high <= low:
-        return SquadScoreNotes()
-    marks = [_player_mark(starter.projection, low, high) for starter in starters]
-    paired = list(zip(starters, marks, strict=True))
-    bar = low + (_STRONG_MARK / 10.0) * (high - low)
-    added = _strong_lines(paired, bar) if score > 0 else ()
-    short = _short_lines(starters, paired, bar) if score < 10 else ()
-    return SquadScoreNotes(added=tuple(added), short_of_10=tuple(short))
+def _weakness(player: PlayerCase, lens: Lens) -> str:
+    return {
+        "fixture": f"a hard match-up with {_opponent(player)}",
+        "minutes": "not a sure starter",
+        "returns": f"{player.record.points_per_game:.1f} points a game",
+        "defence": "a defence that allows plenty",
+        "chances": "little goal threat",
+    }[lens.key]
 
 
-def _strong_lines(paired: list[tuple[StarterOutlook, float]], bar: float) -> tuple[str, ...]:
-    strong = _ordered(paired, highest_first=True, include=lambda mark: mark >= _STRONG_MARK)
-    if not strong:
-        return ()
-    if len(strong) == 1:
-        return (_finish(_standout(strong[0], bar)),)
-    if _same_projected_points(strong):
-        return (_finish(_tied_strong(strong, bar)),)
-    lines = [_finish(_lead_strong(strong[0], bar, len(strong))), _finish(_standout(strong[1], bar))]
-    rest = strong[2:]
-    if rest:
-        lines.append(_finish(_rest_strong(rest)))
+def _playing(starter: StarterOutlook) -> bool:
+    return not starter.blank and not starter.unlikely and not starter.not_starting
+
+
+def _strong_lines(starters: Sequence[StarterOutlook]) -> tuple[str, ...]:
+    strong = sorted(
+        (s for s in starters if s.name and s.mark >= _STRONG_MARK), key=lambda starter: -starter.mark
+    )
+    lines = []
+    for starter in strong[:_NAMED]:
+        why = f", with {joined(starter.strengths)}" if starter.strengths else ""
+        lines.append(f"{starter.name} is a great pick{why}.")
+    rest = [starter.name for starter in strong[_NAMED:]]
+    if len(rest) == 1:
+        lines.append(f"{rest[0]} is a great pick too.")
+    elif rest:
+        lines.append(f"{joined(rest)} are great picks too.")
     return tuple(lines)
 
 
-def _short_lines(
-    starters: list[StarterOutlook],
-    paired: list[tuple[StarterOutlook, float]],
-    bar: float,
-) -> tuple[str, ...]:
-    lines: list[str] = []
+def _short_lines(starters: Sequence[StarterOutlook]) -> tuple[str, ...]:
+    lines = []
     if len(starters) < XI_SIZE:
         lines.append(_places_line(len(starters)))
-    blanks = [starter for starter in starters if starter.blank]
-    doubts = [starter for starter in starters if starter.unlikely]
-    benched = [starter for starter in starters if starter.not_starting]
-    if blanks:
-        lines.append(
-            _pick_line(
-                blanks,
-                "has no game this week, so that place adds nothing",
-                "have no game this week, so those places add nothing",
-            )
-        )
-    if doubts:
-        lines.append(
-            _pick_line(
-                doubts,
-                "might not play, which cuts the projected points",
-                "might not play, which cuts the projected points",
-            )
-        )
-    if benched:
-        lines.append(
-            _pick_line(
-                benched,
-                "has not been starting, so minutes are not expected",
-                "have not been starting, so minutes are not expected",
-            )
-        )
-    weakest = _ordered(
-        paired,
-        highest_first=False,
-        include=lambda mark: mark < _STRONG_MARK,
-        only_playing=True,
+    blanks = [s for s in starters if s.blank]
+    places = "that place adds" if len(blanks) == 1 else "those places add"
+    lines.append(_group(blanks, f"no game this week, so {places} nothing"))
+    lines.append(_group([s for s in starters if s.unlikely], "a real chance of missing out"))
+    lines.append(_group([s for s in starters if s.not_starting], "not been starting"))
+    short = sorted(
+        (s for s in starters if s.name and _playing(s) and s.mark < _STRONG_MARK),
+        key=lambda starter: starter.mark,
     )
-    holding = _holding_line(weakest, bar, sole_reason=not lines)
-    if holding:
-        lines.append(holding)
+    if short:
+        named = [f"{s.name} ({s.weakness})" if s.weakness else s.name for s in short[:_NAMED]]
+        verb = "holds" if len(named) == 1 else "hold"
+        lines.append(f"{joined(named)} {verb} the score back most.")
+        rest = [starter.name for starter in short[_NAMED:]]
+        if rest:
+            lines.append(f"{joined(rest)} {'is' if len(rest) == 1 else 'are'} short of a great pick too.")
     return tuple(line for line in lines if line)
 
 
-def _lead_strong(starter: StarterOutlook, bar: float, group_size: int) -> str:
-    return f"{group_size} starters are strong picks. {_standout(starter, bar)}"
-
-
-def _standout(starter: StarterOutlook, bar: float) -> str:
-    cause = _cause_clause(_lift_causes(starter))
-    return (
-        f"{_starter_name(starter)} projects {_points(starter.projection)} points{cause}, "
-        f"{_gap_phrase(starter.projection, bar, above=True)}"
-    )
-
-
-def _tied_strong(starters: list[StarterOutlook], bar: float) -> str:
-    projection = starters[0].projection
-    subject, verb = _group_subject(starters)
-    return (
-        f"{subject} {verb} {_points(projection)} points, "
-        f"{_gap_phrase(projection, bar, above=True)}"
-    )
-
-
-def _rest_strong(starters: list[StarterOutlook]) -> str:
-    if len(starters) == 1:
-        starter = starters[0]
-        cause = _cause_clause(_lift_causes(starter))
-        return f"{_starter_name(starter)} is a strong pick too, on {_points(starter.projection)} points{cause}"
-    lowest = _points(min(starter.projection for starter in starters))
-    quantifier = "both" if len(starters) == 2 else "all"
-    names = _every_name(starters)
-    if names:
-        return f"{_join_names(names)} are strong picks too, {quantifier} on at least {lowest} points"
-    return f"{len(starters)} more are strong picks too, {quantifier} on at least {lowest} points"
-
-
-def _holding_line(starters: list[StarterOutlook], bar: float, *, sole_reason: bool) -> str:
+def _group(starters: Sequence[StarterOutlook], have: str) -> str:
     if not starters:
         return ""
-    if len(starters) == 1:
-        return _finish(_one_drag(starters[0], bar, sole_reason=sole_reason))
-    if _same_projected_points(starters):
-        return _finish(_tied_short(starters, bar, sole_reason=sole_reason))
-    return _finish(_varied_short(starters, bar, sole_reason=sole_reason))
-
-
-def _one_drag(starter: StarterOutlook, bar: float, *, sole_reason: bool) -> str:
-    cause = _drag_cause(starter)
-    sentence = (
-        f"{_starter_name(starter)} projects {_points(starter.projection)} points"
-        f"{_cause_clause([cause] if cause else [])}, "
-        f"{_gap_phrase(starter.projection, bar, above=False)}"
-    )
-    if sole_reason:
-        sentence += ". That is what keeps this off a 10"
-    return sentence
-
-
-def _tied_short(starters: list[StarterOutlook], bar: float, sole_reason: bool) -> str:
-    projection = starters[0].projection
-    cause = _shared_drag_cause(starters)
-    subject, verb = _group_subject(starters)
-    sentence = (
-        f"{subject} {verb} {_points(projection)} points{_cause_clause([cause] if cause else [])}, "
-        f"{_gap_phrase(projection, bar, above=False)}"
-    )
-    if sole_reason:
-        sentence += ". That is what keeps this off a 10"
-    return sentence
-
-
-def _varied_short(starters: list[StarterOutlook], bar: float, sole_reason: bool) -> str:
-    lead = _join_names([_drag_chip(starter) for starter in starters[:2]])
-    rest = starters[2:]
-    if rest:
-        sentence = f"{lead} are the furthest below the {_points(bar)} points a strong pick needs. {_rest_short(rest)}"
-    else:
-        sentence = f"{lead} are short of the {_points(bar)} points a strong pick needs"
-    if sole_reason:
-        sentence += ". That is what keeps this off a 10"
-    return sentence
-
-
-def _rest_short(starters: list[StarterOutlook]) -> str:
-    names = _every_name(starters)
-    if names is None:
-        return f"{len(starters)} more are short of it too"
-    if len(names) == 1:
-        return f"{names[0]} is short of it too"
-    return f"{_join_names(names)} are short of it too"
-
-
-def _group_subject(starters: list[StarterOutlook]) -> tuple[str, str]:
-    if len(starters) == XI_SIZE:
-        return "All 11 starters", "project"
-    names = _every_name(starters)
-    if names:
-        return _join_names(names), "each project"
-    return f"{len(starters)} starters", "project"
-
-
-def _drag_chip(starter: StarterOutlook) -> str:
-    cause = _drag_cause(starter)
-    points = _points(starter.projection)
-    if cause:
-        return f"{_starter_name(starter)} ({points}, {cause})"
-    return f"{_starter_name(starter)} ({points})"
-
-
-def _starter_name(starter: StarterOutlook) -> str:
-    return starter.name or "One starter"
-
-
-def _same_projected_points(starters: list[StarterOutlook]) -> bool:
-    return len({_points(starter.projection) for starter in starters}) == 1
-
-
-def _every_name(starters: list[StarterOutlook]) -> list[str] | None:
-    names = [starter.name for starter in starters]
-    if not names or not all(names):
-        return None
-    return names
-
-
-def _gap_phrase(projection: float, bar: float, *, above: bool) -> str:
-    gap = projection - bar if above else bar - projection
-    shown = f"{gap:.1f}"
-    target = f"the {_points(bar)} points a strong pick needs"
-    if gap <= 0 or shown == "0.0":
-        relation = "just above" if above else "just short of"
-        return f"{relation} {target}"
-    direction = "above" if above else "short of"
-    return f"about {shown} {direction} {target}"
-
-
-def _cause_clause(causes: list[str]) -> str:
-    if not causes:
-        return ""
-    if len(causes) == 1:
-        return f", with {causes[0]}"
-    return f", with {causes[0]} and {causes[1]}"
-
-
-def _lift_causes(starter: StarterOutlook) -> list[str]:
-    chosen: list[str] = []
-    if starter.fixture is not None and starter.fixture >= _EASY_FIXTURE:
-        chosen.append("an easy fixture")
-    ranked: list[tuple[float, str]] = []
-    if starter.xgi is not None and starter.xgi >= _STRONG_XGI:
-        ranked.append((starter.xgi, "strong underlying numbers"))
-    if starter.form is not None and starter.form >= _STRONG_FORM:
-        ranked.append((starter.form, "strong recent form"))
-    ranked.sort(key=lambda item: item[0], reverse=True)
-    for _, phrase in ranked:
-        if len(chosen) == 2:
-            break
-        chosen.append(phrase)
-    return chosen
-
-
-def _drag_cause(starter: StarterOutlook) -> str:
-    ranked: list[tuple[float, str]] = []
-    if starter.fixture is not None and starter.fixture <= _HARD_FIXTURE:
-        ranked.append((starter.fixture, "a hard fixture"))
-    if starter.xgi is not None and starter.xgi <= _WEAK_XGI:
-        ranked.append((starter.xgi, "weak underlying numbers"))
-    if starter.form is not None and starter.form <= _POOR_FORM:
-        ranked.append((starter.form, "poor recent form"))
-    if starter.minutes_security is not None and starter.minutes_security <= _SHAKY_MINUTES:
-        ranked.append((starter.minutes_security, "minutes that are not secure"))
-    if not ranked:
-        return ""
-    ranked.sort(key=lambda item: item[0])
-    return ranked[0][1]
-
-
-def _shared_drag_cause(starters: list[StarterOutlook]) -> str:
-    causes = [_drag_cause(starter) for starter in starters]
-    first = causes[0]
-    if first and all(cause == first for cause in causes):
-        return first
-    return ""
-
-
-def _points(value: float) -> str:
-    return f"{value:.1f}"
-
-
-def _ordered(
-    paired: list[tuple[StarterOutlook, float]],
-    *,
-    highest_first: bool,
-    include: Callable[[float], bool],
-    only_playing: bool = False,
-) -> list[StarterOutlook]:
-    chosen = [
-        (index, starter, mark)
-        for index, (starter, mark) in enumerate(paired)
-        if include(mark) and (not only_playing or _is_playing(starter))
-    ]
-    chosen.sort(
-        key=lambda item: (
-            -item[2] if highest_first else item[2],
-            -item[1].projection if highest_first else item[1].projection,
-            item[0],
-        )
-    )
-    return [starter for _, starter, _ in chosen]
-
-
-def _is_playing(starter: StarterOutlook) -> bool:
-    return not starter.blank and not starter.unlikely and not starter.not_starting
+    names = [starter.name for starter in starters if starter.name]
+    if len(names) < len(starters):
+        count = len(starters)
+        return f"{'One starter has' if count == 1 else f'{count} starters have'} {have}."
+    return f"{joined(names)} {'has' if len(names) == 1 else 'have'} {have}."
 
 
 def _places_line(count: int) -> str:
@@ -472,111 +209,6 @@ def _places_line(count: int) -> str:
     if count == 1:
         return "Only 1 of the 11 places is filled."
     return f"Only {count} of the 11 places are filled."
-
-
-def _pick_line(starters: list[StarterOutlook], singular: str, plural: str) -> str:
-    phrase, one_name = _listed([starter.name for starter in starters])
-    if not phrase:
-        if not starters:
-            return ""
-        if len(starters) == 1:
-            return _finish(f"One starter {singular}")
-        return _finish(f"{len(starters)} starters {plural}")
-    verb = singular if one_name else plural
-    return _finish(f"{phrase} {verb}")
-
-
-def _listed(names: list[str]) -> tuple[str, bool]:
-    cleaned = [name for name in names if name]
-    if not cleaned:
-        return "", True
-    return _join_names(cleaned), len(cleaned) == 1
-
-
-def _join_names(names: list[str]) -> str:
-    if len(names) == 1:
-        return names[0]
-    if len(names) == 2:
-        return f"{names[0]} and {names[1]}"
-    return f"{', '.join(names[:-1])} and {names[-1]}"
-
-
-def _sentence(clause: str) -> str:
-    if not clause:
-        return clause
-    return clause[0].upper() + clause[1:]
-
-
-def _finish(clause: str) -> str:
-    sentence = _sentence(clause.strip())
-    if not sentence or sentence.endswith("."):
-        return sentence
-    return f"{sentence}."
-
-
-def xi_expected_points(
-    xi_ids: Sequence[int],
-    projections: Sequence[PlayerProjection],
-) -> dict[str, Any]:
-    by_id = {player.id: player for player in projections}
-    players: list[dict[str, Any]] = []
-    total = 0.0
-    for pid in xi_ids:
-        player = by_id.get(pid)
-        if player is None or not player.by_gw:
-            players.append({"id": pid, "web_name": str(pid), "proj": 0.0})
-            continue
-        proj = player.by_gw[0].proj
-        players.append({"id": pid, "web_name": player.web_name, "proj": round(proj, 2)})
-        total += proj
-    players.sort(key=lambda p: float(p["proj"]), reverse=True)
-    return {"total": round(total, 1), "players": players}
-
-
-_TRIPLE_CAPTAIN = "3xc"
-_BENCH_BOOST = "bboost"
-
-
-def squad_projected_points(
-    squad_players: Sequence[dict[str, Any]],
-    projections: Sequence[PlayerProjection],
-    *,
-    active_chip: str | None = None,
-) -> dict[str, Any]:
-    """Next-gameweek projected points for a squad as picked.
-
-    Starters count once, the captain counts twice (three times with Triple
-    Captain), and the bench counts only with Bench Boost. The vice-captain takes
-    the armband when the captain projects nothing.
-    """
-    by_id = {player.id: player for player in projections}
-    per_player: dict[int, float] = {}
-    for player in squad_players:
-        element = int(player.get("element") or player.get("id") or 0)
-        if not element:
-            continue
-        projected = by_id.get(element)
-        per_player[element] = round(projected.by_gw[0].proj, 2) if projected and projected.by_gw else 0.0
-
-    counted = set(xi_element_ids(list(squad_players)))
-    if active_chip == _BENCH_BOOST:
-        counted = set(per_player)
-    total = sum(per_player.get(element, 0.0) for element in counted)
-
-    captain = _armband(squad_players, "is_captain")
-    vice = _armband(squad_players, "is_vice_captain")
-    armband = captain if captain and per_player.get(captain, 0.0) > 0 else vice or captain
-    extra = 2 if active_chip == _TRIPLE_CAPTAIN else 1
-    if armband in counted:
-        total += per_player.get(armband, 0.0) * extra
-    return {"total": round(total, 1), "captain_id": armband, "by_player": per_player}
-
-
-def _armband(squad_players: Sequence[dict[str, Any]], key: str) -> int | None:
-    for player in squad_players:
-        if player.get(key):
-            return int(player.get("element") or player.get("id") or 0) or None
-    return None
 
 
 def performing_players(recent: list[dict[str, Any]], squad_ids: set[int]) -> list[dict[str, Any]]:

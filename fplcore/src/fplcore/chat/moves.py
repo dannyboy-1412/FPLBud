@@ -1,13 +1,29 @@
-"""Computed transfer quotes. The model quotes these numbers; it does not subtract them."""
+"""Whether a set of transfers is legal, what it costs, and what it does to the eleven, in words.
+
+The ratings that order players stay in here. What leaves is a role and a reading, never a number to add up.
+"""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Sequence
+from dataclasses import dataclass, replace
 from itertools import permutations
+from typing import Literal
 
-from fplcore.constants import SQUAD_MAX_PLAY, SQUAD_MIN_PLAY
-from fplcore.optimise import HORIZON_SETTINGS, HorizonSettings
+from fplcore.constants import MAX_FREE_TRANSFERS
+from fplcore.projections import SquadOption
+from fplcore.reasons import CLOSE_WEEK
 from fplcore.rules import IncomingPlayer, SquadSlot, check_transfer
+from fplcore.squad_value import best_lineup
+
+HIT_POINTS = 4
+
+Reading = Literal["clear_upgrade", "slight", "level", "downgrade", "bench_only"]
+HitReading = Literal["none", "justified", "hard_to_justify", "not_justified"]
+
+# How much better the eleven must be, per gameweek, on the scale the ratings are fitted to.
+# The Team page uses the same two marks, so the chat and the page call a move the same thing.
+_CLEAR, _SLIGHT = 0.6, CLOSE_WEEK
 
 
 @dataclass(frozen=True)
@@ -16,8 +32,6 @@ class MoveInput:
     incoming: IncomingPlayer
     out_name: str
     in_name: str
-    out_proj: float
-    in_proj: float
 
 
 @dataclass(frozen=True)
@@ -29,9 +43,6 @@ class MoveQuote:
     legal: bool
     code: str | None
     message: str
-    out_proj: float
-    in_proj: float
-    delta: float
 
     def as_dict(self) -> dict[str, object]:
         return {
@@ -42,62 +53,24 @@ class MoveQuote:
             "legal": self.legal,
             "code": self.code,
             "message": self.message,
-            "out_proj": self.out_proj,
-            "in_proj": self.in_proj,
-            "delta": self.delta,
         }
 
 
 @dataclass(frozen=True)
 class TransferQuote:
     moves: list[MoveQuote]
-    total_delta: float
     free_transfers_used: int
+    free_transfers_next_week: int
     hits: int
-    hit_cost: int
-    net_after_hits: float
     bank_after: int
-    verdict: str
 
-    def as_dict(self) -> dict[str, object]:
-        return {
-            "moves": [move.as_dict() for move in self.moves],
-            "total_delta": self.total_delta,
-            "free_transfers_used": self.free_transfers_used,
-            "hits": self.hits,
-            "hit_cost": self.hit_cost,
-            "net_after_hits": self.net_after_hits,
-            "bank_after": self.bank_after,
-            "verdict": self.verdict,
-        }
+    @property
+    def legal(self) -> bool:
+        return all(move.legal for move in self.moves)
 
-
-@dataclass(frozen=True)
-class Candidate:
-    player_id: int
-    name: str
-    team_id: int
-    team: str
-    position_id: int
-    cost: int
-    proj: float
-    own: float
-    status: str
-    can_in: bool
-
-
-@dataclass(frozen=True)
-class RankedReplacement:
-    candidate: Candidate
-    delta: float
-
-
-@dataclass(frozen=True)
-class ReplacementList:
-    budget_tenths: int
-    ranked: list[RankedReplacement]
-    note: str | None
-    owned: bool
+    @property
+    def hit_cost(self) -> int:
+        return self.hits * HIT_POINTS
 
 
 def quote_transfers(
@@ -106,25 +79,15 @@ def quote_transfers(
     *,
     bank: int,
     free_transfers: int,
-    horizon: int,
     team_limit: int = 3,
 ) -> TransferQuote:
     """Apply each move in order. Bank and club counts change only after a legal sale."""
     current = list(squad)
     cash = bank
     quoted: list[MoveQuote] = []
-    total = 0.0
-    legal_count = 0
-    every_move_legal = True
+    made = 0
     for move in moves:
-        verdict = check_transfer(
-            current,
-            move.out_player_id,
-            move.incoming,
-            bank=cash,
-            team_limit=team_limit,
-        )
-        delta = round(move.in_proj - move.out_proj, 2)
+        verdict = check_transfer(current, move.out_player_id, move.incoming, bank=cash, team_limit=team_limit)
         quoted.append(
             MoveQuote(
                 out_player_id=move.out_player_id,
@@ -134,34 +97,19 @@ def quote_transfers(
                 legal=verdict.legal,
                 code=verdict.code,
                 message=verdict.message,
-                out_proj=move.out_proj,
-                in_proj=move.in_proj,
-                delta=delta,
             )
         )
-        if not verdict.legal:
-            every_move_legal = False
-            continue
-        legal_count += 1
-        total = round(total + delta, 2)
-        cash, current = _apply(current, move, cash)
+        if verdict.legal:
+            made += 1
+            cash, current = _apply(current, move, cash)
     free = max(free_transfers, 0)
-    hits = max(0, legal_count - free)
-    hit_cost = hits * 4
+    used = min(made, free)
     return TransferQuote(
         moves=quoted,
-        total_delta=total,
-        free_transfers_used=min(legal_count, free),
-        hits=hits,
-        hit_cost=hit_cost,
-        net_after_hits=round(total - hit_cost, 2),
+        free_transfers_used=used,
+        free_transfers_next_week=min(MAX_FREE_TRANSFERS, free - used + 1),
+        hits=made - used,
         bank_after=cash,
-        verdict=_verdict(
-            every_move_legal=every_move_legal and legal_count == len(moves) and legal_count > 0,
-            total_delta=total,
-            hits=hits,
-            horizon=horizon,
-        ),
     )
 
 
@@ -184,100 +132,6 @@ def order_moves(
     return moves
 
 
-@dataclass(frozen=True)
-class ProjectedPlayer:
-    player_id: int
-    position_id: int
-    proj: tuple[float, ...]
-
-
-def xi_points(players: list[ProjectedPlayer], horizon: int) -> float:
-    """Projected points of the best legal eleven each gameweek, summed. No captain, no bench points."""
-    total = 0.0
-    for week in range(horizon):
-        ranked = sorted(players, key=lambda item: _week(item, week), reverse=True)
-        counts = dict.fromkeys(SQUAD_MIN_PLAY, 0)
-        chosen: set[int] = set()
-        for player in ranked:
-            if counts[player.position_id] < SQUAD_MIN_PLAY[player.position_id]:
-                counts[player.position_id] += 1
-                chosen.add(player.player_id)
-        for player in ranked:
-            if len(chosen) >= 11:
-                break
-            if player.player_id in chosen or counts[player.position_id] >= SQUAD_MAX_PLAY[player.position_id]:
-                continue
-            counts[player.position_id] += 1
-            chosen.add(player.player_id)
-        total += sum(_week(player, week) for player in players if player.player_id in chosen)
-    return round(total, 2)
-
-
-def xi_gains(
-    squad: list[ProjectedPlayer],
-    swaps: list[tuple[int, ProjectedPlayer]],
-    horizon: int,
-) -> tuple[float, list[float]]:
-    """Starting-eleven gain of the whole package, and what each move adds on top of the others.
-
-    Swapping a player who would sit on the bench adds almost nothing here, however large the gap
-    between the two players.
-    """
-    before = xi_points(squad, horizon)
-    after = xi_points(_swapped(squad, swaps), horizon)
-    each = [
-        round(after - xi_points(_swapped(squad, swaps[:index] + swaps[index + 1 :]), horizon), 2)
-        for index in range(len(swaps))
-    ]
-    return round(after - before, 2), each
-
-
-def _swapped(squad: list[ProjectedPlayer], swaps: list[tuple[int, ProjectedPlayer]]) -> list[ProjectedPlayer]:
-    gone = {out_id for out_id, _ in swaps}
-    return [player for player in squad if player.player_id not in gone] + [incoming for _, incoming in swaps]
-
-
-def _week(player: ProjectedPlayer, week: int) -> float:
-    return player.proj[week] if week < len(player.proj) else 0.0
-
-
-def rank_replacements(
-    outgoing_id: int,
-    squad: list[SquadSlot],
-    candidates: list[Candidate],
-    *,
-    out_proj: float,
-    bank: int,
-    max_price_tenths: int | None,
-    limit: int,
-    team_limit: int = 3,
-) -> ReplacementList:
-    """Same position, affordable after the sale, ranked by projected gain."""
-    outgoing = next((slot for slot in squad if slot.player_id == outgoing_id), None)
-    if outgoing is None:
-        return ReplacementList(bank, [], "That player is not in the squad.", False)
-    budget = outgoing.sell + bank
-    cap = budget if max_price_tenths is None else min(budget, max_price_tenths)
-    owned = {slot.player_id for slot in squad}
-    clubs: dict[int, int] = {}
-    for slot in squad:
-        if slot.player_id == outgoing_id:
-            continue
-        clubs[slot.team_id] = clubs.get(slot.team_id, 0) + 1
-    affordable: list[RankedReplacement] = []
-    for candidate in candidates:
-        if candidate.player_id == outgoing_id or candidate.player_id in owned:
-            continue
-        if not candidate.can_in or candidate.position_id != outgoing.position_id:
-            continue
-        if candidate.cost > cap or clubs.get(candidate.team_id, 0) >= team_limit:
-            continue
-        affordable.append(RankedReplacement(candidate, round(candidate.proj - out_proj, 2)))
-    affordable.sort(key=lambda item: item.delta, reverse=True)
-    note = f"Fewer than {limit} are affordable." if len(affordable) < limit else None
-    return ReplacementList(budget, affordable[:limit], note, True)
-
-
 def _apply(squad: list[SquadSlot], move: MoveInput, bank: int) -> tuple[int, list[SquadSlot]]:
     outgoing = next(slot for slot in squad if slot.player_id == move.out_player_id)
     cash = bank + outgoing.sell - move.incoming.now_cost
@@ -293,21 +147,88 @@ def _apply(squad: list[SquadSlot], move: MoveInput, bank: int) -> tuple[int, lis
     return cash, kept
 
 
-def _verdict(*, every_move_legal: bool, total_delta: float, hits: int, horizon: int) -> str:
-    if not every_move_legal:
-        return "not_worth_it"
+@dataclass(frozen=True)
+class MoveRole:
+    """What one move does to the eleven, with the other moves already made."""
+
+    # Gameweeks in the window the sold player would have started, and the new one would start.
+    out_starts: int
+    in_starts: int
+    weeks: int
+    read: Reading
+
+
+@dataclass(frozen=True)
+class PackageRead:
+    roles: list[MoveRole]
+    hit: HitReading
+
+
+def read_moves(
+    squad: Sequence[SquadOption],
+    swaps: Sequence[tuple[SquadOption, SquadOption]],
+    *,
+    weeks: int,
+    hits: int,
+) -> PackageRead:
+    """Judge legal moves by the eleven before and after, never by the gap between two players.
+
+    Swapping a player who would sit on the bench changes nothing here, however far apart the two are.
+    """
+    before = [set(best_lineup(squad, week).starters) for week in range(weeks)]
+    after_squad = _swapped(squad, swaps)
+    after = [set(best_lineup(after_squad, week).starters) for week in range(weeks)]
+    whole = _strength(after_squad, weeks)
+    roles = []
+    for index, (out, into) in enumerate(swaps):
+        others = [*swaps[:index], *swaps[index + 1 :]]
+        step = (whole - _strength(_swapped(squad, others), weeks)) / weeks
+        in_starts = sum(into.id in eleven for eleven in after)
+        roles.append(
+            MoveRole(
+                out_starts=sum(out.id in eleven for eleven in before),
+                in_starts=in_starts,
+                weeks=weeks,
+                read=_reading(step, in_starts),
+            )
+        )
+    return PackageRead(roles, _hit_reading(whole - _strength(squad, weeks), hits))
+
+
+def _reading(step: float, in_starts: int) -> Reading:
+    if in_starts == 0:
+        return "bench_only"
+    if step >= _CLEAR:
+        return "clear_upgrade"
+    if step >= _SLIGHT:
+        return "slight"
+    return "level" if step > -_SLIGHT else "downgrade"
+
+
+def _hit_reading(better_by: float, hits: int) -> HitReading:
     if hits == 0:
-        if total_delta > 0:
-            return "worth_it"
-        if total_delta == 0:
-            return "marginal"
-        return "not_worth_it"
-    settings = HORIZON_SETTINGS.get(horizon) or HorizonSettings(
-        n=horizon, delta=0.85, hit_margin=1.0, roll_value=1.0, max_hits_default=1
+        return "none"
+    cost = hits * HIT_POINTS
+    if better_by >= cost * 1.25:
+        return "justified"
+    return "hard_to_justify" if better_by >= cost * 0.75 else "not_justified"
+
+
+def _strength(squad: Sequence[SquadOption], weeks: int) -> float:
+    by_id = {player.id: player for player in squad}
+    return sum(
+        _week(by_id[player_id], week) for week in range(weeks) for player_id in best_lineup(squad, week).starters
     )
-    bar = 4 + settings.hit_margin
-    if total_delta >= bar:
-        return "worth_it"
-    if total_delta >= 4:
-        return "marginal"
-    return "not_worth_it"
+
+
+def _week(player: SquadOption, week: int) -> float:
+    return float(player.proj[week]) if week < len(player.proj) else 0.0
+
+
+def _swapped(
+    squad: Sequence[SquadOption], swaps: Sequence[tuple[SquadOption, SquadOption]]
+) -> list[SquadOption]:
+    gone = {out.id for out, _ in swaps}
+    return [player for player in squad if player.id not in gone] + [
+        replace(into, in_squad=True) for _, into in swaps
+    ]

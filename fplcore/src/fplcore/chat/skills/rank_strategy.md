@@ -19,6 +19,7 @@ description: Mini-league and overall-rank strategy, template versus differential
 - scout_my_squad() to see which of your players the field also owns.
 - rank_players(stat, position, max_ownership, last_n_gws) to filter by ownership.
 - get_captain_options returns the crowd pick for the captaincy question.
+- search_news(query, player_id) on the differential you are about to back.
 - save_preference(key, value) when the user states a lasting risk appetite.
 
 ## Answer

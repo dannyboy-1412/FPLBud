@@ -922,7 +922,6 @@ def _tool_context(prepared: Prepared, settings: Settings, open_conn: OpenConn) -
         default_horizon=int(view.default_horizon),
         onboarded=bool(view.has_team),
         thread_id=prepared.thread_id,
-        optimiser_hourly_cap=prepared.limits.optimiser_per_hour,
         open_conn=open_conn,
         hours_to_deadline=view.hours_to_deadline,
         cache=cache,

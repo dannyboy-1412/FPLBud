@@ -7,19 +7,21 @@ from typing import Any
 from pydantic import BaseModel
 
 from api.chat.tools.common import NoArgs, ok
+from api.chat.tools.judging import GRADE_NOTE, PROSE_KEYS, Judged, evidence, judge
 from api.chat.tools.lineup import lineup_payload
 from api.chat.tools.reading import lookup_as_of, matches_by_team, no_team, user_snapshot
 from api.services import compute_squad_score, squad_stats_payload
-from fplcore.chat.moves import Candidate, rank_replacements
 from fplcore.chat.registry import BoundTool
 from fplcore.chat.types import ToolContext, ToolResult
 from fplcore.constants import DEFAULT_WEIGHTS
 from fplcore.db.repos import current_season_id
 from fplcore.db.stats_repo import fixtures_for, next_gw_id
-from fplcore.optimise import PlayerOpt
-from fplcore.projections import project_players, to_squad_options
-from fplcore.rules import SquadSlot
+from fplcore.projections import SquadOption
 from fplcore.team_import import TeamSnapshot
+
+# A grade this low is something wrong with the player this week.
+POOR_GRADE = 2
+SHOWN_WEAK = 3
 
 
 def _run(ctx: ToolContext, args: BaseModel, conn: Any) -> ToolResult:
@@ -28,94 +30,52 @@ def _run(ctx: ToolContext, args: BaseModel, conn: Any) -> ToolResult:
     if snapshot is None:
         return no_team()
     score = compute_squad_score(conn, snapshot)
-    weights = ctx.weights or DEFAULT_WEIGHTS
-    stats = squad_stats_payload(conn, {"picks": snapshot.picks}, weights)
-    projections = project_players(
-        conn,
-        weights=weights,
-        horizon=3,
-        season_id=snapshot.season_id or None,
-    )
-    opts = to_squad_options(projections, snapshot)
-    by_id = {player.id: player for player in opts}
+    stats = squad_stats_payload(conn, {"picks": snapshot.picks}, ctx.weights or DEFAULT_WEIGHTS)
+    judged = judge(ctx, conn, snapshot, weeks=3)
     lineup = lineup_payload(ctx, conn)
-    changes = lineup.get("changes_vs_current", []) if isinstance(lineup, dict) else []
     return ok(
         {
             "squad_score": score.value,
             "flags": list(snapshot.flags)[:3],
-            "exposure": _exposure(conn, snapshot, by_id),
-            "weakest": _weakest(snapshot, by_id, opts),
-            "bench_problems": list(changes)[:3],
-            "template_threats": _threats(stats.get("template_threats")),
+            "exposure": _exposure(conn, snapshot, judged.options) if judged else [],
+            "weakest_starters": _weakest(snapshot, judged) if judged else [],
+            "bench_changes": lineup["changes"][:3] if isinstance(lineup, dict) else [],
+            "popular_players_missing": _threats(stats.get("template_threats")),
         },
         as_of=lookup_as_of(conn),
         data_version=ctx.data_version,
-        notes=["Squad score uses the same 0-10 scale as the dashboard."],
+        notes=[
+            "Squad score uses the same 0-10 scale as the dashboard.",
+            "weakest_starters lists what counts against each one. Check the bench and scout_targets before selling.",
+            GRADE_NOTE,
+        ],
     )
 
 
-def _weakest(
-    snapshot: TeamSnapshot,
-    by_id: dict[int, PlayerOpt],
-    opts: list[PlayerOpt],
-) -> list[dict[str, Any]]:
+def _weakest(snapshot: TeamSnapshot, judged: Judged) -> list[dict[str, Any]]:
+    """The starters with the most against them, and what it is. Each is marked against his own position."""
     starters = [
-        int(pick["element"])
+        judged.case(int(pick["element"]))
         for pick in snapshot.picks
-        if int(pick.get("position") or 99) <= 11 and int(pick["element"]) in by_id
+        if int(pick.get("position") or 99) <= 11 and int(pick["element"]) in judged.options
     ]
-    starters.sort(key=lambda player_id: by_id[player_id].proj[0] if by_id[player_id].proj else 0.0)
-    slots = [
-        SquadSlot(player.id, player.position_id, player.team_id, player.sell)
-        for player in opts
-        if player.in_squad
-    ]
-    candidates = [_candidate(player) for player in opts]
-    weakest: list[dict[str, Any]] = []
-    for player_id in starters[:2]:
-        outgoing = by_id[player_id]
-        ranked = rank_replacements(
-            player_id,
-            slots,
-            candidates,
-            out_proj=round(sum(outgoing.proj), 2),
-            bank=int(snapshot.bank),
-            max_price_tenths=None,
-            limit=1,
-        )
-        best = ranked.ranked[0] if ranked.ranked else None
-        weakest.append(
-            {
-                "id": player_id,
-                "name": outgoing.web_name,
-                "proj": round(sum(outgoing.proj), 2),
-                "replacement_id": best.candidate.player_id if best else None,
-                "replacement_name": best.candidate.name if best else None,
-                "delta": best.delta if best else None,
-                "note": ranked.note,
-            }
-        )
-    return weakest
+    starters.sort(key=lambda case: sum(case.mark(week) for week in range(len(case.weeks))))
+    found = []
+    for case in starters:
+        against = [item for item in evidence(case) if item["grade"] <= POOR_GRADE]
+        if against:
+            found.append(
+                {
+                    "id": case.id,
+                    "name": case.name,
+                    "tiers_next3": [case.tier(week) for week in range(len(case.weeks))],
+                    "against_him": against,
+                }
+            )
+    return found[:SHOWN_WEAK]
 
 
-def _candidate(player: PlayerOpt) -> Candidate:
-    projection = player.projection
-    return Candidate(
-        player_id=player.id,
-        name=player.web_name,
-        team_id=player.team_id,
-        team=projection.team_short if projection is not None else "",
-        position_id=player.position_id,
-        cost=player.cost,
-        proj=round(sum(player.proj), 2),
-        own=projection.selected_by_percent if projection is not None else 0.0,
-        status=projection.status if projection is not None else "a",
-        can_in=player.can_in,
-    )
-
-
-def _exposure(conn: Any, snapshot: TeamSnapshot, by_id: dict[int, PlayerOpt]) -> list[dict[str, Any]]:
+def _exposure(conn: Any, snapshot: TeamSnapshot, by_id: dict[int, SquadOption]) -> list[dict[str, Any]]:
     try:
         season = snapshot.season_id or current_season_id(conn)
         start = next_gw_id(conn, season)
@@ -153,7 +113,6 @@ def _threats(raw: object) -> list[dict[str, Any]]:
             {
                 "id": item.get("id"),
                 "name": item.get("web_name"),
-                "proj": item.get("proj"),
                 "own": item.get("selected_by_percent"),
             }
         )
@@ -162,8 +121,13 @@ def _threats(raw: object) -> list[dict[str, Any]]:
 
 review_my_squad = BoundTool(
     name="review_my_squad",
-    description="Squad score, flags, blank and double exposure, the two weakest starters with one replacement each, and bench changes.",
+    description=(
+        "Squad score, flags, blank and double exposure, the weakest starters with what counts against them, bench "
+        "changes and popular players missing."
+    ),
     args_model=NoArgs,
     handler=_run,
     timeout_s=15.0,
+    long_text_keys=PROSE_KEYS,
+    result_token_cap=3500,
 )

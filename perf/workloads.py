@@ -16,6 +16,7 @@ from typing import Any
 import pandas as pd
 
 from fplcore.db.repos import season_id_from_bootstrap
+from fplcore.metrics.pick_rating import tier
 from fplcore.models import (
     BootstrapStatic,
     Element,
@@ -357,7 +358,10 @@ def _cards(bootstrap: BootstrapStatic) -> list[dict[str, Any]]:
                 "recent_dc": element.defensive_contribution or 0,
                 "dc_starts": element.starts,
                 "dc_hits": element.starts // 2,
-                "proj": float(element.ep_next or element.form or 0),
+                "mark": min(float(element.form), 10.0),
+                "tier": tier(min(float(element.form), 10.0)),
+                "fixture": "ARS (H)",
+                "armband": float(element.form),
                 "status": element.status,
                 "chance_of_playing_next_round": element.chance_of_playing_next_round,
                 "form_score": min(float(element.form) / 10.0, 1.0),

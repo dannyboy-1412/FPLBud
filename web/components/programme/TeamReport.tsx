@@ -2,6 +2,7 @@ import { AttentionList } from "@/components/dashboard/stats/AttentionList";
 import { POSITIONS } from "@/components/dashboard/stats/format";
 import { StatTable } from "@/components/dashboard/stats/StatTable";
 import { PitchSwitcher, type PitchLineup } from "@/components/programme/PitchSwitcher";
+import { TierLabel } from "@/components/programme/Tier";
 import type { PlayerRow, PublicTeam, SquadScoreNotes } from "@/lib/api";
 import { lineupKey } from "@/lib/lineup";
 
@@ -31,47 +32,31 @@ export function ReportHeader({
 
 const SCORE_FALLBACK = "How strong your starting 11 looks this week.";
 const SCORE_SCALE =
-  "Each starter is marked from 0, an ordinary player with a game, up to 10, a premium one. This is the average of the 11.";
+  "Each starter is marked out of 10 for this gameweek. This is the average of the 11.";
 const EMPTY_NOTES: SquadScoreNotes = { added: [], short_of_10: [] };
-
-const PROJECTED_SCALE = "Your starting 11 as picked for the next gameweek, with the captain counted twice.";
 
 export function SquadScore({
   value,
   reason,
   notes = EMPTY_NOTES,
-  projected,
 }: {
   value: number;
   reason?: string;
   notes?: SquadScoreNotes;
-  projected?: number | null;
 }) {
   const added = (notes?.added ?? []).filter((line) => line.trim());
   const shortOfTen = (notes?.short_of_10 ?? []).filter((line) => line.trim());
   const explained = added.length > 0 || shortOfTen.length > 0;
   return (
     <div className="mt-8 pb-8 border-b border-rule">
-      <div className="grid max-w-3xl gap-x-12 gap-y-6 sm:grid-cols-2">
-        {projected != null ? (
-          <section aria-label="Projected points">
-            <p className="kicker">Projected points</p>
-            <p className="stat-xl mt-2 flex items-baseline gap-2">
-              <span>{scoreLabel(projected)}</span>
-              <span className="caption">pts</span>
-            </p>
-            <p className="caption mt-3 max-w-xs">{PROJECTED_SCALE}</p>
-          </section>
-        ) : null}
-        <section aria-label="Squad score">
-          <p className="kicker">Squad score</p>
-          <p className="stat-xl mt-2 flex items-baseline gap-2">
-            <span>{scoreLabel(value)}</span>
-            <span className="caption">/10</span>
-          </p>
-          <p className={`caption mt-3 ${projected != null ? "max-w-xs" : "max-w-xl"}`}>{SCORE_SCALE}</p>
-        </section>
-      </div>
+      <section aria-label="Squad score">
+        <p className="kicker">Squad score</p>
+        <p className="stat-xl mt-2 flex items-baseline gap-2">
+          <span>{scoreLabel(value)}</span>
+          <span className="caption">/10</span>
+        </p>
+        <p className="caption mt-3 max-w-xl">{SCORE_SCALE}</p>
+      </section>
       {explained ? (
         <ScoreNotes added={added} shortOfTen={shortOfTen} />
       ) : (
@@ -143,7 +128,6 @@ export function TeamView({
         value={team.squad_score}
         reason={team.squad_score_reason}
         notes={team.squad_score_notes}
-        projected={team.projected_points}
       />
       <div className="mt-8">
         {/* A new lineup starts over: suggestions and edits belong to the one they were made for. */}
@@ -173,16 +157,17 @@ function TeamStats({ team, leaders }: { team: PublicTeam; leaders?: Record<numbe
         {POSITIONS.map((position) => (
           <section key={position.id} className="insight-card">
             <h2 className="insight-title mb-2">{position.label}</h2>
-            <p className="caption mb-3">Top five by expected points.</p>
+            <p className="caption mb-3">Top five for the next gameweek.</p>
             <StatTable
-              headers={["Player", "Projected"]}
+              headers={["Player", "Fixture", "Verdict"]}
               rows={(leaders?.[position.id] ?? []).map((player) => ({
                 id: player.id,
                 cells: [
                   <>
                     {player.web_name} <span className="caption">{player.team_short}</span>
                   </>,
-                  player.proj.toFixed(1),
+                  player.fixture,
+                  <TierLabel key="t" tier={player.tier} />,
                 ],
               }))}
             />

@@ -9,7 +9,13 @@ from time import monotonic
 from typing import Any, Protocol
 
 from fplcore.chat.events import ChatEvent, MessageDelta, StatusEvent, ToolEnd, ToolStart
-from fplcore.chat.evidence import REVIEW_MARK, decision_kind, missing_lenses, review_message
+from fplcore.chat.evidence import (
+    REVIEW_MARK,
+    decision_kind,
+    gap_message,
+    missing_lenses,
+    review_message,
+)
 from fplcore.chat.guard import (
     Finalised,
     IdentityFinaliser,
@@ -99,12 +105,9 @@ def tool_label(name: str, arguments: dict[str, Any] | None) -> str:
         "get_market_movers": "Checking prices",
         "get_insights": "Checking the shortlist",
         "explain_topic": "Checking the rules",
-        "get_plan_suggestions": "Reading your saved plan",
-        "run_transfer_optimiser": "Running the optimiser",
         "evaluate_transfers": "Checking that transfer",
         "save_preference": "Noting a preference",
         "resolve_players": "Resolving names",
-        "find_replacements": "Finding replacements",
         "get_captain_options": "Checking captain options",
         "get_best_lineup": "Checking the lineup",
         "review_my_squad": "Reviewing your squad",
@@ -289,8 +292,9 @@ async def run_turn(
     Reasoning blocks ride along on each assistant message so the model's plan survives tool rounds.
 
     Advice gets one review. The first draft is held back, the model is told which evidence it skipped
-    and which questions the draft must survive, and it answers again with the tools still available.
-    If anything goes wrong after that, the held draft is sent.
+    and which questions the draft must survive, and it answers again with the tools still available. If
+    it still skipped that evidence it is told once more. If anything goes wrong after that, the last
+    draft held is sent.
 
     turn_timeout_s is the soft limit: no more tools. hard_stop_s is the real end. Whatever is still
     running then is cut, and the held draft, or else the lookups that finished, make the answer.
@@ -313,6 +317,9 @@ async def run_turn(
     finish_reason: str | None = None
     answered = False
     held: str | None = None
+    reviews = 0
+    question = _question_text(messages)
+    names_player = _names_player(question, messages, context)
     cut: str | None = None
     while counters.rounds < cfg.max_rounds:
         force = (
@@ -334,9 +341,15 @@ async def run_turn(
             attempt=1,
             stop=stop,
         )
-        kind = decision_kind(ran) if cfg.review_advice and held is None else None
+        kind = (
+            decision_kind(ran, question, names_player=names_player, has_history=bool(earlier))
+            if cfg.review_advice and reviews < 2
+            else None
+        )
+        missing = missing_lenses(kind, ran, has_tool=tools.has) if kind is not None else []
         reviewable = (
             kind is not None
+            and (reviews == 0 or bool(missing))
             and not force
             and counters.rounds + 2 <= cfg.max_rounds
             and monotonic() < deadline - cfg.review_min_seconds
@@ -388,9 +401,14 @@ async def run_turn(
         counters.usage.add(turn.usage)
         if reviewable and kind is not None and not turn.tool_calls and turn.text.strip():
             held = turn.text
-            missing = missing_lenses(kind, ran, news_available=tools.has("search_news"))
+            note = (
+                review_message(kind, missing, free_transfers=context.free_transfers)
+                if reviews == 0
+                else gap_message(kind, missing)
+            )
+            reviews += 1
             messages.append(turn.as_assistant_message(turn_index=None))
-            messages.append(Message(role="user", content=review_message(kind, missing, free_transfers=context.free_transfers)))
+            messages.append(Message(role="user", content=note))
             yield StatusEvent(phase="checking")
             continue
         if force or not turn.tool_calls:
@@ -604,6 +622,15 @@ def _question_text(messages: list[Message]) -> str:
     return ""
 
 
+def _names_player(question: str, messages: list[Message], context: ContextView) -> bool:
+    """Whether the question is about a player: one resolved onto the MENTIONED line, or one in the squad."""
+    latest = next((m.content for m in reversed(messages) if m.role == "user" and m.content.startswith("<context")), "")
+    if "\nMENTIONED: " in latest:
+        return True
+    asked = question.casefold()
+    return any(len(name) > 3 and name.casefold() in asked for name in context.names.values())
+
+
 def earlier_evidence(messages: list[Message]) -> list[ToolResult]:
     """Lookups from earlier questions that are still in the conversation, newest first.
 
@@ -646,7 +673,7 @@ def _corpus(
         results=[*results, *earlier],
         canary=canary,
         prompt_text=prompt_text,
-        fallback_text=fallback_from_results(results, headline=context.plan_headline),
+        fallback_text=fallback_from_results(results),
         user_text=user_text,
     )
 

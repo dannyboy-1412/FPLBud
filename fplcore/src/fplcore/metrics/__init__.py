@@ -1,7 +1,7 @@
 from fplcore.metrics.combine import (
     availability,
     playing_share,
-    projected_points,
+    week_rating,
 )
 from fplcore.metrics.compute import MetricRow, compute_player_metrics
 
@@ -10,5 +10,5 @@ __all__ = [
     "availability",
     "compute_player_metrics",
     "playing_share",
-    "projected_points",
+    "week_rating",
 ]

@@ -97,8 +97,8 @@ class FplClient:
             raise last_error
         raise RuntimeError(f"FPL request failed: {path}")
 
-    async def bootstrap_static(self, *, retries: int = 3) -> BootstrapStatic:
-        return BootstrapStatic.model_validate(await self._get("bootstrap-static/", retries=retries))
+    async def bootstrap_static(self) -> BootstrapStatic:
+        return BootstrapStatic.model_validate(await self._get("bootstrap-static/"))
 
     async def fixtures(self) -> list[Fixture]:
         payload = await self._get("fixtures/")

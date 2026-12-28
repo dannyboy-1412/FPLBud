@@ -10,15 +10,14 @@ from pydantic import BaseModel, ConfigDict, Field
 from api.chat.context import pounds
 from api.chat.tools.clubs import one_club, season_clubs
 from api.chat.tools.common import ok
-from api.chat.tools.fpl_feed import TOOL_TIMEOUT_S
-from api.chat.tools.market import live_market
-from api.chat.tools.reading import coverage_note, lookup_as_of
+from api.chat.tools.live_market import market_copy
+from api.chat.tools.reading import coverage_note, lookup_as_of, unsettled_gameweek
 from fplcore.chat.clubs import ClubRecord
 from fplcore.chat.registry import BoundTool
 from fplcore.chat.types import ToolContext, ToolResult, failure
 from fplcore.constants import MATCH_STATS_RETENTION_ROUNDS, POSITION_IDS, POSITION_SHORT
 from fplcore.db.repos import current_season_id
-from fplcore.db.stats_repo import current_player_rows, player_window_totals, started_gameweek
+from fplcore.db.stats_repo import current_player_rows, player_window_totals
 from fplcore.stats.analysis import per90
 
 MAX_LISTED = 15
@@ -112,7 +111,6 @@ def _values(row: dict[str, Any]) -> dict[str, Callable[[], float | None]]:
 
 
 def _run(ctx: ToolContext, args: BaseModel, conn: Any) -> ToolResult:
-    del conn
     parsed = LeadersArgs.model_validate(args.model_dump())
     if parsed.last_n_gws and parsed.stat in SEASON_ONLY:
         return failure(
@@ -123,23 +121,21 @@ def _run(ctx: ToolContext, args: BaseModel, conn: Any) -> ToolResult:
     window_n = parsed.last_n_gws or (MATCH_STATS_RETENTION_ROUNDS if parsed.stat in WINDOW_ONLY else None)
     team_id: int | None = None
     position = POSITION_IDS[parsed.position] if parsed.position else None
-    with ctx.open_conn() as db:
-        try:
-            season = ctx.season_id or current_season_id(db)
-        except RuntimeError:
-            return failure("NO_DATA", "No season is loaded.")
-        if parsed.team:
-            club = one_club(parsed.team, season_clubs(db, season))
-            if not isinstance(club, ClubRecord):
-                return club
-            team_id = club.team_id
-        players = current_player_rows(db, position=position)
-        window = player_window_totals(db, season, window_n) if window_n else {}
-        behind = coverage_note(db, season, ctx.now)
-        started = started_gameweek(db, season, ctx.now) if behind else None
-        as_of = lookup_as_of(db)
+    try:
+        season = ctx.season_id or current_season_id(conn)
+    except RuntimeError:
+        return failure("NO_DATA", "No season is loaded.")
+    if parsed.team:
+        club = one_club(parsed.team, season_clubs(conn, season))
+        if not isinstance(club, ClubRecord):
+            return club
+        team_id = club.team_id
+    players = current_player_rows(conn, position=position)
+    window = player_window_totals(conn, season, window_n) if window_n else {}
+    unsettled = unsettled_gameweek(conn, season, ctx.now)
+    as_of = lookup_as_of(conn)
     # The stored totals miss a gameweek that is still on. FPL's own do not, but it has none per gameweek here.
-    live = live_market() if behind and not window_n else None
+    live = market_copy(unsettled) if unsettled is not None and not window_n else None
     if live is not None:
         players = [{**player, **live.players.get(int(player["id"]), {})} for player in players]
         as_of = live.read_at.isoformat()
@@ -194,13 +190,13 @@ def _run(ctx: ToolContext, args: BaseModel, conn: Any) -> ToolResult:
     level = sum(1 for value, _ in ranked[limit:] if value == ranked[limit - 1][0])
     if level:
         notes.append(f"{level} more are level with the last player listed. Say so, or raise limit to name them.")
-    if live is not None and started is not None:
+    if live is not None:
         notes.append(
-            f"These are FPL's own season totals, read in the last ten minutes. GW {int(started['id'])} is not "
+            f"These are FPL's own season totals, read in the last half hour. GW {live.gameweek} is not "
             "settled yet, so they can still change. Say so in one short clause."
         )
     else:
-        notes.extend(behind)
+        notes.extend(coverage_note(conn, season, ctx.now))
     if window_n:
         notes.append("minutes and points are totals in the window.")
     data: dict[str, Any] = {"stat": parsed.stat, "eligible": len(ranked), "players": rows}
@@ -229,8 +225,5 @@ rank_players = BoundTool(
     ),
     args_model=LeadersArgs,
     handler=_run,
-    timeout_s=TOOL_TIMEOUT_S,
     result_token_cap=1800,
-    needs_conn=False,
-    uses_web=True,
 )

@@ -14,7 +14,6 @@ import pytest
 from api.chat.tools import fpl_feed
 from api.chat.tools.fpl_feed import FEED_FAULTS, SharedRead
 from fplcore.client import FplClient
-from fplcore.settings import Settings
 
 
 class NoClient:
@@ -52,8 +51,8 @@ def fpl(monkeypatch: pytest.MonkeyPatch) -> Iterator[Fpl]:
     fake.answer.set()
 
 
-def _shared(read: Callable[..., Any], *, wait: bool = True, limit_s: float = 5.0) -> SharedRead[Any]:
-    return SharedRead(read, limit_s=limit_s, keep_s=60.0, retry_s=60.0, wait_for_others=wait)
+def _shared(read: Callable[..., Any], *, limit_s: float = 5.0) -> SharedRead[Any]:
+    return SharedRead(read, limit_s=limit_s, keep_s=60.0, retry_s=60.0)
 
 
 def _get(shared: SharedRead[Any], *about: int) -> Any:
@@ -124,19 +123,6 @@ def test_a_late_caller_waits_only_for_what_is_left_of_the_read(fpl: Fpl) -> None
     assert fpl.asked == [8]
 
 
-def test_nobody_waits_for_a_read_that_is_not_worth_it(fpl: Fpl) -> None:
-    shared = _shared(fpl.read, wait=False)
-    with ThreadPoolExecutor(1) as pool:
-        first = pool.submit(_get, shared, 8)
-        assert fpl.started.wait(5)
-        began = time.monotonic()
-        assert [_get(shared, 8) for _ in range(5)] == ["StillReadingError"] * 5
-        assert time.monotonic() - began < 0.5
-        fpl.answer.set()
-        assert first.result() is shared.get(8)
-    assert fpl.asked == [8]
-
-
 def test_a_read_for_one_caller_has_a_limit_too(fpl: Fpl) -> None:
     began = time.monotonic()
     with pytest.raises(TimeoutError):
@@ -145,7 +131,7 @@ def test_a_read_for_one_caller_has_a_limit_too(fpl: Fpl) -> None:
 
 
 async def _bootstrap(client: FplClient) -> Any:
-    return await client.bootstrap_static(retries=1)
+    return await client.bootstrap_static()
 
 
 def test_a_reply_that_trickles_in_is_given_up_on(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -162,8 +148,7 @@ def test_a_reply_that_trickles_in_is_given_up_on(monkeypatch: pytest.MonkeyPatch
     assert time.monotonic() - began < 2
 
 
-@pytest.mark.parametrize("wait", [True, False])
-def test_a_stuck_address_lookup_does_not_hold_the_caller(monkeypatch: pytest.MonkeyPatch, wait: bool) -> None:
+def test_a_stuck_address_lookup_does_not_hold_the_caller(monkeypatch: pytest.MonkeyPatch) -> None:
     release = threading.Event()
 
     def stuck(*_args: Any, **_kwargs: Any) -> Any:
@@ -174,23 +159,7 @@ def test_a_stuck_address_lookup_does_not_hold_the_caller(monkeypatch: pytest.Mon
     monkeypatch.setattr(socket, "getaddrinfo", stuck)
     began = time.monotonic()
     try:
-        assert _get(_shared(_bootstrap, wait=wait, limit_s=1.0)) == "TimeoutError"
+        assert _get(_shared(_bootstrap, limit_s=1.0)) == "TimeoutError"
         assert time.monotonic() - began < 3
     finally:
         release.set()
-
-
-def test_one_attempt_means_one_request() -> None:
-    asked: list[str] = []
-
-    def refuse(request: httpx.Request) -> httpx.Response:
-        asked.append(request.url.path)
-        raise httpx.ConnectTimeout("slow")
-
-    async def read() -> None:
-        async with FplClient(Settings(), transport=httpx.MockTransport(refuse)) as client:
-            await client.bootstrap_static(retries=1)
-
-    with pytest.raises(httpx.ConnectTimeout):
-        asyncio.run(read())
-    assert len(asked) == 1

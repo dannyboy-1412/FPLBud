@@ -83,9 +83,9 @@ def test_analysis_tools_read_this_season_and_the_archive() -> None:
         clubs = get_head_to_head.handler(ctx, HeadToHeadArgs(opponent="LIV", team="Toon"), conn)
         table = get_team_stats.handler(ctx, TeamStatsArgs(sort="defence"), conn)
         preview = analyse_matchup.handler(ctx, MatchupArgs(team="Newcastle"), conn)
-        leaders = rank_players.handler(ctx, LeadersArgs(stat="total_points", position="FWD", limit=3), None)
-        recent = rank_players.handler(ctx, LeadersArgs(stat="xgi", last_n_gws=4), None)
-        bad = rank_players.handler(ctx, LeadersArgs(stat="ownership", last_n_gws=3), None)
+        leaders = rank_players.handler(ctx, LeadersArgs(stat="total_points", position="FWD", limit=3), conn)
+        recent = rank_players.handler(ctx, LeadersArgs(stat="xgi", last_n_gws=4), conn)
+        bad = rank_players.handler(ctx, LeadersArgs(stat="ownership", last_n_gws=3), conn)
 
     assert report.ok, report.error
     assert report.data["name"] == "Isak"

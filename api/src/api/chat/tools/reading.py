@@ -43,12 +43,19 @@ def lookup_as_of(conn: Any) -> str | None:
     return stamp
 
 
-def coverage_note(conn: Any, season: str, now: datetime) -> list[str]:
-    """A warning for season figures read while a gameweek is on. The stored results do not have it yet."""
+def unsettled_gameweek(conn: Any, season: str, now: datetime) -> int | None:
+    """The gameweek that has started and still has matches without a stored result."""
     started = started_gameweek(conn, season, now)
     if started is None or not unfinished_matches(conn, season, int(started["id"])):
+        return None
+    return int(started["id"])
+
+
+def coverage_note(conn: Any, season: str, now: datetime) -> list[str]:
+    """A warning for season figures read while a gameweek is on. The stored results do not have it yet."""
+    gw = unsettled_gameweek(conn, season, now)
+    if gw is None:
         return []
-    gw = int(started["id"])
     return [
         f"GW {gw} has started and its matches are not all in these figures. Say so in one short clause. "
         f"get_live_gameweek has the GW {gw} scores and points, so read it if the user wants the latest match."

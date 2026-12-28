@@ -31,10 +31,6 @@ ClientFactory = Callable[[Settings], FplClient]
 client_factory: ClientFactory = FplClient
 
 
-class StillReadingError(RuntimeError):
-    """Someone else's read is going on, and these figures are not worth waiting for."""
-
-
 def ask_fpl[T](limit_s: float, work: Callable[[FplClient], Awaitable[T]]) -> T:
     """What FPL says, for one caller. Raises one of FEED_FAULTS, at the latest after limit_s, retries included."""
     return _in_thread(limit_s, work).result(limit_s)
@@ -85,19 +81,16 @@ class SharedRead[T]:
         limit_s: float,
         keep_s: float,
         retry_s: float,
-        wait_for_others: bool,
     ) -> None:
         """read gets the client and whatever get() was given.
 
         limit_s is the longest a read may take, keep_s how long a good one is used, and retry_s how long a
-        failed one is remembered. With wait_for_others off, a caller who finds a read going on gets
-        StillReadingError at once.
+        failed one is remembered.
         """
         self.limit_s = limit_s
         self.keep_s = keep_s
         self.retry_s = retry_s
         self._ask = read
-        self._wait_for_others = wait_for_others
         # Held only to look at the latest read, never while asking FPL.
         self._lock = threading.Lock()
         self._latest: _Read[T] | None = None
@@ -106,12 +99,9 @@ class SharedRead[T]:
         """The figures. Raises one of FEED_FAULTS when they cannot be had now."""
         with self._lock:
             now = time.monotonic()
-            read, found = self._latest, True
+            read = self._latest
             if read is None or read.about != about or now >= read.counts_until:
-                read, found = self._start(about, now), False
-                self._latest = read
-        if found and not self._wait_for_others and not read.answer.done():
-            raise StillReadingError
+                read = self._latest = self._start(about, now)
         return read.answer.result(timeout=max(read.deadline - now, 0.0))
 
     def clear(self) -> None:

@@ -447,6 +447,11 @@ def _news_client(handler: Any) -> Any:
     return factory
 
 
+def _cited_reply(digest: dict[str, Any]) -> dict[str, Any]:
+    cite = {"type": "url_citation", "url_citation": {"url": "https://www.bbc.co.uk/sport/x", "title": "BBC"}}
+    return {"choices": [{"message": {"content": json.dumps(digest), "annotations": [cite]}}]}
+
+
 async def test_news_search_returns_a_dated_digest_without_links(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -512,7 +517,7 @@ async def test_news_search_returns_a_dated_digest_without_links(
     assert "https://" not in json.dumps(result.data)
     assert "manager expects him to start" in result.data["summary"]
     assert result.data["facts"][0]["date"] == "2026-12-19"
-    assert {s["site"] for s in result.data["sources"]} == {"arsenal.com", "bbc.co.uk"}
+    assert {s["site"] for s in result.data["sources"]} == {"bbc.co.uk"}, "only pages the search cited"
     assert result.data["searched_on"] == "2026-12-21"
 
 
@@ -642,7 +647,7 @@ async def test_a_gameweek_named_in_the_news_can_be_quoted_but_no_other(
         "facts": [{"claim": "Could return in GW20", "source": "BBC Sport", "date": "2026-12-18"}],
         "sources": [],
     }
-    reply = {"choices": [{"message": {"content": json.dumps(digest)}}]}
+    reply = _cited_reply(digest)
     monkeypatch.setattr(
         news, "client_factory", _news_client(lambda request: httpx.Response(200, json=reply))
     )
@@ -682,9 +687,9 @@ async def test_web_fields_cannot_pose_as_fpl_data(monkeypatch: pytest.MonkeyPatc
     digest = {
         "summary": "Out until GW20.",
         "facts": [],
-        "sources": [{"title": "t", "site": "x.com", "date": planted}],
+        "sources": [{"title": "t", "site": "bbc.co.uk", "date": planted}],
     }
-    reply = {"choices": [{"message": {"content": json.dumps(digest)}}]}
+    reply = _cited_reply(digest)
     monkeypatch.setattr(
         news, "client_factory", _news_client(lambda request: httpx.Response(200, json=reply))
     )

@@ -197,17 +197,27 @@ def test_only_known_sites_are_respected() -> None:
     assert len(RESPECTED) == len(set(RESPECTED)) <= 100  # OpenAI's search takes at most 100.
 
 
-def _search(monkeypatch: pytest.MonkeyPatch, *sites: str) -> tuple[dict[str, Any], dict[str, Any]]:
+SCOUT = "https://www.fantasyfootballscout.co.uk/2026/12/20/chips"
+BBC = "https://www.bbc.co.uk/sport/football/1"
+BLOG = "https://some-random-blog.com/chips"
+
+
+def _search(
+    monkeypatch: pytest.MonkeyPatch, *, cited: list[str | None], listed: list[str]
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """What the search hands back when its citations are cited and the model writes listed as its sources."""
     sent: dict[str, Any] = {}
     digest = {
         "summary": "A double in GW33.",
-        "facts": [{"claim": "GW33 will be a double", "source": sites[0], "date": "2026-12-20"}],
-        "sources": [{"title": "Chips", "site": site, "date": None} for site in sites],
+        "facts": [{"claim": "GW33 will be a double", "source": "a site", "date": "2026-12-20"}],
+        "sources": [{"title": "Chips", "site": site, "date": "2026-12-20"} for site in listed],
     }
+    notes = [{"type": "url_citation", "url_citation": {"url": url, "title": "Page"}} for url in cited]
 
     def handler(request: httpx.Request) -> httpx.Response:
         sent.update(json.loads(request.content))
-        return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(digest)}}]})
+        message = {"content": json.dumps(digest), "annotations": notes}
+        return httpx.Response(200, json={"choices": [{"message": message}]})
 
     monkeypatch.setattr(
         news, "client_factory",
@@ -216,14 +226,31 @@ def _search(monkeypatch: pytest.MonkeyPatch, *sites: str) -> tuple[dict[str, Any
     return news.search("free hit timing", Settings(chat_llm_api_key="k"), today="2026-12-28"), sent
 
 
-def test_the_search_is_held_to_respected_sites(monkeypatch: pytest.MonkeyPatch) -> None:
-    found, sent = _search(monkeypatch, "fantasyfootballscout.co.uk", "some-random-blog.com")
+def test_a_digest_that_cites_only_respected_sites_is_kept(monkeypatch: pytest.MonkeyPatch) -> None:
+    found, sent = _search(monkeypatch, cited=[SCOUT, BBC], listed=["fantasyfootballscout.co.uk", "some-random-blog.com"])
     assert sent["tools"][0]["parameters"]["allowed_domains"] == list(RESPECTED)
-    assert [source["site"] for source in found["sources"]] == ["fantasyfootballscout.co.uk"]
-    assert found["facts"]
+    assert sent["tools"][0]["parameters"]["engine"] == "exa", "the default engine sends no citations"
+    assert found["facts"] and found["reported_gameweeks"] == [{"gw": 33}]
+    assert {source["site"] for source in found["sources"]} == {"fantasyfootballscout.co.uk", "bbc.co.uk"}
+    assert found["sources"][0]["date"] == "2026-12-20", "the model's date for a cited site is kept"
 
 
-def test_a_digest_built_only_on_an_unknown_blog_is_dropped(monkeypatch: pytest.MonkeyPatch) -> None:
-    found, _ = _search(monkeypatch, "some-random-blog.com")
+@pytest.mark.parametrize(
+    ("cited", "listed"),
+    [
+        pytest.param([], [], id="no source or citation"),
+        pytest.param([], ["bbc.co.uk"], id="a source the search did not cite"),
+        pytest.param([BLOG], ["some-random-blog.com"], id="only a blog"),
+        pytest.param([BBC, BLOG], ["bbc.co.uk"], id="a blog beside a respected site"),
+        pytest.param([BLOG], ["bbc.co.uk"], id="a blog passed off as the BBC"),
+        pytest.param([BBC, None], ["bbc.co.uk"], id="a citation with no address"),
+        pytest.param([BBC, "https://bbc.co.uk@some-random-blog.com/"], [], id="an address dressed up as the BBC"),
+        pytest.param([BBC, "https://[bbc.co.uk/"], [], id="a broken address"),
+    ],
+)
+def test_a_digest_that_may_rest_on_an_unknown_site_is_dropped(
+    monkeypatch: pytest.MonkeyPatch, cited: list[str | None], listed: list[str]
+) -> None:
+    found, _ = _search(monkeypatch, cited=cited, listed=listed)
     assert found["facts"] == [] and found["sources"] == [] and "GW33" not in found["summary"]
     assert found["reported_gameweeks"] == []

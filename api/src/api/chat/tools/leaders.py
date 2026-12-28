@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import logging
 from collections.abc import Callable
 from typing import Any, Literal
 
@@ -11,8 +10,8 @@ from pydantic import BaseModel, ConfigDict, Field
 from api.chat.context import pounds
 from api.chat.tools.clubs import one_club, season_clubs
 from api.chat.tools.common import ok
-from api.chat.tools.live import FEED_FAULTS, TOOL_TIMEOUT_S
-from api.chat.tools.market import LiveMarket, market_cache
+from api.chat.tools.live import TOOL_TIMEOUT_S
+from api.chat.tools.market import market_cache
 from api.chat.tools.reading import coverage_note, lookup_as_of
 from fplcore.chat.clubs import ClubRecord
 from fplcore.chat.registry import BoundTool
@@ -21,8 +20,6 @@ from fplcore.constants import MATCH_STATS_RETENTION_ROUNDS, POSITION_IDS, POSITI
 from fplcore.db.repos import current_season_id
 from fplcore.db.stats_repo import current_player_rows, player_window_totals, started_gameweek
 from fplcore.stats.analysis import per90
-
-logger = logging.getLogger("fplbud.chat")
 
 MAX_LISTED = 15
 Stat = Literal[
@@ -114,14 +111,6 @@ def _values(row: dict[str, Any]) -> dict[str, Callable[[], float | None]]:
     }
 
 
-def _live_totals() -> LiveMarket | None:
-    try:
-        return market_cache.get()
-    except FEED_FAULTS as exc:
-        logger.warning("chat live totals failed: %s", type(exc).__name__)
-        return None
-
-
 def _run(ctx: ToolContext, args: BaseModel, conn: Any) -> ToolResult:
     del conn
     parsed = LeadersArgs.model_validate(args.model_dump())
@@ -150,7 +139,7 @@ def _run(ctx: ToolContext, args: BaseModel, conn: Any) -> ToolResult:
         started = started_gameweek(db, season, ctx.now) if behind else None
         as_of = lookup_as_of(db)
     # The stored totals miss a gameweek that is still on. FPL's own do not, but it has none per gameweek here.
-    live = _live_totals() if behind and not window_n else None
+    live = market_cache.get() if behind and not window_n else None
     if live is not None:
         players = [{**player, **live.players.get(int(player["id"]), {})} for player in players]
         as_of = live.read_at.isoformat()

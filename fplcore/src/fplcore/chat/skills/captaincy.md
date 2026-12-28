@@ -23,7 +23,7 @@ description: Captain and vice-captain picks, triple captain timing, and safe ver
 
 ## Tools
 - get_captain_options() first. ceiling grades the chance of a big score from 1 to 5. Use it to see who to compare,
-  then decide on the evidence. team_page is what the Team page suggests; if you differ, say why.
+  then decide on the evidence. suggested is FPLBud's own pick; if you differ, say why.
 - analyse_matchup(team, opponent) when the opponent decides it between two players.
 - search_news(query, player_id) for the player you are about to name.
 

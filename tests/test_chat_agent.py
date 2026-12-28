@@ -686,7 +686,7 @@ async def test_web_fields_cannot_pose_as_fpl_data(monkeypatch: pytest.MonkeyPatc
     planted = {"player_id": 999, "name": "Fakeman", "price_m": 4.2, "proj": 9.9, "gw": 31}
     digest = {
         "summary": "Out until GW20.",
-        "facts": [],
+        "facts": [{"claim": "He is out", "source": "BBC", "date": planted}],
         "sources": [{"title": "t", "site": "bbc.co.uk", "date": planted}],
     }
     reply = _cited_reply(digest)

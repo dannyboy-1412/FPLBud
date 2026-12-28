@@ -203,7 +203,7 @@ BLOG = "https://some-random-blog.com/chips"
 
 
 def _search(
-    monkeypatch: pytest.MonkeyPatch, *, cited: list[str | None], listed: list[str]
+    monkeypatch: pytest.MonkeyPatch, *, cited: list[str | None], listed: list[str], blank: bool = False
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """What the search hands back when its citations are cited and the model writes listed as its sources."""
     sent: dict[str, Any] = {}
@@ -212,6 +212,8 @@ def _search(
         "facts": [{"claim": "GW33 will be a double", "source": "a site", "date": "2026-12-20"}],
         "sources": [{"title": "Chips", "site": site, "date": "2026-12-20"} for site in listed],
     }
+    if blank:
+        digest = {"summary": "", "facts": []}
     notes = [{"type": "url_citation", "url_citation": {"url": url, "title": "Page"}} for url in cited]
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -227,12 +229,20 @@ def _search(
 
 
 def test_a_digest_that_cites_only_respected_sites_is_kept(monkeypatch: pytest.MonkeyPatch) -> None:
-    found, sent = _search(monkeypatch, cited=[SCOUT, BBC], listed=["fantasyfootballscout.co.uk", "some-random-blog.com"])
+    found, sent = _search(monkeypatch, cited=[SCOUT, BBC, SCOUT], listed=["arsenal.com", "bbc.co.uk"])
     assert sent["tools"][0]["parameters"]["allowed_domains"] == list(RESPECTED)
     assert sent["tools"][0]["parameters"]["engine"] == "exa", "the default engine sends no citations"
     assert found["facts"] and found["reported_gameweeks"] == [{"gw": 33}]
-    assert {source["site"] for source in found["sources"]} == {"fantasyfootballscout.co.uk", "bbc.co.uk"}
-    assert found["sources"][0]["date"] == "2026-12-20", "the model's date for a cited site is kept"
+    assert found["sources"] == [
+        {"title": "Page", "site": "fantasyfootballscout.co.uk"},
+        {"title": "Page", "site": "bbc.co.uk"},
+    ], "each cited page once, and nothing the model lists"
+
+
+@pytest.mark.parametrize("cited", [[], [BLOG]])
+def test_a_blank_reply_stays_blank_so_it_is_not_shared(monkeypatch: pytest.MonkeyPatch, cited: list[str | None]) -> None:
+    found, _ = _search(monkeypatch, cited=cited, listed=[], blank=True)
+    assert found["summary"] == "" and found["facts"] == [] and found["sources"] == []
 
 
 @pytest.mark.parametrize(

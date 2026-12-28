@@ -14,7 +14,7 @@ from pydantic import BaseModel
 
 from api.chat.context import pounds
 from api.chat.tools.common import NoArgs, ok
-from api.chat.tools.live import FEED_FAULTS, ask_fpl
+from api.chat.tools.fpl_feed import FEED_FAULTS, TOOL_TIMEOUT_S, ask_fpl
 from fplcore.chat.registry import BoundTool
 from fplcore.chat.types import ToolContext, ToolResult, failure
 from fplcore.client import FplClient
@@ -27,6 +27,8 @@ from fplcore.stats.season import season_rows, season_summary
 logger = logging.getLogger("fplbud.chat")
 
 MAX_LEAGUES = 15
+# Room for one retry when a request times out.
+SEASON_LIMIT_S = 10.0
 # FPL marks leagues made by managers "x" and its own (country, club, overall) "s".
 _MANAGER_MADE = "x"
 
@@ -49,7 +51,7 @@ def _run(ctx: ToolContext, args: BaseModel, conn: Any) -> ToolResult:
             hint="Rank and season history need a saved FPL team.",
         )
     try:
-        entry, history = ask_fpl(lambda client: _read(client, int(entry_id)))
+        entry, history = ask_fpl(SEASON_LIMIT_S, lambda client: _read(client, int(entry_id)))
     except FEED_FAULTS as exc:
         logger.warning("chat season read failed: %s", type(exc).__name__)
         return failure(
@@ -147,7 +149,7 @@ get_my_season = BoundTool(
     ),
     args_model=NoArgs,
     handler=_run,
-    timeout_s=25.0,
+    timeout_s=TOOL_TIMEOUT_S,
     result_token_cap=4500,
     needs_conn=False,
     uses_web=True,

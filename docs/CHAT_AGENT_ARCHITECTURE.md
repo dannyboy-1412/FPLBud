@@ -123,7 +123,7 @@ trusted, so rule cards arrive whole.
 
 | Tool | Where | What it does |
 |---|---|---|
-| `get_live_gameweek(player_ids)` | `api/chat/tools/live.py`, `fplcore/stats/live.py` | Scores and points so far, from FPL's live feed. One copy of the feed is kept for 60 seconds per process. Everyone who asks at once shares one read of at most 6 seconds, and a failed one is remembered for 20. FPL adds bonus only when a match ends, so before that it is worked out from the bonus points system. These are points already scored, never a forecast |
+| `get_live_gameweek(player_ids)` | `api/chat/tools/live.py`, `fplcore/stats/live.py` | Scores and points so far, from FPL's live feed. One copy of the feed is kept for 60 seconds per process. Everyone who asks at once shares one read of at most 6 seconds, and a failed one is remembered for 20 (`SharedRead` in `api/chat/tools/fpl_feed.py`). FPL adds bonus only when a match ends, so before that it is worked out from the bonus points system. These are points already scored, never a forecast |
 | `show_chart(kind, player_ids, teams, gameweeks)` | `api/chat/tools/chart.py`, `web/components/chat/AnswerChart.tsx` | A line per player, or a fixture grid, under the answer. The model picks what to show and the server reads the figures, so a chart cannot hold an invented number. Only finished gameweeks are drawn. Counts such as "gameweeks with 6 or more" come with the result, because the model miscounted them |
 | `search_past_chats(query, days)` | `api/chat/tools/past_chats.py` | Full-text search over this user's other chats. The user id comes from the session, never from the model |
 | `read_link(link, about)` | `api/chat/tools/link.py`, `fplcore/chat/links.py` | Opens a page the user pasted and returns a digest. Off with `CHAT_WEB_SEARCH_ENABLED=false` |
@@ -136,7 +136,7 @@ trusted, so rule cards arrive whole.
 | Rule cards `scoring`, `substitutions` and `app` | `fplcore/chat/knowledge.py` | Rules came from web searches, and app help was made up. The `app` card must be kept in step with the web app |
 | `NOW` line in CONTEXT, and `day` on every match | `mentions.py`, `fplcore/stats/live.py` | "Did he score today?" was answered yes for the day before. The line goes in per question and is not pinned |
 | Shared surnames | `fplcore/chat/names.py` | The player in the squad, or the one who plays and is owned far more, is assumed. Otherwise the chat asks and names the options |
-| Live transfer counts | `api/chat/tools/market.py` | Stored counts are from before the last deadline, when FPL resets them. FPL is asked instead, at most once in 10 minutes |
+| Live transfer counts | `api/chat/tools/market.py` | Stored counts are from before the last deadline, when FPL resets them. FPL is asked instead, at most once in 10 minutes. It uses the same `SharedRead`, but nobody waits for another user's read, and the stored figures are given when FPL is slow or down |
 | Coverage note | `api/chat/tools/reading.py` | Season figures say when the gameweek being played is not in them |
 | Grounding check | `fplcore/chat/guard.py` | "GW18-22" was read as a football score and good answers were thrown away. A gameweek the user named, or a chip boundary, is allowed |
 | Tables, headings and lists | `web/components/chat/blocks.ts`, `SafeMarkdown.tsx` | A table the user asked for was shown as raw bars and dashes |

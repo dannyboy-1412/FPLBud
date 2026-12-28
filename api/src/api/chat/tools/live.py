@@ -9,25 +9,22 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import threading
 import time
-from collections.abc import Awaitable, Callable
-from concurrent.futures import Future
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field
 
+from api.chat.tools.fpl_feed import FEED_FAULTS, TOOL_TIMEOUT_S, SharedRead, ask_fpl
 from fplcore.chat.registry import BoundTool
 from fplcore.chat.types import ToolContext, ToolResult, failure
-from fplcore.client import FplClient, FplNotFoundError
+from fplcore.client import FplClient
 from fplcore.db import chat_repo
 from fplcore.db.repos import current_season_id
 from fplcore.db.stats_repo import started_gameweek
 from fplcore.models import LiveFixture, LiveStats, PicksPayload
-from fplcore.settings import Settings, get_settings
 from fplcore.stats.live import (
     match_days,
     match_rows,
@@ -39,19 +36,10 @@ from fplcore.stats.live import (
 
 logger = logging.getLogger("fplbud.chat")
 
-FEED_SECONDS = 60.0
-REQUEST_TIMEOUT_S = 6.0
-# Limits on a whole read, retries included. The client's own timeout restarts with every chunk.
-FEED_LIMIT_S = 6.0
 PICKS_LIMIT_S = 4.0
 # How long an outage is remembered. Short, because there are no stored live scores to give instead.
 RETRY_SECONDS = 20.0
-TOOL_TIMEOUT_S = 25.0
 MAX_PLAYERS = 15
-FEED_FAULTS = (httpx.HTTPError, FplNotFoundError, ValidationError, ValueError, RuntimeError, TimeoutError)
-
-ClientFactory = Callable[[Settings], FplClient]
-client_factory: ClientFactory = FplClient
 
 
 class LiveArgs(BaseModel):
@@ -66,43 +54,6 @@ class Feed:
     fixtures: list[LiveFixture]
     read_at: datetime
     bonus: dict[int, int] = field(default_factory=dict)
-
-
-@dataclass
-class _Read:
-    """One read of the feed, shared by everyone who asks while it is going on or still counts."""
-
-    gameweek: int
-    answer: Future[Feed]
-    deadline: float
-    ended: float | None = None
-
-    def counts(self, now: float) -> bool:
-        if self.answer.done() and self.answer.exception() is None:
-            return now - (self.ended or now) < FEED_SECONDS
-        # Failed, or still going. One that is past its deadline has failed for everyone waiting.
-        return now - min(self.ended or self.deadline, self.deadline) < RETRY_SECONDS
-
-
-class _FeedCache:
-    """The latest read of the feed, good or failed. Callers wait for the one going on, but never past its deadline."""
-
-    def __init__(self) -> None:
-        # Held only to look at the read, never while asking FPL.
-        self._lock = threading.Lock()
-        self._read: _Read | None = None
-
-    def get(self, gameweek: int) -> Feed:
-        with self._lock:
-            now = time.monotonic()
-            read = self._read
-            if read is None or read.gameweek != gameweek or not read.counts(now):
-                read = self._read = _start_read(gameweek, now)
-        return read.answer.result(timeout=max(read.deadline - now, 0.0))
-
-    def clear(self) -> None:
-        with self._lock:
-            self._read = None
 
 
 class _Outage:
@@ -121,49 +72,7 @@ class _Outage:
         self._until = 0.0
 
 
-feed_cache = _FeedCache()
 picks_outage = _Outage()
-
-
-def ask_fpl[T](work: Callable[[FplClient], Awaitable[T]]) -> T:
-    async def run() -> T:
-        settings = get_settings().model_copy(update={"fpl_request_timeout_seconds": REQUEST_TIMEOUT_S})
-        async with client_factory(settings) as client:
-            return await work(client)
-
-    # Tools run in worker threads, which have no event loop of their own.
-    return asyncio.run(run())
-
-
-def _ask_within[T](limit_s: float, work: Callable[[FplClient], Awaitable[T]]) -> Future[T]:
-    """Ask FPL in a thread of its own, giving up after limit_s.
-
-    A stuck address lookup cannot be cancelled, and asyncio.run waits for it. With a future the caller
-    can stop waiting on time even then.
-    """
-    answer: Future[T] = Future()
-
-    def read() -> None:
-        try:
-            result = ask_fpl(lambda client: asyncio.wait_for(work(client), limit_s))
-        except BaseException as exc:
-            answer.set_exception(exc)
-        else:
-            answer.set_result(result)
-
-    threading.Thread(target=read, name="chat-live-read", daemon=True).start()
-    return answer
-
-
-def _start_read(gameweek: int, now: float) -> _Read:
-    answer = _ask_within(FEED_LIMIT_S, lambda client: _read_feed(client, gameweek))
-    read = _Read(gameweek, answer, deadline=now + FEED_LIMIT_S)
-
-    def ended(_answer: Future[Feed]) -> None:
-        read.ended = time.monotonic()
-
-    answer.add_done_callback(ended)
-    return read
 
 
 async def _read_feed(client: FplClient, gameweek: int) -> Feed:
@@ -181,12 +90,15 @@ async def _read_feed(client: FplClient, gameweek: int) -> Feed:
     )
 
 
+feed_cache = SharedRead(_read_feed, limit_s=6.0, keep_s=60.0, retry_s=RETRY_SECONDS, wait_for_others=True)
+
+
 def _picks(entry_id: int, gameweek: int) -> PicksPayload | None:
     # The feed can come from memory while FPL is down, so an outage has to be noticed here too.
     if picks_outage.on():
         return None
     try:
-        return _ask_within(PICKS_LIMIT_S, lambda client: client.entry_picks(entry_id, gameweek)).result(PICKS_LIMIT_S)
+        return ask_fpl(PICKS_LIMIT_S, lambda client: client.entry_picks(entry_id, gameweek))
     except FEED_FAULTS as exc:
         logger.warning("chat live picks failed: %s", type(exc).__name__)
         if _is_outage(exc):
@@ -230,8 +142,7 @@ def _run(ctx: ToolContext, args: BaseModel, conn: Any) -> ToolResult:
     gameweek = int(started["id"])
     try:
         feed = feed_cache.get(gameweek)
-    except FEED_FAULTS as exc:
-        logger.warning("chat live feed failed: %s", type(exc).__name__)
+    except FEED_FAULTS:
         return failure(
             "UNAVAILABLE",
             "FPL's live scores could not be read.",

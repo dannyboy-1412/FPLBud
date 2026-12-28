@@ -10,8 +10,8 @@ from pydantic import BaseModel, ConfigDict, Field
 from api.chat.context import pounds
 from api.chat.tools.clubs import one_club, season_clubs
 from api.chat.tools.common import ok
-from api.chat.tools.live import TOOL_TIMEOUT_S
-from api.chat.tools.market import market_cache
+from api.chat.tools.fpl_feed import TOOL_TIMEOUT_S
+from api.chat.tools.market import live_market
 from api.chat.tools.reading import coverage_note, lookup_as_of
 from fplcore.chat.clubs import ClubRecord
 from fplcore.chat.registry import BoundTool
@@ -139,7 +139,7 @@ def _run(ctx: ToolContext, args: BaseModel, conn: Any) -> ToolResult:
         started = started_gameweek(db, season, ctx.now) if behind else None
         as_of = lookup_as_of(db)
     # The stored totals miss a gameweek that is still on. FPL's own do not, but it has none per gameweek here.
-    live = market_cache.get() if behind and not window_n else None
+    live = live_market() if behind and not window_n else None
     if live is not None:
         players = [{**player, **live.players.get(int(player["id"]), {})} for player in players]
         as_of = live.read_at.isoformat()

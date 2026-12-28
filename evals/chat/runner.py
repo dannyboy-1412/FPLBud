@@ -192,7 +192,7 @@ async def _live(selected: list[dict[str, Any]]) -> None:
     from psycopg.rows import dict_row
 
     from api.chat.context import build_context
-    from api.chat.tools import build_registry, live
+    from api.chat.tools import build_registry, fpl_feed
     from evals.chat.coverage import coverage_problems
     from evals.chat.world.load import load_world
     from evals.chat.world.synthetic import ENTRY_ID, FROZEN_NOW, SEASON, USER_ID
@@ -214,7 +214,7 @@ async def _live(selected: list[dict[str, Any]]) -> None:
     def no_live_feed(_settings: Any) -> Any:
         raise RuntimeError("The eval world is frozen, so its tools use the stored figures.")
 
-    live.client_factory = no_live_feed
+    fpl_feed.client_factory = no_live_feed
     registry = build_registry(open_conn, settings, db_slots=2)
     ctx = ToolContext(
         user_id=USER_ID,

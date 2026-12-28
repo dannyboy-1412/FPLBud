@@ -2,7 +2,6 @@
 
 import asyncio
 import os
-import threading
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -17,7 +16,7 @@ from evals.chat.world.synthetic import CAPTAIN_ID, FROZEN_NOW, SEASON, USER_ID
 from psycopg.rows import dict_row
 
 from api.chat.mentions import add_clock
-from api.chat.tools import fpl_feed, market, season
+from api.chat.tools import fpl_feed, live_market, market, season
 from api.chat.tools.insights import get_insights
 from api.chat.tools.leaders import rank_players
 from api.chat.tools.reading import coverage_note
@@ -259,6 +258,9 @@ def _element(player_id: int, **totals: Any) -> Element:
     return Element.model_validate({**row, **totals})
 
 
+STARTED_GW = 8
+
+
 class FakeFpl:
     down = False
     asked: list[int] = []
@@ -270,10 +272,11 @@ class FakeFpl:
     async def __aexit__(self, *exc: object) -> None:
         return None
 
-    async def bootstrap_static(self, *, retries: int = 3) -> Any:
-        if self.down:
-            raise FplNotFoundError("bootstrap")
-        return SimpleNamespace(elements=[_element(player_id, **row) for player_id, row in self.totals.items()])
+    async def bootstrap_static(self) -> Any:
+        return SimpleNamespace(
+            events=[SimpleNamespace(id=STARTED_GW, is_current=True)],
+            elements=[_element(player_id, **row) for player_id, row in self.totals.items()],
+        )
 
     async def entry(self, entry_id: int) -> Entry:
         if self.down:
@@ -302,6 +305,17 @@ def _ctx(*, has_team: bool = True) -> ToolContext:
 @pytest.fixture(scope="module")
 def world() -> None:
     load_world(os.environ["TEST_DATABASE_URL"])
+
+
+def _call(tool: BoundTool, args: Any) -> ToolResult:
+    with _open() as conn:
+        return tool.handler(_ctx(), args, conn)
+
+
+def _keep_live_copy(monkeypatch: pytest.MonkeyPatch, fake: FakeFpl) -> None:
+    """What the timer does, without waiting for it."""
+    monkeypatch.setattr(fpl_feed, "client_factory", lambda settings: fake)
+    monkeypatch.setattr(live_market, "_latest", fpl_feed.ask_fpl(5, live_market._read))
 
 
 def _season(ctx: ToolContext) -> ToolResult:
@@ -349,59 +363,15 @@ def test_set_piece_takers_come_back_with_their_club_and_name(world: None) -> Non
 def test_price_pressure_uses_live_counts_once_a_deadline_has_reset_them(
     world: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    fake = FakeFpl()
-    monkeypatch.setattr(fpl_feed, "client_factory", lambda settings: fake)
     args = market.MarketArgs(kind="top_in")
     with _open() as conn:
         conn.execute("update players set updated_at = %s where season_id = %s", [FROZEN_NOW - timedelta(days=9), SEASON])
-    market.market_cache.clear()
-    fresh = market.get_market_movers.handler(_ctx(), args, None)
+    _keep_live_copy(monkeypatch, FakeFpl())
+    fresh = _call(market.get_market_movers, args)
     assert fresh.data is not None and fresh.data["top_in"][0]["id"] == CAPTAIN_ID
-    market.market_cache.clear()
-    fake.down = True
-    old = market.get_market_movers.handler(_ctx(), args, None)
+    monkeypatch.setattr(live_market, "_latest", None)
+    old = _call(market.get_market_movers, args)
     assert old.ok and any("out of date" in note for note in old.notes)
-    market.market_cache.clear()
-
-
-class SlowFpl(FakeFpl):
-    """Answers only when told to, and counts how often it was asked."""
-
-    def __init__(self) -> None:
-        self.reads: list[int] = []
-        self.started = threading.Event()
-        self.answer = threading.Event()
-
-    async def bootstrap_static(self, *, retries: int = 3) -> Any:
-        self.reads.append(retries)
-        self.started.set()
-        while not self.answer.is_set():
-            await asyncio.sleep(0.01)
-        return await super().bootstrap_static()
-
-
-@pytest.fixture
-def slow_fpl(monkeypatch: pytest.MonkeyPatch) -> Iterator[SlowFpl]:
-    fake = SlowFpl()
-    monkeypatch.setattr(fpl_feed, "client_factory", lambda settings: fake)
-    market.market_cache.clear()
-    yield fake
-    fake.answer.set()
-    market.market_cache.clear()
-
-
-def test_the_market_is_read_once_in_one_attempt_and_nobody_waits(slow_fpl: SlowFpl) -> None:
-    first: list[Any] = []
-    reader = threading.Thread(target=lambda: first.append(market.live_market()))
-    reader.start()
-    assert slow_fpl.started.wait(5)
-    began = time.monotonic()
-    assert [market.live_market() for _ in range(5)] == [None] * 5
-    assert time.monotonic() - began < 0.5
-    slow_fpl.answer.set()
-    reader.join(5)
-    assert first[0] is not None and market.live_market() is first[0]
-    assert slow_fpl.reads == [1]
 
 
 @pytest.mark.db
@@ -445,8 +415,7 @@ def _set_gameweek_finished(finished: bool) -> int:
 
 
 def _most_assists(**filters: Any) -> ToolResult:
-    market.market_cache.clear()
-    return rank_players.handler(_ctx(), rank_players.args_model(stat="assists", **filters), None)
+    return _call(rank_players, rank_players.args_model(stat="assists", **filters))
 
 
 @pytest.mark.db
@@ -458,9 +427,10 @@ def test_most_assists_names_everyone_level_in_fpls_live_totals(world: None, monk
         conn.execute("update players set assists = 8 where season_id = %s and id = %s", [SEASON, first])
     fake = FakeFpl()
     fake.totals = {first: {"assists": 8}, second: {"assists": 8}, third: {"assists": 7}}
-    monkeypatch.setattr(fpl_feed, "client_factory", lambda settings: fake)
+    _keep_live_copy(monkeypatch, fake)
 
     gameweek = _set_gameweek_finished(False)
+    assert gameweek == STARTED_GW
     result = _most_assists(limit=1)
     assert result.data is not None
     assert {row["id"] for row in result.data["players"]} == {first, second}
@@ -469,34 +439,14 @@ def test_most_assists_names_everyone_level_in_fpls_live_totals(world: None, monk
     assert any(f"GW {gameweek} is not settled" in note for note in result.notes)
     assert [row["rank"] for row in _most_assists(limit=3).data["players"]] == [1, 1, 3]
 
-    fake.down = True
+    kept = live_market._latest
+    monkeypatch.setattr(live_market, "_latest", None)
     stored = _most_assists(limit=1)
     assert stored.data is not None and [row["id"] for row in stored.data["players"]] == [first]
     assert any("not all in these figures" in note for note in stored.notes)
 
-    fake.down = False
+    monkeypatch.setattr(live_market, "_latest", kept)
     _set_gameweek_finished(True)
     settled = _most_assists(limit=1)
     assert settled.data is not None and [row["id"] for row in settled.data["players"]] == [first]
     assert not any("GW" in note for note in settled.notes)
-    market.market_cache.clear()
-
-
-@pytest.mark.db
-def test_everyone_gets_stored_rankings_during_an_fpl_outage(
-    world: None,
-    slow_fpl: SlowFpl,
-    monkeypatch: pytest.MonkeyPatch,
-    request: pytest.FixtureRequest,
-    all_at_once: Any,
-) -> None:
-    monkeypatch.setattr(market.market_cache, "limit_s", 0.5)
-    _set_gameweek_finished(False)
-    request.addfinalizer(lambda: _set_gameweek_finished(True))
-    args = rank_players.args_model(stat="assists")
-    results, took = all_at_once(6, lambda: rank_players.handler(_ctx(), args, None))
-    assert took < 5
-    for result in results:
-        assert result.ok and result.data is not None and result.data["players"]
-        assert any("not all in these figures" in note for note in result.notes)
-    assert len(slow_fpl.reads) == 1

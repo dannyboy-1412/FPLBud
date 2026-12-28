@@ -14,6 +14,7 @@ from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 
 from api.chat.runtime import build_chat_runtime
+from api.chat.tools.live_market import refresh_loop
 from api.limiter import limiter
 from api.routers import agent, chat, health, me, meta, players, public, stats, suggestions
 from api.worker import poll_loop
@@ -44,16 +45,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.db_pool = create_pool(settings)
     app.state.chat_runtime = build_chat_runtime(settings, app.state.db_pool)
     app.state.started_at = datetime.now(UTC)
-    task = asyncio.create_task(poll_loop(settings))
+    loops = [asyncio.create_task(poll_loop(settings)), asyncio.create_task(refresh_loop(app.state.db_pool))]
     yield
     runtime = app.state.chat_runtime
     if runtime is not None:
         await runtime.aclose()
-    task.cancel()
-    try:
-        await task
-    except asyncio.CancelledError:
-        pass
+    for loop in loops:
+        loop.cancel()
+    await asyncio.gather(*loops, return_exceptions=True)
     close_pool()
 
 

@@ -90,7 +90,7 @@ async def _read_feed(client: FplClient, gameweek: int) -> Feed:
     )
 
 
-feed_cache = SharedRead(_read_feed, limit_s=6.0, keep_s=60.0, retry_s=RETRY_SECONDS, wait_for_others=True)
+feed_cache = SharedRead(_read_feed, limit_s=6.0, keep_s=60.0, retry_s=RETRY_SECONDS)
 
 
 def _picks(entry_id: int, gameweek: int) -> PicksPayload | None:

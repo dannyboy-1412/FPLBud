@@ -48,8 +48,8 @@ MAX_WAIT_S = TOOL_TIMEOUT_S - SEARCH_TIMEOUT_S - 3
 POLL_S = 0.5
 # A claim outlives the search it covers, so it only runs out when the server doing it has died.
 CLAIM_S = SEARCH_TIMEOUT_S + 10
-# Change this when the search prompt or the digest's shape changes, so old digests are not reused.
-CACHE_VERSION = "v2"
+# Change this when the search prompt, the source check or the digest's shape changes, so old digests are not reused.
+CACHE_VERSION = "v3"
 # Near the deadline a press conference can change the answer, so digests go stale sooner.
 DEADLINE_HOURS = 3
 DEADLINE_CACHE_MINUTES = 10
@@ -224,26 +224,35 @@ def _ago(seconds: float) -> str:
 
 
 def _site(url: str) -> str:
-    host = urlparse(url).netloc.lower()
+    try:
+        host = urlparse(url).hostname or ""
+    except ValueError:
+        return ""
     return host.removeprefix("www.")
 
 
 def _citations(message: dict[str, Any]) -> list[dict[str, Any]]:
+    """The pages the search itself says it used. One without a readable address has an empty site."""
     found: list[dict[str, Any]] = []
     for note in message.get("annotations") or []:
         if not isinstance(note, dict) or note.get("type") != "url_citation":
             continue
-        cite = note.get("url_citation") or {}
-        url = str(cite.get("url") or "")
-        if not url:
-            continue
+        cite = note.get("url_citation")
+        if not isinstance(cite, dict):
+            cite = {}
         found.append(
-            {"title": str(cite.get("title") or "")[:120], "site": _site(url), "date": None}
+            {
+                "title": str(cite.get("title") or "")[:120],
+                "site": _site(str(cite.get("url") or "")),
+                "date": None,
+            }
         )
     return found
 
 
 def _clean_sources(raw: Any, cited: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The cited pages. The model's own list only adds dates and titles for sites the search cited."""
+    cited_sites = {item["site"] for item in cited}
     sources: list[dict[str, Any]] = []
     seen: set[str] = set()
     for item in [*(raw if isinstance(raw, list) else []), *cited]:
@@ -255,7 +264,7 @@ def _clean_sources(raw: Any, cited: list[dict[str, Any]]) -> list[dict[str, Any]
         site = site.removeprefix("www.")
         title = str(item.get("title") or "")
         key = f"{site}|{title}".lower()
-        if not is_respected(site) or key in seen:
+        if site.lower() not in cited_sites or key in seen:
             continue
         seen.add(key)
         date = item.get("date")
@@ -313,6 +322,8 @@ def search(
         tool={
             "type": "openrouter:web_search",
             "parameters": {
+                # Left to choose, OpenRouter's search sent no citations with a JSON reply, so nothing could be checked.
+                "engine": "exa",
                 "max_results": 5,
                 "max_uses": 1,
                 "search_context_size": "low",
@@ -326,12 +337,15 @@ def search(
     parsed = _parse_json_content(message.get("content"))
     summary = re.sub(r"\s+", " ", str(parsed.get("summary") or "")).strip()
     facts = _clean_facts(parsed.get("facts"))
-    raw, cited = parsed.get("sources"), _citations(message)
-    sources = _clean_sources(raw, cited)
-    if (raw or cited) and not sources:
-        # Not every search engine applies the list of sites. A digest built only on other sites is dropped.
-        logger.warning("chat news digest dropped: no respected source")
-        summary, facts = "No report from a respected source turned up.", []
+    cited = _citations(message)
+    sources = _clean_sources(parsed.get("sources"), cited)
+    if not cited or not all(is_respected(item["site"]) for item in cited):
+        # Not every search engine applies the list of sites, and the sources the model writes prove nothing.
+        # A claim cannot be traced to one citation, so a single unknown site drops the whole digest.
+        logger.warning("chat news digest dropped: %s", "cites an unknown site" if cited else "no citation")
+        # A blank reply stays blank, so it is not kept for the next asker.
+        summary = "No report from a respected source turned up." if summary or facts else ""
+        facts, sources = [], []
     return {
         "searched_on": today,
         "summary": summary,

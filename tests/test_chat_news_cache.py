@@ -27,6 +27,7 @@ DIGEST = {
     "facts": [{"claim": "Fit to start", "source": "manager", "date": "2026-10-24"}],
     "sources": [],
 }
+CITED = [{"type": "url_citation", "url_citation": {"url": "https://www.bbc.co.uk/sport/x", "title": "BBC"}}]
 
 
 @contextmanager
@@ -68,7 +69,7 @@ class Web:
             self.asked.append(json.loads(request.content)["messages"][1]["content"])
         time.sleep(self.delay)
         body = {
-            "choices": [{"message": {"content": json.dumps(self.digest)}}],
+            "choices": [{"message": {"content": json.dumps(self.digest), "annotations": CITED}}],
             "usage": {"prompt_tokens": 900, "completion_tokens": 100, "cost": COST},
         }
         return httpx.Response(self.status, json=body)

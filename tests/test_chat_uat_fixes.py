@@ -1,12 +1,16 @@
 """Misses found by putting everyday questions through the chat on 27 December 2026."""
 
+import asyncio
 import os
+import threading
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
+import httpx
 import psycopg
 import pytest
 from evals.chat.world.load import load_world
@@ -25,8 +29,9 @@ from fplcore.chat.knowledge import TOPICS, explain
 from fplcore.chat.names import NameRecord, match_query, mentioned_in
 from fplcore.chat.registry import BoundTool, strict_schema
 from fplcore.chat.types import Corpus, Message, ToolCall, ToolContext, ToolResult
-from fplcore.client import FplNotFoundError
+from fplcore.client import FplClient, FplNotFoundError
 from fplcore.models import Element, Entry, EntryHistory
+from fplcore.settings import Settings
 from fplcore.stats.live import day_label
 from fplcore.stats.market import price_pressure
 
@@ -267,7 +272,7 @@ class FakeFpl:
     async def __aexit__(self, *exc: object) -> None:
         return None
 
-    async def bootstrap_static(self) -> Any:
+    async def bootstrap_static(self, *, retries: int = 3) -> Any:
         if self.down:
             raise FplNotFoundError("bootstrap")
         return SimpleNamespace(elements=[_element(player_id, **row) for player_id, row in self.totals.items()])
@@ -349,6 +354,73 @@ def test_price_pressure_uses_live_counts_once_a_deadline_has_reset_them(
     market.market_cache.clear()
 
 
+class SlowFpl(FakeFpl):
+    """Answers only when told to, and counts how often it was asked."""
+
+    def __init__(self) -> None:
+        self.reads: list[int] = []
+        self.started = threading.Event()
+        self.answer = threading.Event()
+
+    async def bootstrap_static(self, *, retries: int = 3) -> Any:
+        self.reads.append(retries)
+        self.started.set()
+        while not self.answer.is_set():
+            await asyncio.sleep(0.01)
+        return await super().bootstrap_static()
+
+
+@pytest.fixture
+def slow_fpl(monkeypatch: pytest.MonkeyPatch) -> Iterator[SlowFpl]:
+    fake = SlowFpl()
+    monkeypatch.setattr(live, "client_factory", lambda settings: fake)
+    market.market_cache.clear()
+    yield fake
+    fake.answer.set()
+    market.market_cache.clear()
+
+
+def test_nobody_waits_behind_a_slow_fpl_read(slow_fpl: SlowFpl) -> None:
+    first: list[Any] = []
+    reader = threading.Thread(target=lambda: first.append(market.market_cache.get()))
+    reader.start()
+    assert slow_fpl.started.wait(5)
+    began = time.monotonic()
+    assert [market.market_cache.get() for _ in range(5)] == [None] * 5
+    assert time.monotonic() - began < 0.5
+    slow_fpl.answer.set()
+    reader.join(5)
+    assert first[0] is not None and market.market_cache.get() is first[0]
+    assert slow_fpl.reads == [1], "one read with one attempt, shared by all"
+
+
+def test_an_fpl_outage_is_remembered_for_a_minute(slow_fpl: SlowFpl, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(market, "READ_LIMIT_S", 0.05)
+    assert [market.market_cache.get() for _ in range(4)] == [None] * 4
+    assert len(slow_fpl.reads) == 1
+    slow_fpl.answer.set()
+    assert market.market_cache.get() is None
+    monkeypatch.setattr(market, "RETRY_SECONDS", 0.0)
+    assert market.market_cache.get() is not None
+    assert len(slow_fpl.reads) == 2
+
+
+def test_one_attempt_means_one_request() -> None:
+    asked: list[str] = []
+
+    def refuse(request: httpx.Request) -> httpx.Response:
+        asked.append(request.url.path)
+        raise httpx.ConnectTimeout("slow")
+
+    async def read() -> None:
+        async with FplClient(Settings(), transport=httpx.MockTransport(refuse)) as client:
+            await client.bootstrap_static(retries=1)
+
+    with pytest.raises(httpx.ConnectTimeout):
+        asyncio.run(read())
+    assert len(asked) == 1
+
+
 @pytest.mark.db
 def test_season_figures_say_when_a_gameweek_is_missing(world: None) -> None:
     with _open() as conn:
@@ -425,3 +497,28 @@ def test_most_assists_names_everyone_level_in_fpls_live_totals(world: None, monk
     assert settled.data is not None and [row["id"] for row in settled.data["players"]] == [first]
     assert not any("GW" in note for note in settled.notes)
     market.market_cache.clear()
+
+
+@pytest.mark.db
+def test_everyone_gets_stored_rankings_during_an_fpl_outage(
+    world: None, slow_fpl: SlowFpl, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(market, "READ_LIMIT_S", 0.5)
+    _set_gameweek_finished(False)
+    args = rank_players.args_model(stat="assists")
+    results: list[ToolResult] = []
+    threads = [
+        threading.Thread(target=lambda: results.append(rank_players.handler(_ctx(), args, None))) for _ in range(6)
+    ]
+    began = time.monotonic()
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(20)
+    assert time.monotonic() - began < 5
+    assert len(results) == 6
+    for result in results:
+        assert result.ok and result.data is not None and result.data["players"]
+        assert any("not all in these figures" in note for note in result.notes)
+    assert len(slow_fpl.reads) == 1
+    _set_gameweek_finished(True)

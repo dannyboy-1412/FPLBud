@@ -3,6 +3,7 @@
 import { useEffect, useState, useTransition } from "react";
 import { Trash } from "@phosphor-icons/react";
 import { formatMemoryKey } from "@/components/programme/settings-model";
+import { clearAllQueues } from "@/lib/chat-queue";
 import { deleteChatHistory, deleteChatMemory } from "@/lib/server/actions";
 
 type MemoryRow = { key: string; value: string };
@@ -53,6 +54,7 @@ export function ChatHistory({
         setError(result.error);
         return;
       }
+      clearAllQueues();
       setItems([]);
       setConfirmClear(false);
       setCleared(true);

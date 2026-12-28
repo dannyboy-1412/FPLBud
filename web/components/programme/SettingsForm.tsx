@@ -11,6 +11,7 @@ import {
   MIN_HITS,
   type PlanningSettings,
 } from "@/components/programme/settings-model";
+import { clearAllQueues } from "@/lib/chat-queue";
 import { deleteAccount, saveSettings, signOut } from "@/lib/server/actions";
 import { createClient } from "@/lib/supabase/client";
 import { applyEdition, persistEdition, readStoredEdition, type Edition } from "@/lib/edition";
@@ -331,7 +332,10 @@ export function SettingsForm({
               type="button"
               className="btn btn-secondary"
               disabled={signingOut}
-              onClick={() => startSignOut(() => signOut())}
+              onClick={() => {
+                clearAllQueues();
+                startSignOut(() => signOut());
+              }}
             >
               <SignOut size={16} weight="bold" aria-hidden="true" />
               {signingOut ? "Signing out..." : "Sign out"}
@@ -423,6 +427,7 @@ export function SettingsForm({
                     setDeleteError(result.error);
                     return;
                   }
+                  clearAllQueues();
                   await createClient().auth.signOut();
                   window.location.href = "/";
                 });

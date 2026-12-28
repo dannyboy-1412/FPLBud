@@ -6,49 +6,67 @@ import { AssistantAnswer } from "@/components/chat/AssistantAnswer";
 import { EmptyBriefing } from "@/components/chat/EmptyBriefing";
 import { LiveAnswer } from "@/components/chat/LiveAnswer";
 import { ProposalCard } from "@/components/chat/ProposalCard";
+import { QueuedNotes } from "@/components/chat/QueuedNotes";
 import { UserNote } from "@/components/chat/UserNote";
 import type { BriefingEvent, BriefingSquad } from "@/components/chat/briefing";
 import type { ChatBubble, LiveTurn } from "@/lib/chat";
+import type { QueuedQuestion } from "@/lib/chat-queue";
 
 export function Conversation({
   title,
   bubbles,
   live,
+  proposals,
+  queued,
+  paused,
+  asks,
   busy,
   event,
   missing,
   teamPromise,
   onRetry,
+  onSendQueued,
+  onRemoveQueued,
   onOpenNotebook,
   onNew,
 }: {
   title: string;
   bubbles: ChatBubble[];
   live: LiveTurn;
+  proposals: NonNullable<LiveTurn["proposal"]>[];
+  queued: readonly QueuedQuestion[];
+  paused: boolean;
+  /** Goes up each time the reader asks something, but not when a queued question goes out by itself. */
+  asks: number;
   busy: boolean;
   event: BriefingEvent;
   missing: boolean;
   teamPromise: Promise<BriefingSquad | null>;
   onRetry: () => void;
+  onSendQueued: (id: string) => void;
+  onRemoveQueued: (id: string) => void;
   onOpenNotebook: (() => void) | null;
   /** Set where the sidebar, which has its own button, is out of sight. */
   onNew: (() => void) | null;
 }) {
   const scrollerRef = useRef<HTMLDivElement>(null);
   const stickRef = useRef(true);
+  const seenAsks = useRef(asks);
   const [away, setAway] = useState(false);
   const showLive = busy || Boolean(live.draft) || Boolean(live.error);
-  const showBriefing = bubbles.length === 0 && !showLive;
+  const showBriefing = bubbles.length === 0 && queued.length === 0 && !showLive;
   const canRetry = bubbles.some((message) => message.role === "user");
   const showTop = !showBriefing || onOpenNotebook != null;
   const latestAssistant = showLive ? -1 : findLastAssistant(bubbles);
 
-  // Your own question always comes into view, even when you had scrolled up to read.
+  // Your own question always comes into view, even when you had scrolled up to read. A queued one going
+  // out by itself does not, since you may still be reading the answer before it.
   useEffect(() => {
-    if (bubbles[bubbles.length - 1]?.role !== "user") return;
+    if (asks === seenAsks.current) return;
+    seenAsks.current = asks;
     stickRef.current = true;
     setAway(false);
-  }, [bubbles]);
+  }, [asks]);
 
   // Resizing the sidebar or a growing question reflows the text, which would move the latest line away.
   useEffect(() => {
@@ -65,7 +83,7 @@ export function Conversation({
     const el = scrollerRef.current;
     if (!el || !stickRef.current) return;
     el.scrollTop = el.scrollHeight;
-  }, [bubbles, live.draft, live.steps, live.error, busy]);
+  }, [bubbles, live.draft, live.steps, live.error, busy, queued, proposals.length]);
 
   function onScroll() {
     const el = scrollerRef.current;
@@ -124,7 +142,10 @@ export function Conversation({
               ),
             )}
             {showLive ? <LiveAnswer live={live} busy={busy} onRetry={canRetry ? onRetry : null} /> : null}
-            {live.proposal ? <ProposalCard proposal={live.proposal} /> : null}
+            {proposals.map((proposal) => (
+              <ProposalCard key={proposal.id} proposal={proposal} />
+            ))}
+            <QueuedNotes items={queued} paused={paused} onSend={onSendQueued} onRemove={onRemoveQueued} />
           </div>
         </div>
         {away ? (

@@ -66,8 +66,8 @@ TOPICS: dict[str, str] = {
         "You cannot make substitutions yourself after the deadline."
     ),
     "app": (
-        "FPLBud has two main pages, Chat and Team. Team has tabs: Team (the pitch, suggested transfers and the "
-        "suggested eleven), My squad, and Insights. Plans is marked as coming soon. "
+        "FPLBud has two main pages, Chat and Team. Team shows the squad score and the squad on a pitch, where the user "
+        "can edit the lineup. For a suggested eleven, transfers or player insights, ask in Chat. "
         "Settings, in the account menu, has the default horizon and most transfer hits for plans, a light or dark look, "
         "the linked FPL team, sign out and delete account. It also lists the preferences saved from chat, each with a "
         "Remove button, and has Clear chat history. One chat can be deleted from the list of chats. "

@@ -1,4 +1,4 @@
-"""The eleven, bench and captain the Team page suggests, with the same reasons."""
+"""The eleven, bench and captain FPLBud suggests, with the reasons."""
 
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ def _run(ctx: ToolContext, args: BaseModel, conn: Any) -> ToolResult:
         as_of=lookup_as_of(conn),
         data_version=ctx.data_version,
         notes=[
-            "This is what the Team page shows. If you disagree with it, say why. A change marked close could go either way.",
+            "This is FPLBud's suggestion. The manager has not seen it. If you disagree with it, say why. A change marked close could go either way.",
         ],
     )
 
@@ -130,7 +130,7 @@ def _formation(starters: Iterable[int], judged: Judged) -> str:
 get_best_lineup = BoundTool(
     name="get_best_lineup",
     description=(
-        "The starting eleven, bench order, captain and vice the Team page suggests for the next gameweek, what "
+        "The starting eleven, bench order, captain and vice FPLBud suggests for the next gameweek, what "
         "would change from the current lineup, and the footballing reasons for each change."
     ),
     args_model=NoArgs,

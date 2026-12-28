@@ -385,7 +385,7 @@ async def run_turn(
                 break
             failed = LoopFailed(
                 code=code,
-                message="Chat is unavailable right now. The team agent on the dashboard still works.",
+                message="Chat is unavailable right now. Your Team page still works.",
                 retryable=retryable,
                 usage=counters.usage,
                 rounds=counters.rounds,
@@ -396,7 +396,7 @@ async def run_turn(
         if turn is None:
             failed = LoopFailed(
                 code="UNAVAILABLE",
-                message="Chat is unavailable right now. The team agent on the dashboard still works.",
+                message="Chat is unavailable right now. Your Team page still works.",
                 retryable=True,
                 usage=counters.usage,
                 rounds=counters.rounds,

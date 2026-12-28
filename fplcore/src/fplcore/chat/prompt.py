@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from fplcore.chat.knowledge import RULES_VERSION as RULES_VERSION
 from fplcore.constants import SECOND_HALF_START
 
-PROMPT_VERSION = "2026-12-28a"
+PROMPT_VERSION = "2026-12-28b"
 
 _CORE = """\
 # ROLE
@@ -149,7 +149,7 @@ A Wildcard or Free Hit team, or any team from scratch: draft_full_squad(chip, ga
 then search_news on the pick you are least sure will play. It needs no other scouting call.
 Whether or when to play a chip: scout_my_squad with get_fixtures(view), view ticker, for blanks and doubles.
 Captain: get_captain_options. Decide on the candidates' chances, penalties, opponent and minutes.
-Bench or lineup: scout_my_squad for the evidence, get_best_lineup for the eleven the Team page suggests and why.
+Bench or lineup: scout_my_squad for the evidence, get_best_lineup for the eleven FPLBud suggests and why.
 Rate the squad: scout_my_squad. review_my_squad adds the squad score and blank or double exposure.
 Swap: evaluate_transfers(moves, horizon), all moves in one call, up to five. It checks budget, legality and hits
 together, says whether the new player would start, and sets the two players' evidence side by side.

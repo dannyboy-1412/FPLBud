@@ -22,6 +22,9 @@ export type PitchLineup = "ready" | "locked";
 
 type PitchTab = "squad" | "suggested" | "transfers";
 
+/** Chat covers the suggested 11 and transfers, so their tabs are hidden. Set to true to bring them back. */
+const SHOW_SUGGESTION_TABS: boolean = false;
+
 const TABS: PitchTab[] = ["squad", "suggested", "transfers"];
 
 function PitchViewToggle({
@@ -275,14 +278,23 @@ export function PitchSwitcher({ team, lineup }: { team: PublicTeam; lineup: Pitc
 
   return (
     <div className="team-section">
-      <PitchViewToggle tab={tab} locked={locked} onSelect={onSelect} onPoint={warm} />
+      {SHOW_SUGGESTION_TABS ? (
+        <PitchViewToggle tab={tab} locked={locked} onSelect={onSelect} onPoint={warm} />
+      ) : null}
       {locked ? (
         <div className="max-w-sm">
-          <p className="caption mb-2">Save this team to see your best 11 and a transfer plan, with the reasons.</p>
+          <p className="caption mb-2">
+            {SHOW_SUGGESTION_TABS
+              ? "Save this team to see your best 11 and a transfer plan, with the reasons."
+              : "Save this team to edit your lineup and ask about transfers in chat."}
+          </p>
           <GoogleButton entryId={team.entry_id} label="Save this team with Google" />
         </div>
       ) : null}
-      <div id="pitch-tab-panel" role="tabpanel" aria-labelledby={`pitch-tab-${tab}`}>
+      <div
+        id="pitch-tab-panel"
+        {...(SHOW_SUGGESTION_TABS ? { role: "tabpanel", "aria-labelledby": `pitch-tab-${tab}` } : {})}
+      >
         {tab === "squad" ? (
           <>
             {!locked && !draft ? (

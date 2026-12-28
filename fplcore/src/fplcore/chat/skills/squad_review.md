@@ -22,7 +22,7 @@ Finish with the one change that would help most, and what can wait.
 ## Tools
 - scout_my_squad() for the evidence on all 15.
 - review_my_squad() for the squad score, blank and double exposure and template threats.
-- get_best_lineup() for the eleven the Team page suggests, with reasons.
+- get_best_lineup() for the eleven FPLBud suggests, with reasons.
 - scout_targets(position, max_price_m) for the one fix you recommend.
 - search_news(query, player_id) for the starter you are most worried about.
 

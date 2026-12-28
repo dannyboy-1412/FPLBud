@@ -31,7 +31,7 @@ def _run(ctx: ToolContext, args: BaseModel, conn: Any) -> ToolResult:
         {
             "candidates": _candidates(ctx, conn, crowd),
             "most_captained": crowd,
-            "team_page": _team_page(lineup) if isinstance(lineup, dict) else None,
+            "suggested": _suggested(lineup) if isinstance(lineup, dict) else None,
         },
         as_of=lookup_as_of(conn),
         data_version=ctx.data_version,
@@ -41,7 +41,7 @@ def _run(ctx: ToolContext, args: BaseModel, conn: Any) -> ToolResult:
             "goalkeepers are left out because they almost never have the ceiling. ceiling grades the chance of a big "
             "score from 1 to 5.",
             "Decide on chances, penalties, minutes and the opponent. most_captained is last gameweek's crowd pick. "
-            "team_page is what the manager sees on the Team page, so explain it if you differ.",
+            "suggested is FPLBud's own pick, which the manager has not seen. If you differ, say why.",
         ],
     )
 
@@ -83,7 +83,7 @@ def _crowd(crowd: dict[str, Any] | None) -> dict[str, Any] | None:
     return {"id": int(crowd["most_captained"]), "name": crowd["web_name"], "team": crowd["team_short"]}
 
 
-def _team_page(lineup: dict[str, Any]) -> dict[str, Any] | None:
+def _suggested(lineup: dict[str, Any]) -> dict[str, Any] | None:
     pick = next((option for option in lineup["captain"] if option["id"] == lineup["captain_id"]), None)
     if pick is None:
         return None
@@ -95,7 +95,7 @@ get_captain_options = BoundTool(
     description=(
         "Captain candidates from this squad with scouting evidence: chances, penalties, points per game, minutes, "
         "the opponent's real defence and how high each one's ceiling is, plus the most captained player and the "
-        "Team page's suggestion. Use for captain, vice and Triple Captain questions."
+        "captain FPLBud suggests. Use for captain, vice and Triple Captain questions."
     ),
     args_model=NoArgs,
     handler=_run,

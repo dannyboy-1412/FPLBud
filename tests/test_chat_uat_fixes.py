@@ -10,7 +10,6 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
-import httpx
 import psycopg
 import pytest
 from evals.chat.world.load import load_world
@@ -18,7 +17,7 @@ from evals.chat.world.synthetic import CAPTAIN_ID, FROZEN_NOW, SEASON, USER_ID
 from psycopg.rows import dict_row
 
 from api.chat.mentions import add_clock
-from api.chat.tools import live, market
+from api.chat.tools import fpl_feed, market, season
 from api.chat.tools.insights import get_insights
 from api.chat.tools.leaders import rank_players
 from api.chat.tools.reading import coverage_note
@@ -29,9 +28,8 @@ from fplcore.chat.knowledge import TOPICS, explain
 from fplcore.chat.names import NameRecord, match_query, mentioned_in
 from fplcore.chat.registry import BoundTool, strict_schema
 from fplcore.chat.types import Corpus, Message, ToolCall, ToolContext, ToolResult
-from fplcore.client import FplClient, FplNotFoundError
+from fplcore.client import FplNotFoundError
 from fplcore.models import Element, Entry, EntryHistory
-from fplcore.settings import Settings
 from fplcore.stats.live import day_label
 from fplcore.stats.market import price_pressure
 
@@ -313,7 +311,7 @@ def _season(ctx: ToolContext) -> ToolResult:
 @pytest.mark.db
 def test_the_season_tool_reads_the_signed_in_users_entry(world: None, monkeypatch: pytest.MonkeyPatch) -> None:
     fake = FakeFpl()
-    monkeypatch.setattr(live, "client_factory", lambda settings: fake)
+    monkeypatch.setattr(fpl_feed, "client_factory", lambda settings: fake)
     result = _season(_ctx())
     assert result.ok and result.data is not None
     assert result.data["overall_rank"] == 250_448
@@ -322,6 +320,18 @@ def test_the_season_tool_reads_the_signed_in_users_entry(world: None, monkeypatc
     fake.down = True
     failed = _season(_ctx())
     assert failed.error is not None and failed.error.code == "UNAVAILABLE"
+
+    async def never(entry_id: int) -> Entry:
+        await asyncio.sleep(30)
+        return _entry()
+
+    monkeypatch.setattr(fake, "entry", never)
+    monkeypatch.setattr(season, "SEASON_LIMIT_S", 0.3)
+    began = time.monotonic()
+    slow = _season(_ctx())
+    assert slow.error is not None and slow.error.code == "UNAVAILABLE"
+    assert time.monotonic() - began < 3
+
     nobody = _season(_ctx(has_team=False))
     assert nobody.error is not None and nobody.error.code == "NO_TEAM_SAVED"
 
@@ -340,7 +350,7 @@ def test_price_pressure_uses_live_counts_once_a_deadline_has_reset_them(
     world: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     fake = FakeFpl()
-    monkeypatch.setattr(live, "client_factory", lambda settings: fake)
+    monkeypatch.setattr(fpl_feed, "client_factory", lambda settings: fake)
     args = market.MarketArgs(kind="top_in")
     with _open() as conn:
         conn.execute("update players set updated_at = %s where season_id = %s", [FROZEN_NOW - timedelta(days=9), SEASON])
@@ -373,52 +383,25 @@ class SlowFpl(FakeFpl):
 @pytest.fixture
 def slow_fpl(monkeypatch: pytest.MonkeyPatch) -> Iterator[SlowFpl]:
     fake = SlowFpl()
-    monkeypatch.setattr(live, "client_factory", lambda settings: fake)
+    monkeypatch.setattr(fpl_feed, "client_factory", lambda settings: fake)
     market.market_cache.clear()
     yield fake
     fake.answer.set()
     market.market_cache.clear()
 
 
-def test_nobody_waits_behind_a_slow_fpl_read(slow_fpl: SlowFpl) -> None:
+def test_the_market_is_read_once_in_one_attempt_and_nobody_waits(slow_fpl: SlowFpl) -> None:
     first: list[Any] = []
-    reader = threading.Thread(target=lambda: first.append(market.market_cache.get()))
+    reader = threading.Thread(target=lambda: first.append(market.live_market()))
     reader.start()
     assert slow_fpl.started.wait(5)
     began = time.monotonic()
-    assert [market.market_cache.get() for _ in range(5)] == [None] * 5
+    assert [market.live_market() for _ in range(5)] == [None] * 5
     assert time.monotonic() - began < 0.5
     slow_fpl.answer.set()
     reader.join(5)
-    assert first[0] is not None and market.market_cache.get() is first[0]
-    assert slow_fpl.reads == [1], "one read with one attempt, shared by all"
-
-
-def test_an_fpl_outage_is_remembered_for_a_minute(slow_fpl: SlowFpl, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(market, "READ_LIMIT_S", 0.05)
-    assert [market.market_cache.get() for _ in range(4)] == [None] * 4
-    assert len(slow_fpl.reads) == 1
-    slow_fpl.answer.set()
-    assert market.market_cache.get() is None
-    monkeypatch.setattr(market, "RETRY_SECONDS", 0.0)
-    assert market.market_cache.get() is not None
-    assert len(slow_fpl.reads) == 2
-
-
-def test_one_attempt_means_one_request() -> None:
-    asked: list[str] = []
-
-    def refuse(request: httpx.Request) -> httpx.Response:
-        asked.append(request.url.path)
-        raise httpx.ConnectTimeout("slow")
-
-    async def read() -> None:
-        async with FplClient(Settings(), transport=httpx.MockTransport(refuse)) as client:
-            await client.bootstrap_static(retries=1)
-
-    with pytest.raises(httpx.ConnectTimeout):
-        asyncio.run(read())
-    assert len(asked) == 1
+    assert first[0] is not None and market.live_market() is first[0]
+    assert slow_fpl.reads == [1]
 
 
 @pytest.mark.db
@@ -475,7 +458,7 @@ def test_most_assists_names_everyone_level_in_fpls_live_totals(world: None, monk
         conn.execute("update players set assists = 8 where season_id = %s and id = %s", [SEASON, first])
     fake = FakeFpl()
     fake.totals = {first: {"assists": 8}, second: {"assists": 8}, third: {"assists": 7}}
-    monkeypatch.setattr(live, "client_factory", lambda settings: fake)
+    monkeypatch.setattr(fpl_feed, "client_factory", lambda settings: fake)
 
     gameweek = _set_gameweek_finished(False)
     result = _most_assists(limit=1)
@@ -501,24 +484,19 @@ def test_most_assists_names_everyone_level_in_fpls_live_totals(world: None, monk
 
 @pytest.mark.db
 def test_everyone_gets_stored_rankings_during_an_fpl_outage(
-    world: None, slow_fpl: SlowFpl, monkeypatch: pytest.MonkeyPatch
+    world: None,
+    slow_fpl: SlowFpl,
+    monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
+    all_at_once: Any,
 ) -> None:
-    monkeypatch.setattr(market, "READ_LIMIT_S", 0.5)
+    monkeypatch.setattr(market.market_cache, "limit_s", 0.5)
     _set_gameweek_finished(False)
+    request.addfinalizer(lambda: _set_gameweek_finished(True))
     args = rank_players.args_model(stat="assists")
-    results: list[ToolResult] = []
-    threads = [
-        threading.Thread(target=lambda: results.append(rank_players.handler(_ctx(), args, None))) for _ in range(6)
-    ]
-    began = time.monotonic()
-    for thread in threads:
-        thread.start()
-    for thread in threads:
-        thread.join(20)
-    assert time.monotonic() - began < 5
-    assert len(results) == 6
+    results, took = all_at_once(6, lambda: rank_players.handler(_ctx(), args, None))
+    assert took < 5
     for result in results:
         assert result.ok and result.data is not None and result.data["players"]
         assert any("not all in these figures" in note for note in result.notes)
     assert len(slow_fpl.reads) == 1
-    _set_gameweek_finished(True)

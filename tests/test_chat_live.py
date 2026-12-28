@@ -2,11 +2,9 @@
 
 import asyncio
 import os
-import socket
 import threading
 import time
-from collections.abc import Callable, Iterator
-from concurrent.futures import ThreadPoolExecutor
+from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
 
@@ -17,9 +15,9 @@ from evals.chat.world.load import load_world
 from evals.chat.world.synthetic import CAPTAIN_ID, ENTRY_ID, FROZEN_NOW, SEASON, USER_ID, squad_ids
 from psycopg.rows import dict_row
 
-from api.chat.tools import live
+from api.chat.tools import fpl_feed, live
 from fplcore.chat.types import ToolContext, ToolResult
-from fplcore.client import FplClient, FplNotFoundError
+from fplcore.client import FplNotFoundError
 from fplcore.models import LiveEvent, LiveFixture, LiveStats, PicksPayload
 from fplcore.stats.live import match_rows, player_row, provisional_bonus, squad_live, team_state
 
@@ -184,7 +182,7 @@ def _forget() -> None:
 @pytest.fixture
 def fpl(world: None, monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeFpl]:
     fake = FakeFpl()
-    monkeypatch.setattr(live, "client_factory", lambda _settings: fake)
+    monkeypatch.setattr(fpl_feed, "client_factory", lambda _settings: fake)
     _forget()
     yield fake
     _forget()
@@ -281,110 +279,11 @@ class SlowFpl(FakeFpl):
 @pytest.fixture
 def slow_fpl(monkeypatch: pytest.MonkeyPatch) -> Iterator[SlowFpl]:
     fake = SlowFpl()
-    monkeypatch.setattr(live, "client_factory", lambda _settings: fake)
+    monkeypatch.setattr(fpl_feed, "client_factory", lambda _settings: fake)
     _forget()
     yield fake
     fake.answer.set()
     _forget()
-
-
-def _all_at_once[T](count: int, work: Callable[[], T]) -> tuple[list[T], float]:
-    """Run work in count threads that start together. Returns what they got and how long it took."""
-    gate = threading.Barrier(count)
-
-    def one() -> T:
-        gate.wait(5)
-        return work()
-
-    began = time.monotonic()
-    with ThreadPoolExecutor(count) as pool:
-        results = [future.result() for future in [pool.submit(one) for _ in range(count)]]
-    return results, time.monotonic() - began
-
-
-def _feed_or_fault() -> live.Feed | str:
-    try:
-        return live.feed_cache.get(8)
-    except live.FEED_FAULTS as exc:
-        return type(exc).__name__
-
-
-def test_callers_at_the_same_moment_share_one_read(slow_fpl: SlowFpl) -> None:
-    threading.Timer(0.3, slow_fpl.answer.set).start()
-    feeds, _ = _all_at_once(8, _feed_or_fault)
-    assert isinstance(feeds[0], live.Feed)
-    assert all(feed is feeds[0] for feed in feeds)
-    assert slow_fpl.calls.count("live 8") == 1
-
-
-def test_a_slow_fpl_is_waited_for_once_and_then_remembered(
-    slow_fpl: SlowFpl, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(live, "FEED_LIMIT_S", 0.5)
-    faults, took = _all_at_once(8, _feed_or_fault)
-    assert faults == ["TimeoutError"] * 8
-    assert took < 2, "everyone waits for the same read, not one behind another"
-    began = time.monotonic()
-    assert _feed_or_fault() == "TimeoutError"
-    assert time.monotonic() - began < 0.3
-    assert slow_fpl.calls.count("live 8") == 1
-    # FPL is back, and it is asked again once the outage is old enough.
-    slow_fpl.answer.set()
-    assert _feed_or_fault() == "TimeoutError"
-    monkeypatch.setattr(live, "RETRY_SECONDS", 0.0)
-    assert isinstance(_feed_or_fault(), live.Feed)
-    assert slow_fpl.calls.count("live 8") == 2
-
-
-def test_a_late_caller_waits_only_for_what_is_left_of_the_read(
-    slow_fpl: SlowFpl, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(live, "FEED_LIMIT_S", 1.5)
-    with ThreadPoolExecutor(1) as pool:
-        first = pool.submit(_feed_or_fault)
-        time.sleep(1.0)
-        began = time.monotonic()
-        assert _feed_or_fault() == "TimeoutError"
-        assert time.monotonic() - began < 1.0
-        assert first.result() == "TimeoutError"
-    assert slow_fpl.calls.count("live 8") == 1
-
-
-def test_a_reply_that_trickles_in_is_given_up_on(monkeypatch: pytest.MonkeyPatch) -> None:
-    class Trickle(httpx.AsyncByteStream):
-        async def __aiter__(self) -> Any:
-            while True:
-                yield b" "
-                await asyncio.sleep(0.02)
-
-    transport = httpx.MockTransport(lambda _request: httpx.Response(200, stream=Trickle()))
-    monkeypatch.setattr(live, "client_factory", lambda settings: FplClient(settings, transport=transport))
-    monkeypatch.setattr(live, "FEED_LIMIT_S", 0.5)
-    _forget()
-    began = time.monotonic()
-    assert _feed_or_fault() == "TimeoutError"
-    assert time.monotonic() - began < 2
-    _forget()
-
-
-def test_a_stuck_address_lookup_does_not_hold_the_caller(monkeypatch: pytest.MonkeyPatch) -> None:
-    release = threading.Event()
-
-    def stuck(*_args: Any, **_kwargs: Any) -> Any:
-        release.wait(10)
-        raise socket.gaierror("stuck")
-
-    monkeypatch.setattr(live, "client_factory", FplClient)
-    monkeypatch.setattr(live, "FEED_LIMIT_S", 1.0)
-    monkeypatch.setattr(socket, "getaddrinfo", stuck)
-    _forget()
-    began = time.monotonic()
-    try:
-        assert _feed_or_fault() == "TimeoutError"
-        assert time.monotonic() - began < 3
-    finally:
-        release.set()
-        _forget()
 
 
 def test_slow_picks_are_given_up_on_and_not_asked_for_again(
@@ -411,10 +310,10 @@ def test_one_managers_missing_picks_do_not_hide_everyone_elses(slow_fpl: SlowFpl
 
 @pytest.mark.db
 def test_everyone_is_told_scores_are_unavailable_in_an_outage(
-    world: None, slow_fpl: SlowFpl, monkeypatch: pytest.MonkeyPatch
+    world: None, slow_fpl: SlowFpl, monkeypatch: pytest.MonkeyPatch, all_at_once: Any
 ) -> None:
-    monkeypatch.setattr(live, "FEED_LIMIT_S", 1.5)
-    results, took = _all_at_once(6, lambda: _ask(_ctx()))
+    monkeypatch.setattr(live.feed_cache, "limit_s", 1.5)
+    results, took = all_at_once(6, lambda: _ask(_ctx()))
     assert took < 5
     for result in [*results, _ask(_ctx())]:
         assert not result.ok and result.error is not None
@@ -425,9 +324,9 @@ def test_everyone_is_told_scores_are_unavailable_in_an_outage(
 
 
 @pytest.mark.db
-def test_everyone_gets_scores_from_one_read_when_fpl_is_well(world: None, slow_fpl: SlowFpl) -> None:
+def test_everyone_gets_scores_from_one_read_when_fpl_is_well(world: None, slow_fpl: SlowFpl, all_at_once: Any) -> None:
     threading.Timer(0.5, slow_fpl.answer.set).start()
-    results, _ = _all_at_once(6, lambda: _ask(_ctx()))
+    results, _ = all_at_once(6, lambda: _ask(_ctx()))
     for result in results:
         assert result.ok and result.data is not None, result.error
         assert result.data["matches"] and len(result.data["my_team"]["starters"]) == 11

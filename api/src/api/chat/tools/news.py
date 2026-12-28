@@ -23,7 +23,6 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
-from urllib.parse import urlparse
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field
@@ -31,6 +30,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from api.chat.tools.clubs import season_clubs
 from api.chat.tools.sources import RESPECTED, is_respected
 from fplcore.chat.clubs import resolve_club
+from fplcore.chat.links import host_of
 from fplcore.chat.model import _usage
 from fplcore.chat.registry import BoundTool
 from fplcore.chat.types import ToolContext, ToolResult, Usage, failure
@@ -56,6 +56,7 @@ DEADLINE_CACHE_MINUTES = 10
 EMPTY_CACHE_MINUTES = 5
 MAX_SOURCES = 5
 MAX_FACTS = 6
+NO_REPORT = "No report from a respected source turned up."
 _GAMEWEEK = re.compile(r"\b(?:GW|gameweek)\s*(\d{1,2})\b", re.IGNORECASE)
 # Held against the spend cap from the moment a search is sent. The real cost replaces it when the
 # reply lands, so a search cut off by a timeout or a closed tab is still counted.
@@ -66,8 +67,7 @@ _SPEND_LOCK = threading.Lock()
 SEARCH_SYSTEM = """\
 You research the latest English Premier League news for a Fantasy Premier League assistant.
 Search the web, then reply with JSON only, in this shape:
-{"summary": "...", "facts": [{"claim": "...", "source": "...", "date": "YYYY-MM-DD or null"}],
- "sources": [{"title": "...", "site": "example.com", "date": "YYYY-MM-DD or null"}]}
+{"summary": "...", "facts": [{"claim": "...", "source": "...", "date": "YYYY-MM-DD or null"}]}
 Rules:
 - summary: at most 120 words of plain text, newest information first, no links.
 - facts: up to 6 specific claims: injuries, fitness, suspensions, expected lineups, manager quotes,
@@ -224,56 +224,25 @@ def _ago(seconds: float) -> str:
 
 
 def _site(url: str) -> str:
+    """The site an address is on, or an empty name when it cannot be read."""
     try:
-        host = urlparse(url).hostname or ""
+        return host_of(url).removeprefix("www.")
     except ValueError:
         return ""
-    return host.removeprefix("www.")
 
 
-def _citations(message: dict[str, Any]) -> list[dict[str, Any]]:
-    """The pages the search itself says it used. One without a readable address has an empty site."""
-    found: list[dict[str, Any]] = []
+def _cited_pages(message: dict[str, Any]) -> list[dict[str, str]]:
+    """The pages the search itself says it used, once each. The model's word for a source proves nothing."""
+    pages: dict[str, dict[str, str]] = {}
     for note in message.get("annotations") or []:
         if not isinstance(note, dict) or note.get("type") != "url_citation":
             continue
         cite = note.get("url_citation")
         if not isinstance(cite, dict):
             cite = {}
-        found.append(
-            {
-                "title": str(cite.get("title") or "")[:120],
-                "site": _site(str(cite.get("url") or "")),
-                "date": None,
-            }
-        )
-    return found
-
-
-def _clean_sources(raw: Any, cited: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """The cited pages. The model's own list only adds dates and titles for sites the search cited."""
-    cited_sites = {item["site"] for item in cited}
-    sources: list[dict[str, Any]] = []
-    seen: set[str] = set()
-    for item in [*(raw if isinstance(raw, list) else []), *cited]:
-        if not isinstance(item, dict):
-            continue
-        site = str(item.get("site") or "")
-        if site.startswith("http"):
-            site = _site(site)
-        site = site.removeprefix("www.")
-        title = str(item.get("title") or "")
-        key = f"{site}|{title}".lower()
-        if site.lower() not in cited_sites or key in seen:
-            continue
-        seen.add(key)
-        date = item.get("date")
-        sources.append(
-            {"title": title, "site": site, "date": date if isinstance(date, str) else None}
-        )
-        if len(sources) >= MAX_SOURCES:
-            break
-    return sources
+        url = str(cite.get("url") or "")
+        pages.setdefault(url, {"title": str(cite.get("title") or "")[:120], "site": _site(url)})
+    return list(pages.values())
 
 
 def reported_gameweeks(summary: str, facts: list[dict[str, Any]]) -> list[dict[str, int]]:
@@ -337,15 +306,18 @@ def search(
     parsed = _parse_json_content(message.get("content"))
     summary = re.sub(r"\s+", " ", str(parsed.get("summary") or "")).strip()
     facts = _clean_facts(parsed.get("facts"))
-    cited = _citations(message)
-    sources = _clean_sources(parsed.get("sources"), cited)
-    if not cited or not all(is_respected(item["site"]) for item in cited):
-        # Not every search engine applies the list of sites, and the sources the model writes prove nothing.
-        # A claim cannot be traced to one citation, so a single unknown site drops the whole digest.
-        logger.warning("chat news digest dropped: %s", "cites an unknown site" if cited else "no citation")
-        # A blank reply stays blank, so it is not kept for the next asker.
-        summary = "No report from a respected source turned up." if summary or facts else ""
-        facts, sources = [], []
+    pages = _cited_pages(message)
+    if not pages or not all(is_respected(page["site"]) for page in pages):
+        # Not every search engine applies the list of sites. A claim cannot be traced to one citation, so a
+        # single unknown site drops the whole digest. A blank reply stays blank, so it is not kept.
+        logger.warning("chat news digest dropped: %s", "cites an unknown site" if pages else "no citation")
+        return _digest(today, NO_REPORT if summary or facts else "", [], [])
+    return _digest(today, summary, facts, pages[:MAX_SOURCES])
+
+
+def _digest(
+    today: str, summary: str, facts: list[dict[str, Any]], sources: list[dict[str, str]]
+) -> dict[str, Any]:
     return {
         "searched_on": today,
         "summary": summary,

@@ -267,7 +267,7 @@ pass as FPL data.
 |---|---|---|
 | `draft_full_squad(chip, gameweek, budget_m, keep_ids, exclude_ids)` | `api/chat/tools/draft.py`, `fplcore/squad_draft.py` | Asked for a Wildcard team, the chat advised against the chip instead. This builds a legal 15 inside the budget from every player, with the eleven, bench and captain. A used chip is planned for the next set |
 | `draft` as a kind of decision | `fplcore/chat/evidence.py` | "Build me a Wildcard team" is not "should I play it?". An answer without the team is sent back once |
-| News reads respected sites only | `api/chat/tools/sources.py` | An unknown blog once decided a Free Hit answer. The list goes to the search as `allowed_domains`, and a digest is dropped unless the search cites at least one page and every page it cites is on the list. The sources the model writes do not count. Update `CLUBS` every summer |
+| News reads respected sites only | `api/chat/tools/sources.py` | An unknown blog once decided a Free Hit answer. The list goes to the search as `allowed_domains`, and a digest is dropped unless the search cites at least one page and every page it cites is on the list. The sources shown are those citations, never a list the model writes. Update `CLUBS` every summer |
 | `club_conceded_pg` beside `club_xga_pg` | `fplcore/stats/scouting.py` | The xG figure covers the last 8 gameweeks only, and was read as the season. A defender's own goal threat now counts for him too |
 
 `tests/test_chat_answer_feedback.py` holds a test for each.

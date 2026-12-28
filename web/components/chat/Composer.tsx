@@ -53,7 +53,6 @@ export function Composer({
 
   function submit(formEvent: FormEvent) {
     formEvent.preventDefault();
-    if (busy) return;
     onSend();
   }
 
@@ -84,7 +83,7 @@ export function Composer({
           onKeyDown={(keyEvent) => {
             if (keyEvent.key === "Enter" && !keyEvent.shiftKey && !keyEvent.nativeEvent.isComposing) {
               keyEvent.preventDefault();
-              if (!busy) onSend();
+              onSend();
             }
           }}
         />
@@ -103,15 +102,22 @@ export function Composer({
               <span className="sr-only">{questionsLeft(turnsLeft)}</span>
             </span>
           ) : null}
-          <button
-            type={busy ? "button" : "submit"}
-            className={busy ? "chat-send is-stop" : "chat-send"}
-            disabled={!busy && !value.trim()}
-            aria-label={busy ? "Stop" : "Ask"}
-            onClick={busy ? onStop : undefined}
-          >
-            {busy ? <Stop size={16} weight="fill" /> : <ArrowUp size={18} weight="bold" />}
-          </button>
+          {busy ? (
+            <button type="button" className="chat-send is-stop" aria-label="Stop" onClick={onStop}>
+              <Stop size={16} weight="fill" />
+            </button>
+          ) : null}
+          {!busy || value.trim() ? (
+            <button
+              type="submit"
+              className="chat-send"
+              disabled={!value.trim()}
+              aria-label={busy ? "Add to queue" : "Ask"}
+              title={busy ? "Add to queue" : undefined}
+            >
+              <ArrowUp size={18} weight="bold" />
+            </button>
+          ) : null}
         </div>
       </div>
       <p id="chat-disclaimer" className="chat-disclaimer">

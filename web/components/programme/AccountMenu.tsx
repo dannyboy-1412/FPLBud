@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useId, useRef, useState } from "react";
 import { useFormStatus } from "react-dom";
 import { GearSix, SignOut } from "@phosphor-icons/react";
+import { clearAllQueues } from "@/lib/chat-queue";
 import { signOut } from "@/lib/server/actions";
 
 function SignOutItem() {
@@ -61,7 +62,7 @@ export function AccountMenu({ initial }: { initial: string }) {
             <GearSix size={16} weight="bold" aria-hidden="true" />
             Settings
           </Link>
-          <form action={signOut}>
+          <form action={signOut} onSubmit={clearAllQueues}>
             <SignOutItem />
           </form>
         </div>

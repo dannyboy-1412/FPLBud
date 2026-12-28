@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useSearchParams } from "next/navigation";
 import { Composer } from "@/components/chat/Composer";
 import { Conversation } from "@/components/chat/Conversation";
@@ -27,12 +27,22 @@ import {
   type StoredMessage,
   type StoredThread,
 } from "@/lib/chat";
+import {
+  adoptQueue,
+  clearQueue,
+  EMPTY_QUEUE,
+  enqueue,
+  holdQueue,
+  NEW_CHAT,
+  readQueue,
+  subscribeQueues,
+  takeQueued,
+} from "@/lib/chat-queue";
 import { applyRail, currentRail, saveRail, type Rail } from "@/lib/chat-rail";
 import { readChatThreadTitle } from "@/lib/server/actions";
 
 /** Questions typed but not sent, by chat. Opening another chat builds this screen again. */
 const drafts = new Map<string, string>();
-const NEW_CHAT = "new";
 
 type BriefingEvent = { id: number; name: string; deadline_time: string };
 
@@ -73,6 +83,15 @@ export function ChatWorkspace({
   const [collapsed, setCollapsed] = useState(false);
   const [announcement, setAnnouncement] = useState("");
   const [fresh, setFresh] = useState(false);
+  const [asks, setAsks] = useState(0);
+  /** Preferences the reader has not decided on, kept while queued questions carry on below them. */
+  const [openProposals, setOpenProposals] = useState<Proposal[]>([]);
+  const chatKey = threadId ?? NEW_CHAT;
+  const queue = useSyncExternalStore(
+    subscribeQueues,
+    () => readQueue(chatKey),
+    () => EMPTY_QUEUE,
+  );
   const abortRef = useRef<AbortController | null>(null);
   const genRef = useRef(0);
   const liveRef = useRef(live);
@@ -199,8 +218,29 @@ export function ChatWorkspace({
     };
   }, []);
 
+  // Send the next queued question once the answer before it is in. A stop or an error leaves the rest to the
+  // reader. This stays below the effect above, which claims the screen first when it picks an answer back up.
+  const flowing = threadId != null && !queue.held && !live.error;
+  const nextQueued = flowing ? queue.items[0] : undefined;
+  useEffect(() => {
+    if (busy || busyRef.current || leftEarlyRef.current || !nextQueued) return;
+    // The address names another chat, so this screen is about to be replaced.
+    if (!isOpenChat(new URL(window.location.href).searchParams.get("t"), threadId)) return;
+    const question = takeQueued(chatKey, nextQueued.id);
+    if (!question) return;
+    const { proposal } = live;
+    if (proposal) setOpenProposals((open) => [...open, proposal]);
+    void ask(question.text);
+  }, [busy, nextQueued]);
+
+  // The error itself is gone after a reload, so the hold is stored with the queue.
+  useEffect(() => {
+    if (live.error && queue.items.length > 0) holdQueue(chatKey, true);
+  }, [live.error, queue.items.length, chatKey]);
+
   function stop() {
     if (!busyRef.current) return;
+    holdQueue(chatKey, true);
     const current = liveRef.current;
     stoppingRef.current = stopAnswer(current.turnId, askedRef.current);
     leave();
@@ -231,7 +271,13 @@ export function ChatWorkspace({
     setDrawer(false);
     setThreadId(null);
     setBubbles([]);
-    setDraft(drafts.get(NEW_CHAT) ?? "");
+    setOpenProposals([]);
+    // Questions queued before their chat had an id have no chat to wait in. They go back to being typed text.
+    const unsent = readQueue(NEW_CHAT).items.map((item) => item.text);
+    clearQueue(NEW_CHAT);
+    const typed = [...unsent, drafts.get(NEW_CHAT) ?? ""].filter(Boolean).join("\n\n");
+    drafts.set(NEW_CHAT, typed);
+    setDraft(typed);
     setAnnouncement("");
     const cleared = emptyTurn();
     liveRef.current = cleared;
@@ -256,17 +302,45 @@ export function ChatWorkspace({
 
   function changeDraft(value: string) {
     setDraft(value);
-    drafts.set(threadId ?? NEW_CHAT, value);
+    drafts.set(chatKey, value);
   }
 
-  async function ask(text: string) {
+  /** A question from the reader. It waits its turn while an answer is being written. */
+  function send(text: string) {
     const question = text.trim();
-    if (!question || busyRef.current) return;
+    if (!question) return;
+    changeDraft("");
+    setAsks((count) => count + 1);
+    if (busyRef.current) {
+      enqueue(chatKey, question);
+      composerRef.current?.focus();
+      return;
+    }
+    setAnnouncement("");
+    setOpenProposals([]);
+    void ask(question);
+  }
+
+  function sendQueued(id: string) {
+    if (busyRef.current) return;
+    const question = takeQueued(chatKey, id);
+    if (!question) return;
+    setAsks((count) => count + 1);
+    void ask(question.text);
+    composerRef.current?.focus();
+  }
+
+  function removeQueued(id: string) {
+    takeQueued(chatKey, id);
+    composerRef.current?.focus();
+  }
+
+  async function ask(question: string) {
+    if (busyRef.current) return;
+    holdQueue(chatKey, false);
     const startedWithoutThread = threadId == null;
     const clientMsgId = crypto.randomUUID();
     askedRef.current = clientMsgId;
-    changeDraft("");
-    setAnnouncement("");
     setBubbles((existing) => [...existing, userBubble(question)]);
     const cleared = emptyTurn();
     liveRef.current = cleared;
@@ -370,6 +444,7 @@ export function ChatWorkspace({
       // Anything typed since the question was sent belongs to the chat it started.
       drafts.set(id, drafts.get(NEW_CHAT) ?? "");
       drafts.delete(NEW_CHAT);
+      adoptQueue(id);
     }
     const existing = notebook.find((item) => item.id === id);
     const seed = question.slice(0, 60);
@@ -414,7 +489,10 @@ export function ChatWorkspace({
 
   function retry() {
     const last = [...bubbles].reverse().find((message) => message.role === "user");
-    if (last) void ask(last.text);
+    if (!last || busyRef.current) return;
+    setAsks((count) => count + 1);
+    setAnnouncement("");
+    void ask(last.text);
   }
 
   function closeDrawer() {
@@ -435,6 +513,7 @@ export function ChatWorkspace({
 
   function onDeleted(id: string) {
     drafts.delete(id);
+    clearQueue(id);
     setNotebook((current) => current.filter((item) => item.id !== id));
     if (id === threadId) startFresh();
     else if (drawer) closeDrawer();
@@ -445,7 +524,7 @@ export function ChatWorkspace({
   const title = threadTitle(notebook.find((item) => item.id === threadId)?.title?.trim() || asked, "New chat");
   const turnsLeft = live.turnsLeft ?? usage?.turns_left ?? null;
   const showLive = busy || Boolean(live.draft) || Boolean(live.error);
-  const empty = bubbles.length === 0 && !showLive;
+  const empty = bubbles.length === 0 && queue.items.length === 0 && !showLive;
   const showRail = notebook.length > 0;
   const canStart = threadId != null || bubbles.length > 0;
 
@@ -481,11 +560,17 @@ export function ChatWorkspace({
           title={title}
           bubbles={bubbles}
           live={live}
+          proposals={live.proposal ? [...openProposals, live.proposal] : openProposals}
+          queued={queue.items}
+          paused={!busy && !flowing}
+          asks={asks}
           busy={busy}
           event={event}
           missing={missing && !fresh}
           teamPromise={teamPromise}
           onRetry={retry}
+          onSendQueued={sendQueued}
+          onRemoveQueued={removeQueued}
           onOpenNotebook={narrow && showRail ? () => setDrawer(true) : null}
           onNew={narrow && canStart ? startFresh : null}
         />
@@ -497,10 +582,10 @@ export function ChatWorkspace({
           event={event}
           teamPromise={teamPromise}
           onChange={changeDraft}
-          onSend={() => void ask(draft)}
+          onSend={() => send(draft)}
           onStop={stop}
         />
-        {empty ? <PromptChips teamPromise={teamPromise} onAsk={(question) => void ask(question)} /> : null}
+        {empty ? <PromptChips teamPromise={teamPromise} onAsk={send} /> : null}
       </div>
       <div className="sr-only" aria-live="polite">
         {announcement}
@@ -550,6 +635,8 @@ function rememberThread(id: string) {
   // Next only learns about the new address when the state passed in is not its own.
   window.history.replaceState(null, "", `${url.pathname}${url.search}`);
 }
+
+type Proposal = NonNullable<LiveTurn["proposal"]>;
 
 type Watching = { gen: number; controller: AbortController; current: () => boolean };
 

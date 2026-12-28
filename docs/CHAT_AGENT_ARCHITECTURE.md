@@ -123,7 +123,7 @@ trusted, so rule cards arrive whole.
 
 | Tool | Where | What it does |
 |---|---|---|
-| `get_live_gameweek(player_ids)` | `api/chat/tools/live.py`, `fplcore/stats/live.py` | Scores and points so far, from FPL's live feed. One copy of the feed is kept for 60 seconds per process. FPL adds bonus only when a match ends, so before that it is worked out from the bonus points system. These are points already scored, never a forecast |
+| `get_live_gameweek(player_ids)` | `api/chat/tools/live.py`, `fplcore/stats/live.py` | Scores and points so far, from FPL's live feed. One copy of the feed is kept for 60 seconds per process. Everyone who asks at once shares one read of at most 6 seconds, and a failed one is remembered for 20. FPL adds bonus only when a match ends, so before that it is worked out from the bonus points system. These are points already scored, never a forecast |
 | `show_chart(kind, player_ids, teams, gameweeks)` | `api/chat/tools/chart.py`, `web/components/chat/AnswerChart.tsx` | A line per player, or a fixture grid, under the answer. The model picks what to show and the server reads the figures, so a chart cannot hold an invented number. Only finished gameweeks are drawn. Counts such as "gameweeks with 6 or more" come with the result, because the model miscounted them |
 | `search_past_chats(query, days)` | `api/chat/tools/past_chats.py` | Full-text search over this user's other chats. The user id comes from the session, never from the model |
 | `read_link(link, about)` | `api/chat/tools/link.py`, `fplcore/chat/links.py` | Opens a page the user pasted and returns a digest. Off with `CHAT_WEB_SEARCH_ENABLED=false` |

@@ -90,6 +90,13 @@ def coverage_cases() -> list[dict[str, Any]]:
             "no_forecast": True,
         },
         {
+            "id": "find-a-replacement",
+            "question": "Help me find a good replacement for Cucurella",
+            "tools_all": ["scout_targets"],
+            "opening_forbidden": ["keep", "hold", "roll", "save", "don't sell", "stick with"],
+            "no_forecast": True,
+        },
+        {
             "id": "chip-week",
             "question": "Which week should I play my wildcard?",
             "tools_all": ["scout_my_squad", "get_fixtures"],
@@ -184,6 +191,10 @@ def coverage_problems(
     options = case.get("contains_any") or []
     if options and not any(option.casefold() in folded for option in options):
         found.append("missing " + " or ".join(options))
+    opening = re.split(r"[.!?;\n]", re.sub(r"\[\[p:\d+\|([^\]]+)\]\]", r"\1", folded).strip(), maxsplit=1)[0]
+    for banned in case.get("opening_forbidden", []):
+        if re.search(rf"\b{re.escape(banned)}\b", opening):
+            found.append(f"opened with {banned!r}")
     if case.get("no_forecast") and states_a_forecast(plain):
         found.append("stated a points forecast")
     if case.get("check_scores"):

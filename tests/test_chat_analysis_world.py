@@ -185,6 +185,7 @@ def test_scouting_tools_read_the_squad_and_the_market(monkeypatch: pytest.Monkey
         seller = next(card for card in squad.data["players"] if card["pos"] == "MID")
         targets = scout_targets.handler(ctx, TargetArgs(position="MID"), conn)
         named = scout_targets.handler(ctx, TargetArgs(position="MID", player_ids=[seller["id"]]), conn)
+        swap = scout_targets.handler(ctx, TargetArgs(position="MID", replacing_id=seller["id"]), conn)
         captain = get_captain_options.handler(ctx, NoArgs(), conn)
         lineup = get_best_lineup.handler(ctx, NoArgs(), conn)
         assert targets.ok, targets.error
@@ -203,6 +204,11 @@ def test_scouting_tools_read_the_squad_and_the_market(monkeypatch: pytest.Monkey
     owned = {card["id"] for card in squad.data["players"]}
     assert targets.data["players"] and not owned & {card["id"] for card in targets.data["players"]}
     assert [card["id"] for card in named.data["players"]] == [seller["id"]]
+    assert swap.ok, swap.error
+    assert swap.data["replacing"]["id"] == seller["id"] and swap.data["replacing"]["sell_m"] == seller["sell_m"]
+    options = [*swap.data["same_club"], *swap.data["players"]]
+    assert options and not owned & {card["id"] for card in options}
+    assert all(card["price_m"] <= swap.data["budget_m"] for card in options)
     assert captain.ok and any(card["in_squad"] for card in captain.data["candidates"])
     assert {card["pos"] for card in captain.data["candidates"] if card["in_squad"]} <= {"MID", "FWD"}
     assert lineup.ok, lineup.error

@@ -28,6 +28,10 @@ STRONG_RANK = 6
 WEAK_RANK = 15
 NAILED_MINUTES = 80
 MIN_POOL_MINUTES = 450
+# An hour earns the full appearance points and the clean sheet.
+FULL_APPEARANCE = 60
+# A match with this many points or fewer counts as a blank.
+BLANK_POINTS = 3
 
 
 @dataclass(frozen=True)
@@ -124,6 +128,41 @@ def minutes_line(
     return [played.get(gw, 0) for gw in rounds if gw in played or gw in club_rounds]
 
 
+def plays_regularly(minutes: list[int]) -> bool:
+    """Whether he lasted an hour in at least two of every three recent gameweeks.
+
+    An average would let two full matches hide four short ones.
+    """
+    full = sum(value >= FULL_APPEARANCE for value in minutes)
+    return bool(minutes) and full * 3 >= len(minutes) * 2
+
+
+def blanks_running(rows: list[dict[str, Any]]) -> int:
+    """How many matches in a row, up to the latest, he has played in without a return."""
+    count = 0
+    for row in rows:
+        if int(row.get("minutes") or 0) == 0:
+            continue
+        if int(row.get("total_points") or 0) > BLANK_POINTS:
+            break
+        count += 1
+    return count
+
+
+def price_standing(player: dict[str, Any], players: list[dict[str, Any]]) -> dict[str, Any]:
+    """Where his price sits in his position, and the gap to the next one down when he is the dearest."""
+    others = [
+        int(row["now_cost"])
+        for row in players
+        if row["position_id"] == player["position_id"] and row["id"] != player["id"]
+    ]
+    cost = int(player["now_cost"])
+    standing: dict[str, Any] = {"price_rank_in_position": 1 + sum(other > cost for other in others)}
+    if others and cost > max(others):
+        standing["dearer_than_next_by_m"] = round((cost - max(others)) / 10, 1)
+    return standing
+
+
 def evidence_card(
     player: dict[str, Any],
     recent_rows: list[dict[str, Any]],
@@ -207,7 +246,7 @@ def signals(
         if player.get("penalties_order") == 1:
             found.append("on_penalties")
     last = [int(row.get("total_points") or 0) for row in recent_rows[:4]]
-    if len(last) == 4 and max(last) <= 3:
+    if len(last) == 4 and max(last) <= BLANK_POINTS:
         found.append("four_blanks_running")
     window = [match["read"] for line in fixtures[:3] for match in line["matches"]]
     if window.count("good") >= 2:

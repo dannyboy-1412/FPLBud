@@ -38,16 +38,24 @@ from fplcore.stats.analysis import HAUL_POINTS
 from fplcore.stats.scouting import (
     RECENT_ROUNDS,
     ClubStrength,
+    blanks_running,
     club_strengths,
     evidence_card,
     fixture_lines,
     minutes_line,
+    plays_regularly,
+    price_standing,
     shortlist,
 )
 from fplcore.stats.teams import form_line, team_matches, xg_lines
 from fplcore.team_import import TeamSnapshot
 
 FIXTURE_WINDOW = 4
+SHORTLIST_SIZE = 6
+SAME_CLUB_SIZE = 3
+CLUB_LIMIT = 3
+# A replacement has to be likely to play the next match.
+FIT_ENOUGH = 75
 CARD_NOTE = (
     "last_mins and last_pts are newest first. xgi90 is the season rate, xgi90_recent the last "
     f"{RECENT_ROUNDS} gameweeks. hauls_season counts matches with 10 or more points. fixtures.read rates the opponent for that position from its recent xG, not the FDR. "
@@ -187,6 +195,28 @@ class TargetArgs(BaseModel):
     max_price_m: float | None = Field(default=None, ge=3.5, le=20)
     max_ownership: float | None = Field(default=None, ge=0, le=100)
     player_ids: list[int] | None = Field(default=None, max_length=6)
+    replacing_id: int | None = None
+
+
+@dataclass
+class Sale:
+    """The player going out, and what selling him leaves to spend."""
+
+    player: dict[str, Any]
+    sell: int
+    budget: int
+
+
+def _sale(board: ScoutBoard, snapshot: TeamSnapshot | None, player_id: int) -> Sale | None:
+    player = board.players.get(player_id)
+    if player is None:
+        return None
+    sell, bank = int(player["now_cost"]), 0
+    if snapshot is not None:
+        bank = int(snapshot.bank)
+        prices = {int(key): int(value) for key, value in snapshot.selling_prices.items()}
+        sell = prices.get(player_id, sell)
+    return Sale(player, sell, sell + bank)
 
 
 def _targets_run(ctx: ToolContext, args: BaseModel, conn: Any) -> ToolResult:
@@ -197,6 +227,11 @@ def _targets_run(ctx: ToolContext, args: BaseModel, conn: Any) -> ToolResult:
     board = load_board(conn, season)
     snapshot = user_snapshot(ctx, conn)
     owned = {int(pick["element"]) for pick in snapshot.picks} if snapshot is not None else set()
+    if parsed.replacing_id is not None:
+        sale = _sale(board, snapshot, parsed.replacing_id)
+        if sale is None:
+            return failure("NOT_FOUND", "replacing_id is not a player.", hint="Use resolve_players.")
+        return _replacements(ctx, conn, board, parsed, owned, sale)
     position = POSITION_IDS[parsed.position]
     leads: dict[int, list[str]] = {}
     if parsed.player_ids:
@@ -218,21 +253,18 @@ def _targets_run(ctx: ToolContext, args: BaseModel, conn: Any) -> ToolResult:
             player_window_totals(conn, season, RECENT_ROUNDS),
             board.clubs,
             {int(row["id"]): board.fixture_lines(row) for row in pool},
-            limit=6,
+            limit=SHORTLIST_SIZE,
         )
         leads = {int(item.player["id"]): item.leads_on for item in ranked}
         chosen = list(leads)
     cards = cards_for(conn, board, chosen)
-    clubs: dict[int, int] = {}
-    for player_id in owned & set(board.players):
-        team = int(board.players[player_id]["team_id"])
-        clubs[team] = clubs.get(team, 0) + 1
+    clubs = _club_counts(board, owned)
     players = []
     for player_id in chosen:
         card = cards[player_id]
         if player_id in leads:
             card["leads_on"] = leads[player_id]
-        if clubs.get(int(board.players[player_id]["team_id"]), 0) >= 3:
+        if clubs.get(int(board.players[player_id]["team_id"]), 0) >= CLUB_LIMIT:
             card["club_limit"] = "You already own three from this club."
         players.append(card)
     return ok(
@@ -243,6 +275,104 @@ def _targets_run(ctx: ToolContext, args: BaseModel, conn: Any) -> ToolResult:
             CARD_NOTE,
             "Ordered by average rank across points per game, form, minutes, fixtures and chances. "
             "leads_on names where he is top five in the filter.",
+        ],
+    )
+
+
+def _club_counts(board: ScoutBoard, owned: set[int]) -> dict[int, int]:
+    clubs: dict[int, int] = {}
+    for player_id in owned & set(board.players):
+        team = int(board.players[player_id]["team_id"])
+        clubs[team] = clubs.get(team, 0) + 1
+    return clubs
+
+
+def _replacements(
+    ctx: ToolContext, conn: Any, board: ScoutBoard, parsed: TargetArgs, owned: set[int], sale: Sale
+) -> ToolResult:
+    """Who could take one player's place: regulars from any club, and the best of his own club.
+
+    Everyone listed can be bought once he is sold. His place at his club is free, so a team-mate fits.
+    """
+    out_id, position, team = (int(sale.player[key]) for key in ("id", "position_id", "team_id"))
+    budget = sale.budget
+    if parsed.max_price_m is not None:
+        budget = min(budget, round(parsed.max_price_m * 10))
+    clubs = _club_counts(board, owned - {out_id})
+
+    def fit(row: dict[str, Any]) -> bool:
+        chance = row.get("chance_of_playing_next_round")
+        return row.get("status") in {"a", "d"} and (chance is None or int(chance) >= FIT_ENOUGH)
+
+    pool = [
+        row
+        for row in board.players.values()
+        if int(row["position_id"]) == position
+        and int(row["id"]) not in owned | {out_id}
+        and int(row["now_cost"]) <= budget
+        and (parsed.max_ownership is None or float(row["selected_by_percent"] or 0) <= parsed.max_ownership)
+        and clubs.get(int(row["team_id"]), 0) < CLUB_LIMIT
+        and fit(row)
+    ]
+    matches = recent_match_rows(conn, board.season, [out_id, *(int(row["id"]) for row in pool)], board.rounds)
+    minutes = {
+        int(row["id"]): minutes_line(
+            matches.get(int(row["id"]), []), board.rounds, board.club_rounds.get(int(row["team_id"]), set())
+        )
+        for row in pool
+    }
+    regulars = [row for row in pool if plays_regularly(minutes[int(row["id"])])]
+    # Early in a season, or on a tight budget, there may be none. The best of the rest beats an empty list.
+    ranked = shortlist(
+        regulars or pool,
+        player_window_totals(conn, board.season, RECENT_ROUNDS),
+        board.clubs,
+        {int(row["id"]): board.fixture_lines(row) for row in pool},
+        limit=SHORTLIST_SIZE,
+    )
+    leads = {int(item.player["id"]): item.leads_on for item in ranked}
+    mates = sorted(
+        (row for row in pool if int(row["team_id"]) == team and any(minutes[int(row["id"])])),
+        key=lambda row: (
+            not plays_regularly(minutes[int(row["id"])]),
+            -sum(minutes[int(row["id"])]),
+            int(row["id"]),
+        ),
+    )[:SAME_CLUB_SIZE]
+    mate_ids = [int(row["id"]) for row in mates]
+    cards = cards_for(conn, board, [out_id, *dict.fromkeys([*leads, *mate_ids])])
+
+    def option(player_id: int) -> dict[str, Any]:
+        row = board.players[player_id]
+        card = cards[player_id]
+        card["frees_m"] = pounds(sale.sell - int(row["now_cost"]))
+        card["plays_regularly"] = plays_regularly(minutes[player_id])
+        if player_id in leads:
+            card["leads_on"] = leads[player_id]
+        return card
+
+    outgoing = cards[out_id]
+    outgoing.update(price_standing(sale.player, list(board.players.values())))
+    outgoing["sell_m"] = pounds(sale.sell)
+    outgoing["blanks_running"] = blanks_running(matches.get(out_id, []))
+    return ok(
+        {
+            "position": outgoing["pos"],
+            "replacing": outgoing,
+            "budget_m": pounds(budget),
+            # A team-mate good enough for the shortlist is listed once, with his club.
+            "same_club": [option(player_id) for player_id in mate_ids],
+            "players": [option(player_id) for player_id in leads if player_id not in mate_ids],
+        },
+        as_of=lookup_as_of(conn),
+        data_version=ctx.data_version,
+        notes=[
+            CARD_NOTE,
+            "Every option fits the budget and the three-per-club limit once he is sold. frees_m is the money left over from the sale.",
+            "players has the best average rank first, and only regulars when there are any. same_club is his own team-mates. "
+            f"plays_regularly means he lasted an hour in at least two thirds of the last {RECENT_ROUNDS} gameweeks. "
+            "When it is false he is a rotation risk, so say so.",
+            "blanks_running counts his latest matches in a row with 3 points or fewer.",
         ],
     )
 
@@ -268,10 +398,11 @@ scout_targets = BoundTool(
         "Players to bring in at one position, with the same evidence as scout_my_squad. Ranked across several "
         "measures, and leads_on says where each stands out. Set max_price_m to the selling "
         "price plus the bank. max_ownership finds differentials. Pass player_ids to get the evidence for named "
-        "players instead of a shortlist."
+        "players instead of a shortlist. Pass replacing_id when the user asks who could replace one player: it works out the budget, "
+        "and returns his own evidence, team-mates who could take his place, and regular starters from other clubs."
     ),
     args_model=TargetArgs,
     handler=_targets_run,
     timeout_s=15.0,
-    result_token_cap=4000,
+    result_token_cap=6000,
 )

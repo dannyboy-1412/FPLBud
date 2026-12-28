@@ -228,6 +228,12 @@ has to survive: footballing reasons, the best counter-argument, both goalkeepers
 If the model still skips the reads it gets one more reminder. The held draft is sent if the review fails, returns
 nothing, or there are under 40 seconds left. `ChatCfg.review_advice` turns it off.
 
+**Replacements.** "Find me a replacement for Gabriel" used to be reviewed as "should I sell Gabriel?", and the answer
+came back as "keep him". It is now its own kind of decision (`asks_for_a_replacement`). `scout_targets` takes
+`replacing_id`: it works out the budget, frees his place under the three-per-club limit, and returns his own evidence
+(price rank, matches in a row without a return), up to three team-mates, and regular starters from other clubs. The
+answer opens with a player to buy. A case for keeping him goes at the end.
+
 **Other fixes from the same traces.** Earlier lookups still in the thread count as sources (`earlier_evidence`).
 Earlier answers do not. Figures inside an evidence sentence can be quoted, figures from a web page cannot
 pass as FPL data.

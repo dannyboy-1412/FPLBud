@@ -15,13 +15,13 @@ from typing import Literal
 from fplcore.chat.types import ToolCall, ToolResult
 from fplcore.constants import MAX_FREE_TRANSFERS
 
-Decision = Literal["draft", "transfers", "captain", "chips", "squad", "player"]
-Lens = Literal["whole_team", "minutes", "chances", "opponents", "calendar", "news"]
+Decision = Literal["draft", "replacement", "transfers", "captain", "chips", "squad", "player"]
+Lens = Literal["whole_team", "options", "minutes", "chances", "opponents", "calendar", "news"]
 
 REVIEW_MARK = "[REVIEW BEFORE SENDING]"
 
 # When a turn touches more than one kind, the first one here decides the questions it must survive.
-_PRIORITY: tuple[Decision, ...] = ("draft", "chips", "transfers", "captain", "squad", "player")
+_PRIORITY: tuple[Decision, ...] = ("draft", "replacement", "chips", "transfers", "captain", "squad", "player")
 _DECISION_TOOLS: dict[str, Decision] = {
     "draft_full_squad": "draft",
     "evaluate_transfers": "transfers",
@@ -44,7 +44,7 @@ _VERDICT_TOOLS = frozenset({"analyse_player", "compare_players"})
 _PLAYING = frozenset[Lens]({"minutes", "chances", "opponents"})
 _LENSES: dict[str, frozenset[Lens]] = {
     "scout_my_squad": _PLAYING,
-    "scout_targets": _PLAYING,
+    "scout_targets": _PLAYING | {"options"},
     "draft_full_squad": _PLAYING | {"whole_team", "calendar"},
     "get_captain_options": _PLAYING,
     "analyse_player": _PLAYING,
@@ -60,6 +60,7 @@ _LENSES: dict[str, frozenset[Lens]] = {
 }
 _NEEDED: dict[Decision, tuple[Lens, ...]] = {
     "draft": ("whole_team", "news"),
+    "replacement": ("options", "news"),
     "transfers": ("minutes", "chances", "opponents", "news"),
     "captain": ("minutes", "chances", "opponents", "news"),
     "chips": ("minutes", "chances", "opponents", "calendar", "news"),
@@ -68,6 +69,7 @@ _NEEDED: dict[Decision, tuple[Lens, ...]] = {
 }
 _SOURCE: dict[Decision, str] = {
     "draft": "Use draft_full_squad.",
+    "replacement": "Use scout_targets with replacing_id.",
     "transfers": "Use scout_my_squad for the squad and scout_targets for who could come in.",
     "captain": "Use get_captain_options.",
     "chips": "Use scout_my_squad.",
@@ -76,6 +78,10 @@ _SOURCE: dict[Decision, str] = {
 }
 _GAPS: dict[Lens, str] = {
     "whole_team": "The team: you have not built the 15 they asked for. Use draft_full_squad.",
+    "options": (
+        "Options: you have not looked up who could come in. Use scout_targets with replacing_id set to the player "
+        "going out."
+    ),
     "minutes": "Minutes and role: you have not checked who is nailed and who is being rotated.",
     "chances": "Chances: you have not checked xG, xA, set pieces or finishing against xG.",
     "opponents": "Opponents: you have not checked how good the next opponents really are.",
@@ -108,6 +114,18 @@ _CHALLENGES: dict[Decision, tuple[str, ...]] = {
         "Does the squad match the last draft_full_squad result exactly? If you want a different player, call it again.",
         "Is anyone in it injured, suspended or about to lose his place? Call it again without him.",
         "Have you said why the four or five most important picks are in, on minutes, chances and opponents?",
+    ),
+    "replacement": (
+        "They asked who could come in. Does the answer open with the player you would buy, then give two to four more "
+        "real options? Keeping him or rolling the transfer is never the opening line. If you would hold, that is one or "
+        "two sentences at the end.",
+        "Have you covered his own club? Name the team-mate worth buying, or say in one line that none of them plays "
+        "regularly.",
+        "Does each option have his price, his minutes and the reason he is on the list? Name the rotation risks.",
+        "Have you made the honest case for the move: what the player going out costs, how long he has gone without a "
+        "return, and what the money saved is worth?",
+        _REASON,
+        _ONE_HAUL,
     ),
     "transfers": (
         _REASON,
@@ -210,6 +228,50 @@ def asks_for_a_team(question: str) -> bool:
     return bool(_WANTS_TEAM.search(question)) and not _ABOUT_A_TEAM.match(question)
 
 
+# Clear requests for a name to buy in a player's place, such as "find me a replacement for Gabriel". The list is
+# short on purpose. A question it misses is still answered as a transfer or player question, as it always was.
+_WANTS_REPLACEMENT = re.compile(
+    r"\b(?:replacements?|alternatives?) (?:for|to)\b"
+    r"|\b(?:find|suggest|recommend|give|show|need|want|looking for)\b.{0,40}\breplacements?\b"
+    r"|^\W*[\w'’.-]+(?: [\w'’.-]+){0,2} replacements?\W*$"
+    r"|\bwho (?:should|can|could|do|would) (?:i|we) (?:replace|swap)\b"
+    r"|\bwho (?:should|can|could|would) replace\b"
+    r"|\bwho (?:should|can|could|do|would) (?:i|we) (?:get|buy|bring in|sign|transfer in)\b.{0,40}\b(?:instead of|in place of)\b"
+    r"|\bhow (?:do|should|can|would) (?:i|we) replace\b"
+    r"|\b(?:replace|swap|sell)\b.{0,40}\b(?:with|for) whom?\b"
+    r"|\b(?:want to|like to|need to|looking to|help me) replace\b(?!.* with (?!some|another|a ))",
+    re.IGNORECASE,
+)
+_ABOUT_A_REPLACEMENT = re.compile(
+    r"^\W*(?:(?:hi|hey|hello|so|and|but|ok|okay)\W+)*(?:should (?:i|we)|would|do (?:you think|i need|we need)|does|did|was|were"
+    r"|why|how (?:many|much|long|often|does|did)|when|(?:is|are)(?! there))\b",
+    re.IGNORECASE,
+)
+# Whether to sell him at all, wherever it comes in the message. "Who should I replace him with?" is not that.
+_WHETHER_TO_SELL = re.compile(
+    r"(?<!who )(?<!whom )(?<!how )\b(?:(?:should|shall|can|could|do|would) (?:i|we)|(?:i|we) should) "
+    r"(?:just |really |now )?(?:sell|replace|swap|ship|drop|keep|hold|get rid)\b|\bor (?:not|(?:just )?(?:keep|hold|stick))\b",
+    re.IGNORECASE,
+)
+# The armband, a chip, a hit, the eleven and a verdict on the squad each have their own questions to answer.
+_NOT_A_PURCHASE = re.compile(
+    r"\b(?:captain\w*|skipper|armband|band|vice|tc|wild\s?card|wc|free\s?hit|fh|bench boost|bb|chips?|line-?up)\b"
+    r"|\b(?:rate|review|check|analyse|analyze) (?:my|this|the) (?:team|squad|side|draft)\b"
+    r"|\balternatives? to (?:taking |using |doing )?(?:a |an |the |another )?(?:-?\d+|(?:points? )?hits?|roll\w*|transfers?)\b",
+    re.IGNORECASE,
+)
+
+
+def asks_for_a_replacement(question: str) -> bool:
+    """Whether the words ask who to buy in a player's place, and not whether to sell him."""
+    if _WHETHER_TO_SELL.search(question) or _NOT_A_PURCHASE.search(question):
+        return False
+    return any(
+        _WANTS_REPLACEMENT.search(clause) and not _ABOUT_A_REPLACEMENT.match(clause)
+        for clause in re.split(r"[.?!;,\n]+\s*", question)
+    )
+
+
 def asks_for_advice(question: str) -> bool:
     """Whether the words ask for a judgement and not a fact."""
     return bool(_STRONG.search(question)) or (bool(_ADVICE.search(question)) and not _FACT.match(question))
@@ -231,6 +293,9 @@ def decision_kind(
     calls = list(ran)
     if asks_for_a_team(question):
         return "draft"
+    # Without a player going out there is nobody to replace: "I need replacements" is a question about the squad.
+    if (names_player or re.search(r"\b(?:him|her)\b", question, re.IGNORECASE)) and asks_for_a_replacement(question):
+        return "replacement"
     advice = asks_for_advice(question)
     fact = not advice and bool(_FACT.match(question))
     found: set[Decision] = set()

@@ -4,8 +4,17 @@ description: Transfers, hits, rolling a free transfer, "X for Y", who to sell or
 ---
 # Transfers, hits and rolls
 
+## Asked to replace one player
+"Find me a replacement for X" or "who should replace X". The manager has decided to look, so do not reopen that.
+- scout_targets(position, replacing_id) with X's id, and search_news on the player you pick. No squad review is needed.
+- Open with your pick, then give two to four more. Read same_club first: a team-mate shares the defence or attack the
+  manager is paying for, usually for less. If plays_regularly is false for all of them, say so and move on.
+- A defender or goalkeeper never wears the armband, so a high price has to pay for itself. When X is the dearest in his
+  position and blanks_running is 3 or more, say so, and say what frees_m could do elsewhere.
+- If you would keep X, that is one or two sentences at the end.
+
 ## Method
-Work in this order.
+For everything else, work in this order.
 
 1. **Diagnose the squad.** Go through the starters and sort them:
    - Sell now: out injured, suspended, or has lost his place (losing_minutes).
@@ -53,5 +62,5 @@ Price changes break ties and nothing more. Selling prices can be below current p
 - analyse_player(player_id) when one buy is a big or long commitment.
 
 ## Answer
-The moves and how many transfers you keep. Any free lineup fix. For each move: why he goes, why this replacement. Then the
+For a replacement, the list described above. Otherwise the moves and how many transfers you keep. Any free lineup fix. For each move: why he goes, why this replacement. Then the
 tempting sale you would not make. Then what the kept transfers are for. Then the risk and what would change it.

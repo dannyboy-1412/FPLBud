@@ -80,11 +80,17 @@ def chips_available_this_half(
     used: list[ChipUsed],
     current_event: int,
 ) -> list[dict[str, Any]]:
-    used_names = {CHIP_CANONICAL.get(c.name.lower(), c.name.lower()) for c in used if c.event <= current_event}
+    """The chips that can be played at the deadline after `current_event`. Each half of the season has its own set."""
+    next_event = current_event + 1
     available: list[dict[str, Any]] = []
     for window in windows:
         name = CHIP_CANONICAL.get(window.name.lower(), window.name.lower())
-        if window.start_event <= current_event <= window.stop_event and name not in used_names:
+        played = any(
+            CHIP_CANONICAL.get(chip.name.lower(), chip.name.lower()) == name
+            and window.start_event <= chip.event <= window.stop_event
+            for chip in used
+        )
+        if window.start_event <= next_event <= window.stop_event and not played:
             available.append({"name": name, "stop_event": window.stop_event, "start_event": window.start_event})
     return available
 

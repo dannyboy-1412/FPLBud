@@ -13,6 +13,7 @@ from evals.chat.world.load import load_world
 from evals.chat.world.synthetic import ENTRY_ID, FROZEN_NOW, SEASON, USER_ID
 from psycopg.rows import dict_row
 
+from api.chat.context import used_chip_names
 from api.chat.tools import draft as draft_tool
 from api.chat.tools import news
 from api.chat.tools.draft import _start, draft_full_squad
@@ -134,6 +135,11 @@ def test_a_used_wildcard_is_built_for_the_next_one() -> None:
     assert _start(None, _snapshot(19, []), "wildcard", 20) == (20, [])
     late, notes = _start(None, _snapshot(25, []), "wildcard", 26)
     assert late == 26 and "already played" in notes[0]
+
+
+def test_a_used_chip_is_named_with_its_gameweek() -> None:
+    assert used_chip_names([{"name": "freehit", "event": 10}, "bboost", {"event": 3}]) == ["freehit (GW 10)", "bboost"]
+    assert used_chip_names(None) == []
 
 
 @pytest.fixture

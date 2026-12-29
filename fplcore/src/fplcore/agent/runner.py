@@ -182,7 +182,6 @@ async def run_claimed(
         team_snapshot = apply_overrides(snapshot_from_row(snapshot_row), snapshot_row.get("overrides"))
         next_gw = next_gw_id(conn, team_snapshot.season_id)
         weights = dict(run["weights"] or {})
-        unlimited = (team_snapshot.active_chip or "") in {"wildcard", "freehit"}
         results: dict[str, HorizonResult] = {}
         stages = [("horizon_1", 1, 25), ("horizon_3", 3, 50), ("horizon_5", 5, 75)]
         projections_h5 = project_players(
@@ -203,7 +202,7 @@ async def run_claimed(
                 bank=int(snapshot["bank"]),
                 free_transfers=int(snapshot["free_transfers"]),
                 horizon=horizon,
-                unlimited_transfers=unlimited,
+                unlimited_transfers=team_snapshot.unlimited_transfers,
             )
             update_progress(conn, run, stage="chips", progress=progress + 5)
             conn.commit()

@@ -358,3 +358,5 @@ class MergedEntry(FplModel):
     picks: PicksPayload
     history: EntryHistory
     transfers: list[TransferRow] = Field(default_factory=list)
+    # After a Free Hit: the squad FPL put back, which the next deadline starts from. `picks` stays the Free Hit team.
+    returned_picks: PicksPayload | None = None

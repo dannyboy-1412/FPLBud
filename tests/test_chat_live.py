@@ -218,6 +218,23 @@ def test_the_users_own_team_is_read_live(fpl: FakeFpl) -> None:
 
 
 @pytest.mark.db
+def test_a_free_hit_team_is_the_one_scoring(fpl: FakeFpl, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The saved squad is the one FPL put back. The Free Hit team still scores this gameweek's points."""
+    with _open() as conn:
+        outsider = conn.execute("select id from players where id <> all(%s) limit 1", [squad_ids()]).fetchone()["id"]
+    team = [outsider, *squad_ids()[1:]]
+
+    async def entry_picks(_entry_id: int, event: int) -> PicksPayload:
+        return _picks(team, captain=team[1], chip="freehit") if event == 8 else _picks(squad_ids(), captain=team[1])
+
+    monkeypatch.setattr(fpl, "entry_picks", entry_picks)
+    result = _ask(_ctx())
+    assert result.ok and result.data is not None, result.error
+    assert result.data["my_team"]["chip"] == "freehit"
+    assert result.data["my_team"]["starters"][0]["id"] == outsider
+
+
+@pytest.mark.db
 def test_the_feed_is_shared_for_a_minute(fpl: FakeFpl) -> None:
     _ask(_ctx())
     _ask(_ctx())

@@ -362,6 +362,7 @@ class ContextView:
     snapshot_id: int | None = None
     lineup_source: str = "published"
     lineup_gw: int | None = None
+    after_free_hit: bool = False
     bank_m: float | None = None
     free_transfers: int | None = None
     chips_available: list[str] = field(default_factory=list)
@@ -421,8 +422,13 @@ def _hours(hours: float | None) -> str:
 
 def _lineup_origin(view: ContextView) -> str:
     if view.lineup_source == "published":
+        picks = (
+            f"the squad FPL put back after the GW {view.snapshot_gw} Free Hit"
+            if view.after_free_hit
+            else f"published GW {view.snapshot_gw} picks"
+        )
         return (
-            f"published GW {view.snapshot_gw} picks, fetched {view.snapshot_fetched_at}; "
+            f"{picks}, fetched {view.snapshot_fetched_at}; "
             "transfers for a later deadline are hidden, and so are lineup and captain changes"
         )
     how = "sent from their FPL page" if view.lineup_source == "fpl" else "edited in FPLBud"

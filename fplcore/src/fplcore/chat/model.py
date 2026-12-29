@@ -172,12 +172,14 @@ class OpenAICompatClient:
         transport: httpx.AsyncBaseTransport | None = None,
         sleeper: Sleeper | None = None,
         reasoning_effort: str = "",
+        service_tier: str = "",
     ) -> None:
         self.api_key = api_key
         self.model = model
         self.fallback_model = fallback_model
         self.site_url = site_url
         self.reasoning_effort = reasoning_effort.strip().lower()
+        self.service_tier = service_tier.strip().lower()
         self._sleeper = sleeper
         self._client = httpx.AsyncClient(
             base_url=base_url.rstrip("/") + "/",
@@ -261,6 +263,8 @@ class OpenAICompatClient:
             payload["reasoning"] = {"effort": self.reasoning_effort}
         else:
             payload["temperature"] = temperature
+        if self.service_tier:
+            payload["service_tier"] = self.service_tier
         if tools:
             payload["tools"] = tools
             payload["parallel_tool_calls"] = True
@@ -285,6 +289,7 @@ class OpenAICompatClient:
                 thinking: dict[int, dict[str, Any]] = {}
                 finish: str | None = None
                 usage = Usage()
+                tier: str | None = None
                 async for line in response.aiter_lines():
                     if not line or line.startswith(":"):
                         continue
@@ -297,6 +302,8 @@ class OpenAICompatClient:
                         chunk = json.loads(data)
                     except json.JSONDecodeError as exc:
                         raise LlmError("garbled stream", retryable=not emitted, emitted=emitted) from exc
+                    if chunk.get("service_tier"):
+                        tier = str(chunk["service_tier"])
                     if chunk.get("usage"):
                         usage = _usage(chunk["usage"])
                     choices = chunk.get("choices") or []
@@ -341,6 +348,7 @@ class OpenAICompatClient:
             usage=usage,
             model=model,
             reasoning_details=_reasoning_blocks(thinking),
+            service_tier=tier,
         )
 
 

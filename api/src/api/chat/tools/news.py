@@ -346,6 +346,8 @@ def web_completion(
         "reasoning": {"effort": "low"},
         "max_tokens": 3000,
     }
+    if settings.chat_service_tier:
+        payload["service_tier"] = settings.chat_service_tier
     headers = {
         "Authorization": f"Bearer {settings.resolved_chat_api_key}",
         "HTTP-Referer": settings.next_public_site_url,

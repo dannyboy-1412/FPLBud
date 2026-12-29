@@ -493,6 +493,26 @@ def append_messages(
     return ids
 
 
+def save_round(conn: Connection, thread_id: str, turn_id: int, rows: list[dict[str, Any]]) -> bool:
+    """Save one round of lookups, unless its turn is over or the round is already there.
+
+    A slow save can still be running when its turn is closed, and the closing write saves that round itself.
+    The lock on the turn makes one wait for the other, so a round is saved once and never after the answer.
+    """
+    turn = _one(conn, "select status from chat_turns where id = %s for update", [turn_id])
+    if turn is None or turn["status"] != "running":
+        return False
+    saved = _one(
+        conn,
+        "select 1 as found from chat_messages where turn_id = %s and role = 'assistant' and tool_calls = %s::jsonb limit 1",
+        [turn_id, _json(rows[0].get("tool_calls"))],
+    )
+    if saved is not None:
+        return False
+    append_messages(conn, thread_id, turn_id, rows)
+    return True
+
+
 def record_tool_call(
     conn: Connection,
     *,

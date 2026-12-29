@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from fplcore.chat.knowledge import RULES_VERSION as RULES_VERSION
 from fplcore.constants import SECOND_HALF_START
 
-PROMPT_VERSION = "2026-12-28c"
+PROMPT_VERSION = "2026-12-29a"
 
 _CORE = """\
 # ROLE

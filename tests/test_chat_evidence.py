@@ -1,4 +1,4 @@
-"""Advice is built on scouting evidence, judged as one package, and challenged once before it is sent."""
+"""Advice is built on scouting evidence, judged as one package, and challenged before it is written."""
 
 from __future__ import annotations
 
@@ -10,8 +10,10 @@ from pydantic import BaseModel, ConfigDict
 
 from fplcore.chat.events import MessageDelta
 from fplcore.chat.evidence import (
+    BRIEF_MARK,
     REVIEW_MARK,
     asks_for_advice,
+    brief_message,
     decision_kind,
     gap_message,
     missing_lenses,
@@ -87,6 +89,66 @@ async def test_advice_without_research_is_held_back_and_told_what_it_skipped() -
     assert "Use all five." in [message.content for message in llm.seen[2]]
 
 
+async def test_researched_advice_is_written_once_and_shown_as_it_is_written() -> None:
+    llm = ScriptedLlm(
+        [tool_turn(("a", "evaluate_transfers", {}), ("b", "search_news", {})), text_turn("Sell him.")]
+    )
+    done, shown = await _turn(llm, "evaluate_transfers", "search_news")
+    assert done.text == shown == "Sell him."
+    assert len(llm.seen) == 2
+    brief = llm.seen[1][-1].content
+    assert brief.startswith(BRIEF_MARK) and "best argument against" in brief
+    assert "Evidence you have not" not in brief
+
+
+async def test_the_brief_says_what_is_missing_before_anything_is_written() -> None:
+    llm = ScriptedLlm(
+        [
+            tool_turn(("a", "evaluate_transfers", {})),
+            tool_turn(("b", "search_news", {})),
+            text_turn("Sell him."),
+        ]
+    )
+    done, shown = await _turn(llm, "evaluate_transfers", "search_news")
+    assert done.text == shown == "Sell him."
+    assert "News:" in llm.seen[1][-1].content
+    # One brief for each kind of decision, however many rounds follow.
+    assert sum(message.content.startswith(BRIEF_MARK) for message in llm.seen[2]) == 1
+
+
+async def test_a_question_that_turns_into_a_bigger_one_is_briefed_again() -> None:
+    llm = ScriptedLlm(
+        [
+            tool_turn(("a", "scout_my_squad", {}), ("b", "search_news", {}), ("c", "review_my_squad", {})),
+            tool_turn(("d", "evaluate_transfers", {})),
+            text_turn("Sell him."),
+        ]
+    )
+    await _turn(llm, "scout_my_squad", "search_news", "review_my_squad", "evaluate_transfers", question="Rate my team")
+    briefs = [message.content for message in llm.seen[2] if message.content.startswith(BRIEF_MARK)]
+    assert len(briefs) == 2 and "one evaluate_transfers call" in briefs[1]
+
+
+async def test_advice_given_without_any_lookup_still_gets_the_full_review() -> None:
+    llm = ScriptedLlm(
+        [text_turn("Captain him."), tool_turn(("a", "get_captain_options", {}), ("b", "search_news", {})), text_turn("Captain Isak.")]
+    )
+    done, shown = await _turn(llm, "get_captain_options", "search_news", question="Who should I captain?")
+    assert done.text == shown == "Captain Isak."
+    review = llm.seen[1][-1].content
+    assert review.startswith(REVIEW_MARK) and "best argument against" in review
+
+
+async def test_a_draft_written_without_thinking_is_reviewed_and_never_shown() -> None:
+    thought = text_turn("Sell him.")
+    thought.usage.reasoning_tokens = 40
+    lookups = tool_turn(("a", "evaluate_transfers", {}), ("b", "search_news", {}))
+    llm = ScriptedLlm([lookups, text_turn("Sell him? Wait, correction."), thought])
+    done, shown = await _turn(llm, "evaluate_transfers", "search_news", reasoning_effort="medium")
+    assert done.text == shown == "Sell him."
+    assert llm.seen[2][-1].content.startswith(REVIEW_MARK)
+
+
 async def test_a_buy_verdict_is_researched_like_any_other_decision() -> None:
     llm = ScriptedLlm(
         [
@@ -100,8 +162,8 @@ async def test_a_buy_verdict_is_researched_like_any_other_decision() -> None:
         llm, "get_player", "analyse_player", "search_news", question="Should I buy Isak?"
     )
     assert done.text == shown == "No, wait a week."
-    review = llm.seen[2][-1].content
-    assert "Chances:" in review and "best argument against" in review
+    assert "best argument against" in llm.seen[1][-1].content
+    assert "Chances:" in llm.seen[2][-1].content
 
 
 async def test_skipping_the_missing_evidence_twice_gets_one_last_reminder() -> None:
@@ -127,13 +189,13 @@ async def test_a_lookup_is_never_reviewed() -> None:
 
 async def test_the_draft_is_sent_when_the_review_call_fails() -> None:
     llm = ScriptedLlm([tool_turn(("a", "evaluate_transfers", {})), text_turn("Sell him.")])
-    done, _ = await _turn(llm, "evaluate_transfers")
+    done, _ = await _turn(llm, "evaluate_transfers", "search_news")
     assert done.text == "Sell him."
 
 
 async def test_the_draft_is_sent_when_the_review_returns_nothing() -> None:
     llm = ScriptedLlm([tool_turn(("a", "evaluate_transfers", {})), text_turn("Sell him."), text_turn(""), text_turn("")])
-    done, _ = await _turn(llm, "evaluate_transfers")
+    done, _ = await _turn(llm, "evaluate_transfers", "search_news")
     assert done.text == "Sell him."
 
 
@@ -158,9 +220,10 @@ def test_evidence_gaps_follow_the_kind_of_decision() -> None:
     assert missing_lenses("captain", ran("get_captain_options", "search_news")) == []
     assert missing_lenses("chips", ran("scout_my_squad", "search_news")) == ["calendar"]
     assert "ticker" in gap_message("chips", ["calendar"])
-    assert "Evidence you have not" not in review_message("captain", [])
-    assert "throws one away" in review_message("transfers", [], free_transfers=5)
-    assert "throws one away" not in review_message("transfers", [], free_transfers=4)
+    for message in (brief_message, review_message):
+        assert "Evidence you have not" not in message("captain", [])
+        assert "throws one away" in message("transfers", [], free_transfers=5)
+        assert "throws one away" not in message("transfers", [], free_transfers=4)
 
 
 @pytest.mark.parametrize(

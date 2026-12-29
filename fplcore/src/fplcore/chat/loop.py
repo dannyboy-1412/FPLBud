@@ -10,7 +10,10 @@ from typing import Any, Protocol
 
 from fplcore.chat.events import ChatEvent, MessageDelta, StatusEvent, ToolEnd, ToolStart
 from fplcore.chat.evidence import (
+    BRIEF_MARK,
     REVIEW_MARK,
+    Decision,
+    brief_message,
     decision_kind,
     gap_message,
     missing_lenses,
@@ -297,10 +300,11 @@ async def run_turn(
     runaway turn: when one is hit the tools are taken away and the model answers with what it has.
     Reasoning blocks ride along on each assistant message so the model's plan survives tool rounds.
 
-    Advice gets one review. The first draft is held back, the model is told which evidence it skipped
-    and which questions the draft must survive, and it answers again with the tools still available. If
-    it still skipped that evidence it is told once more. If anything goes wrong after that, the last
-    draft held is sent.
+    Advice is challenged before it is written. With its first lookups the model is told which evidence is
+    still missing and which questions the answer must survive, so it writes the answer once. A draft is held
+    back, and the model answers again with the tools still available, when it still lacks that evidence, came
+    without any lookup, or was written without thinking. That happens at most twice. If anything goes wrong
+    after that, the last draft held is sent.
 
     turn_timeout_s is the soft limit: no more tools. hard_stop_s is the real end. Whatever is still
     running then is cut, and the held draft, or else the lookups that finished, make the answer.
@@ -324,6 +328,7 @@ async def run_turn(
     answered = False
     held: str | None = None
     reviews = 0
+    briefed: set[Decision] = set()
     question = _question_text(messages)
     names_player = _names_player(question, messages, context)
     cut: str | None = None
@@ -338,6 +343,7 @@ async def run_turn(
         if force:
             call_messages = [*messages, Message(role="user", content=FORCE_FINAL_INSTRUCTION)]
         round_no = counters.rounds + 1
+        asked_at = monotonic()
         streamed = _Round(
             llm,
             call_messages,
@@ -353,16 +359,19 @@ async def run_turn(
             else None
         )
         missing = missing_lenses(kind, ran, has_tool=tools.has) if kind is not None else []
-        reviewable = (
+        can_review = (
             kind is not None
-            and (reviews == 0 or bool(missing))
             and not force
             and counters.rounds + 2 <= cfg.max_rounds
             and monotonic() < deadline - cfg.review_min_seconds
         )
+        reviewable = can_review and (kind not in briefed or bool(missing))
+        unshown: list[MessageDelta] = []
         async for delta in streamed:
-            # A draft that is about to be reviewed may change, so it is not shown.
-            if not reviewable:
+            # A draft that may still be sent back is not shown until it is known to stand.
+            if can_review:
+                unshown.append(delta)
+            else:
                 yield delta
         if streamed.cut:
             cut = "model call"
@@ -405,13 +414,19 @@ async def run_turn(
             break
         counters.rounds += 1
         counters.usage.add(turn.usage)
+        _log_model_call(turn_id, round_no, turn, monotonic() - asked_at)
+        reviewable = reviewable or (can_review and _written_without_thinking(turn, cfg))
+        if not reviewable:
+            for delta in unshown:
+                yield delta
         if reviewable and kind is not None and not turn.tool_calls and turn.text.strip():
             held = turn.text
             note = (
-                review_message(kind, missing, free_transfers=context.free_transfers)
-                if reviews == 0
-                else gap_message(kind, missing)
+                gap_message(kind, missing)
+                if kind in briefed and missing
+                else review_message(kind, missing, free_transfers=context.free_transfers)
             )
+            briefed.add(kind)
             reviews += 1
             messages.append(turn.as_assistant_message(turn_index=None))
             messages.append(Message(role="user", content=note))
@@ -446,6 +461,7 @@ async def run_turn(
             stop.answer_by,
             stop.grace,
         )
+        logger.info("chat lookups turn=%s round=%s s=%.1f", turn_id, round_no, monotonic() - tools_started)
         tool_messages: list[Message] = []
         invalid = True
         unfinished: list[str] = []
@@ -485,6 +501,15 @@ async def run_turn(
                 cut = "saving the round"
                 break
             saved.result()
+        if cfg.review_advice:
+            # The lookups can show that the question is a bigger one than it looked, so ask again each round.
+            kind = decision_kind(ran, question, names_player=names_player, has_history=bool(earlier))
+            if kind is not None and kind not in briefed:
+                briefed.add(kind)
+                missing = missing_lenses(kind, ran, has_tool=tools.has)
+                messages.append(
+                    Message(role="user", content=brief_message(kind, missing, free_transfers=context.free_transfers))
+                )
         yield StatusEvent(phase="thinking")
     if failed is None and not answered and cut is None:
         # The round budget ran out, or the model returned no visible text. One last pass with the
@@ -561,6 +586,29 @@ async def run_turn(
     )
 
 
+def _written_without_thinking(turn: ModelTurn, cfg: ChatCfg) -> bool:
+    """A reasoning model now and then skips its reasoning and thinks aloud in the answer instead."""
+    if turn.tool_calls or cfg.reasoning_effort in {"", "none"}:
+        return False
+    return turn.usage.reasoning_tokens == 0 and not turn.reasoning_details
+
+
+def _log_model_call(turn_id: int | None, round_no: int, turn: ModelTurn, seconds: float) -> None:
+    """Where a slow answer spent its time. Counts only, never what was asked or answered."""
+    logger.info(
+        "chat model call turn=%s round=%s s=%.1f in=%s cached=%s out=%s reasoning=%s tools=%s tier=%s",
+        turn_id,
+        round_no,
+        seconds,
+        turn.usage.input_tokens,
+        turn.usage.cached_tokens,
+        turn.usage.output_tokens,
+        turn.usage.reasoning_tokens,
+        len(turn.tool_calls),
+        turn.service_tier,
+    )
+
+
 def _unchecked(corpus: Corpus, check: str, detail: str) -> Finalised:
     """No draft could be checked, so the answer is built from the lookups alone."""
     return Finalised(
@@ -622,7 +670,7 @@ def _question_text(messages: list[Message]) -> str:
     for message in reversed(messages):
         if message.role != "user" or message.content == FORCE_FINAL_INSTRUCTION:
             continue
-        if message.content.startswith(("<context", REVIEW_MARK)):
+        if message.content.startswith(("<context", BRIEF_MARK, REVIEW_MARK)):
             continue
         return message.content
     return ""

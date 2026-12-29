@@ -148,6 +148,8 @@ class ModelTurn:
     usage: Usage
     model: str
     reasoning_details: list[dict[str, Any]] = field(default_factory=list)
+    # The queue that served the call, as the provider reports it.
+    service_tier: str | None = None
 
     def as_assistant_message(self, *, turn_index: int | None = None) -> Message:
         return Message(

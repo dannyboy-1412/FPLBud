@@ -14,6 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from api.chat.context import pounds
 from api.chat.tools.common import NoArgs, ok
 from api.chat.tools.reading import lookup_as_of, no_team, user_snapshot
+from fplcore.chat.cache import current_cache
 from fplcore.chat.registry import BoundTool
 from fplcore.chat.types import ToolContext, ToolResult, failure
 from fplcore.constants import (
@@ -66,7 +67,7 @@ CARD_NOTE = (
 
 @dataclass
 class ScoutBoard:
-    """The league-wide reads every card shares, loaded once per call."""
+    """The league-wide reads every card shares, loaded once per question. Treat it as read-only."""
 
     season: str
     gws: list[int]
@@ -83,6 +84,14 @@ class ScoutBoard:
 
 
 def load_board(conn: Any, season: str) -> ScoutBoard:
+    cache = current_cache()
+    if cache is None:
+        return _read_board(conn, season)
+    board: ScoutBoard = cache.board(season, lambda: _read_board(conn, season))
+    return board
+
+
+def _read_board(conn: Any, season: str) -> ScoutBoard:
     start = next_gw_id(conn, season)
     gws = [gw for gw in range(start, start + FIXTURE_WINDOW) if gw <= 38]
     players = {int(row["id"]): row for row in current_player_rows(conn)}

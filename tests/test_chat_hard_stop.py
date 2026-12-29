@@ -131,7 +131,7 @@ async def test_a_model_that_never_stops_talking_is_cut_too() -> None:
 
 async def test_a_hung_review_sends_the_held_draft() -> None:
     llm = _HangingLlm([tool_turn(("a", "evaluate_transfers", {})), text_turn("Buy [[p:7|Alexander Isak]] for £8.1m.")])
-    done = await _finished(_run(llm, _tool("evaluate_transfers")))
+    done = await _finished(_run(llm, _tool("evaluate_transfers"), _tool("search_news")))
     # The name is corrected, which shows the draft went through the check.
     assert done.text == "Buy [[p:7|Isak]] for £8.1m."
     assert done.grounding == "ok"
@@ -140,7 +140,7 @@ async def test_a_hung_review_sends_the_held_draft() -> None:
 
 async def test_a_held_draft_with_a_made_up_price_is_not_sent() -> None:
     llm = _HangingLlm([tool_turn(("a", "evaluate_transfers", {})), text_turn("Buy [[p:7|Isak]] for £9.9m.")])
-    done = await _finished(_run(llm, _tool("evaluate_transfers")))
+    done = await _finished(_run(llm, _tool("evaluate_transfers"), _tool("search_news")))
     assert _is_fallback(done)
     assert "9.9" not in done.text
     assert llm.hung == llm.cancelled == 2  # The review, then the repair.

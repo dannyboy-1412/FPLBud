@@ -220,13 +220,15 @@ potential), each with the sentence behind the grade. The ratings underneath orde
 - `get_best_lineup` returns the Team page's own advice, so the page and the chat agree.
 - `get_captain_options` lists midfielders and forwards by ceiling, with the crowd's pick.
 
-**The review.** `evidence.py` decides whether the manager wants a decision, from the tools used and from the
+**The brief and the review.** `evidence.py` decides whether the manager wants a decision, from the tools used and from the
 question's wording. "Should I buy Isak?", "Isak or Haaland?" and "Is he worth it?" count. "How many points does
-Isak have?" does not, and is answered at once. For a decision the loop holds the draft back and lists the
+Isak have?" does not, and is answered at once. For a decision the model gets a brief with its first lookups. It lists the
 evidence not yet read: minutes, chances, opponents, news, and the calendar for chips. It also asks what the answer
 has to survive: footballing reasons, the best counter-argument, both goalkeepers compared, no chasing one haul.
-If the model still skips the reads it gets one more reminder. The held draft is sent if the review fails, returns
-nothing, or there are under 40 seconds left. `ChatCfg.review_advice` turns it off.
+A question that grows, such as a squad review that ends in a transfer, gets the brief for the new kind too.
+A draft is held back and reviewed only if evidence is still missing, nothing was looked up, or the model wrote it
+without thinking. The held draft is sent if the review fails, returns nothing, or there are under 40 seconds left.
+`ChatCfg.review_advice` turns all of it off.
 
 **Replacements.** "Find me a replacement for Gabriel" used to be reviewed as "should I sell Gabriel?", and the answer
 came back as "keep him". It is now its own kind of decision (`asks_for_a_replacement`). `scout_targets` takes
@@ -239,6 +241,17 @@ Earlier answers do not. Figures inside an evidence sentence can be quoted, figur
 pass as FPL data.
 
 **Adding a tool.** If it returns scouting evidence or gives advice, add it to the maps in `evidence.py`.
+
+**Speed (29 Dec 2026).** A manager waited 108 seconds for transfer advice. About 88 of them were the model, over
+eight rounds. The same questions through `main` and through this version, on a local copy of the data:
+
+| Change | Where | Why |
+|---|---|---|
+| The brief comes before the draft | `evidence.py`, `loop.py` | Every piece of advice was written in full, hidden, challenged, and written again |
+| `CHAT_SERVICE_TIER=priority` | `model.py`, `news.py` | The same model wrote about 28% faster. Tokens cost twice as much, and fewer rounds pay for most of it. It falls back to the standard queue. `default` turns it off |
+| Rounds are saved behind the next model call | `RoundSaver` in `runtime.py` | A save is one write per lookup, and each trip to the production database took about 110 ms. Closing a turn waits up to 3 seconds for them, then saves whatever is left in the same transaction as the answer. `save_round` locks the turn, so a round is stored once and never after the answer |
+| One league-wide read per question | `TurnCache.board` | `scout_targets` goes from 11 database trips to 4 after the first scouting lookup |
+| A log line per model call and per round of lookups | `loop.py` | `chat model call` and `chat lookups` give the seconds, tokens and tier, so a slow turn can be explained |
 
 ## 6. Next steps worth taking
 

@@ -248,7 +248,7 @@ eight rounds. The same questions through `main` and through this version, on a l
 | Change | Where | Why |
 |---|---|---|
 | The brief comes before the draft | `evidence.py`, `loop.py` | Every piece of advice was written in full, hidden, challenged, and written again |
-| `CHAT_SERVICE_TIER=priority` | `model.py`, `news.py` | The same model wrote about 28% faster. Tokens cost twice as much, and fewer rounds pay for most of it. It falls back to the standard queue. `default` turns it off |
+| `CHAT_SERVICE_TIER` (optional, off) | `model.py`, `news.py` | The setting is `default`, the standard queue and price. With `priority` the same model wrote about 28% faster, but tokens cost twice as much. `priority` falls back to the standard queue |
 | Rounds are saved behind the next model call | `RoundSaver` in `runtime.py` | A save is one write per lookup, and each trip to the production database took about 110 ms. Closing a turn waits up to 3 seconds for them, then saves whatever is left in the same transaction as the answer. `save_round` locks the turn, so a round is stored once and never after the answer |
 | One league-wide read per question | `TurnCache.board` | `scout_targets` goes from 11 database trips to 4 after the first scouting lookup |
 | A log line per model call and per round of lookups | `loop.py` | `chat model call` and `chat lookups` give the seconds, tokens and tier, so a slow turn can be explained |

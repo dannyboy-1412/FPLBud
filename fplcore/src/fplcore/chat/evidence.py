@@ -192,7 +192,7 @@ _ADVICE = re.compile(
     re.IGNORECASE,
 )
 _FACT = re.compile(
-    r"^\W*(how (many|much|often|long|old|does|did|do .+ work)|when|where|what|what['’]s|who['’]s|who (is|was|are|has|had)"
+    r"^\W*(how (many|much|often|long|old|does|did|do .+ work)|when|where|what|what['’]s|who['’]s|who (is|was|are|has|had|did)"
     r"|(is|are) .{2,40} (fit|injured|suspended|flagged|available|home|away)|did|has|have|had|show|list|explain|tell me)\b",
     re.IGNORECASE,
 )
@@ -201,7 +201,7 @@ _FPL_DECISION: tuple[tuple[Decision, re.Pattern[str]], ...] = (
     ("chips", re.compile(r"\b(wildcard|free hit|bench boost|triple captain|chips?)\b", re.IGNORECASE)),
     ("captain", re.compile(r"\b(captain|armband|vice)\b", re.IGNORECASE)),
     ("transfers", re.compile(r"\b(transfers?|sell|buy|bring in|replace|swap|hit)\b", re.IGNORECASE)),
-    ("squad", re.compile(r"\b(bench|line-?up|starting (xi|11|eleven)|my (team|squad))\b", re.IGNORECASE)),
+    ("squad", re.compile(r"\b(bench|line-?up|starting (xi|11|eleven)|my (?:(?:gw|gameweek) ?\d+ )?(team|squad))\b", re.IGNORECASE)),
 )
 
 

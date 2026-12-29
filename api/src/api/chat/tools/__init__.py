@@ -24,6 +24,7 @@ from api.chat.tools.market import get_market_movers
 from api.chat.tools.my_team import get_my_team
 from api.chat.tools.news import search_news
 from api.chat.tools.past_chats import search_past_chats
+from api.chat.tools.past_squad import get_my_past_squad
 from api.chat.tools.player import get_player
 from api.chat.tools.preference import save_preference
 from api.chat.tools.record import get_player_record
@@ -77,6 +78,7 @@ def tool_set() -> list[BoundTool]:
         search_news,
         get_live_gameweek,
         get_my_season,
+        get_my_past_squad,
         read_link,
         search_past_chats,
         show_chart,

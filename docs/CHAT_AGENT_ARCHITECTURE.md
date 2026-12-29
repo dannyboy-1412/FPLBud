@@ -278,6 +278,15 @@ pass as FPL data.
 
 `tests/test_chat_answer_feedback.py` holds a test for each.
 
+**An earlier gameweek's squad (29 Dec 2026).** Asked to "get my GW16 team instead and suggest changes", the chat said
+it could only see GW 17. Tests: `tests/test_chat_past_squad.py`.
+
+| Change | Where | Why |
+|---|---|---|
+| `get_my_past_squad(gameweek)` | `api/chat/tools/past_squad.py` | The eleven, bench, captain, vice, chip and points of an earlier gameweek, read from FPL with a time limit. It is a tool of its own because `get_my_team` never waits on the web. Changes can only be made to the current squad, so the result says who has left and joined since |
+| Free Hit weeks | the same file | A Free Hit squad goes back afterwards, and the result says so. If the saved squad is itself a published Free Hit team, the comparison is with the gameweek before it. The other squad tools still read the Free Hit team, and a note tells the model |
+| "my GW16 team" and "who did I captain" | `fplcore/chat/evidence.py` | Changes to an earlier team count as squad advice. Asking who was captain is a lookup |
+
 ## 6. Many users at once (22 Dec 2026)
 
 Until now one busy user could use up what everyone shared. Limits now come in two layers: what one

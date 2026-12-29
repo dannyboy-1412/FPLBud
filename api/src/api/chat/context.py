@@ -142,7 +142,7 @@ def _apply_snapshot(
     view.bank_m = pounds(snapshot.get("bank"))
     view.free_transfers = int(snapshot["free_transfers"])
     view.chips_available = chip_names(snapshot.get("chips_available"))
-    view.chips_used = chip_names(snapshot.get("chips_used"))
+    view.chips_used = used_chip_names(snapshot.get("chips_used"))
     picks = list(snapshot.get("picks") or [])
     players = _players(conn, view.season_id, [int(pick["element"]) for pick in picks])
     starters: list[SquadRow] = []
@@ -216,6 +216,17 @@ def chip_names(raw: object) -> list[str]:
         elif isinstance(item, dict) and item.get("name"):
             names.append(str(item["name"]))
     return names
+
+
+def used_chip_names(raw: object) -> list[str]:
+    """With the gameweek, because a chip used in the first half can be available again in the second."""
+    if not isinstance(raw, list):
+        return []
+    return [
+        f"{chip['name']} (GW {chip['event']})" if isinstance(chip, dict) and chip.get("event") else name
+        for chip in raw
+        for name in chip_names([chip])
+    ]
 
 
 def _iso(value: datetime) -> str:

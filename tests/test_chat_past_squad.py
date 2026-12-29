@@ -163,11 +163,16 @@ def world() -> None:
 def save_squad(world: None) -> Iterator[Callable[..., None]]:
     """Changes the saved squad for one test."""
 
-    def save(*, active_chip: str | None = None, overrides: dict[str, Any] | None = None) -> None:
+    def save(
+        *,
+        active_chip: str | None = None,
+        overrides: dict[str, Any] | None = None,
+        chips_used: list[dict[str, Any]] | None = None,
+    ) -> None:
         with _open() as conn:
             conn.execute(
-                "update team_snapshots set active_chip = %s, overrides = %s where created_by = %s",
-                [active_chip, Json(overrides) if overrides else None, USER_ID],
+                "update team_snapshots set active_chip = %s, overrides = %s, chips_used = %s where created_by = %s",
+                [active_chip, Json(overrides) if overrides else None, Json(chips_used or []), USER_ID],
             )
 
     yield save
@@ -237,22 +242,21 @@ FREE_HIT_TEAM = [*SQUAD[:12], 902, 903, 904]
 
 @pytest.mark.db
 @pytest.mark.parametrize("gameweek", [6, LATEST_GW - 1, LATEST_GW])
-def test_after_a_free_hit_the_squad_now_is_the_one_before_it(
+def test_after_a_free_hit_the_squad_now_is_the_one_fpl_put_back(
     save_squad: Callable[..., None], monkeypatch: pytest.MonkeyPatch, gameweek: int
 ) -> None:
-    """The saved squad is the Free Hit team, and the manager is already back to the week before."""
-    save_squad(active_chip="freehit")
+    save_squad(chips_used=[{"name": "freehit", "event": LATEST_GW}])
     squads = {6: _picks(PAST), 7: _picks(SQUAD), 8: _picks(FREE_HIT_TEAM, chip="freehit")}
     fake = FakeFpl(squads)
     result = _ask(monkeypatch, fake, gameweek)
     assert result.data is not None
-    assert sorted(event for _, event in fake.asked) == sorted({gameweek, LATEST_GW - 1})
+    assert fake.asked == [(ENTRY_ID, gameweek)]
     now = result.data["squad_now"]
-    assert now["gw"] == LATEST_GW - 1
+    assert now["gw"] == LATEST_GW
     joined = {6: [BOUGHT], 7: [], 8: SQUAD[12:]}[gameweek]
     assert [row["id"] for row in now["joined_since"]] == joined
     notes = " ".join(result.notes)
-    assert "which goes back" in notes and "scout_targets" in notes
+    assert f"put back after the GW {LATEST_GW} Free Hit" in notes
     assert ("are not transfers" in notes) is (gameweek == LATEST_GW)
 
 
@@ -265,4 +269,4 @@ def test_a_lineup_the_manager_sent_is_the_squad_now(
     fake = FakeFpl({6: _picks(PAST)})
     result = _ask(monkeypatch, fake, 6)
     assert result.data is not None and result.data["squad_now"]["gw"] == 9
-    assert fake.asked == [(ENTRY_ID, 6)] and "goes back" not in " ".join(result.notes)
+    assert fake.asked == [(ENTRY_ID, 6)] and "put back" not in " ".join(result.notes)

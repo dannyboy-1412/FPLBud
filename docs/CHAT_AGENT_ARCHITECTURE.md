@@ -284,7 +284,7 @@ it could only see GW 17. Tests: `tests/test_chat_past_squad.py`.
 | Change | Where | Why |
 |---|---|---|
 | `get_my_past_squad(gameweek)` | `api/chat/tools/past_squad.py` | The eleven, bench, captain, vice, chip and points of an earlier gameweek, read from FPL with a time limit. It is a tool of its own because `get_my_team` never waits on the web. Changes can only be made to the current squad, so the result says who has left and joined since |
-| Free Hit weeks | the same file | A Free Hit squad goes back afterwards, and the result says so. If the saved squad is itself a published Free Hit team, the comparison is with the gameweek before it. The other squad tools still read the Free Hit team, and a note tells the model |
+| Free Hit weeks | `past_squad.py`, `fplcore/team_import.py` | A Free Hit squad goes back afterwards, and the result says so. The comparison is with the saved squad, which after a Free Hit is the one FPL put back (`fetch_merged` in `fplcore/team_import.py`) |
 | "my GW16 team" and "who did I captain" | `fplcore/chat/evidence.py` | Changes to an earlier team count as squad advice. Asking who was captain is a lookup |
 
 ## 6. Many users at once (22 Dec 2026)

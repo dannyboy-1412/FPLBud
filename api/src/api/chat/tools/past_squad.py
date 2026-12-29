@@ -7,7 +7,6 @@ always carries the difference between the two.
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from dataclasses import dataclass
 from typing import Any
@@ -19,7 +18,7 @@ from api.chat.tools.fpl_feed import FEED_FAULTS, TOOL_TIMEOUT_S, ask_fpl
 from api.chat.tools.reading import LAST_GAMEWEEK, no_team, user_snapshot
 from fplcore.chat.registry import BoundTool
 from fplcore.chat.types import ToolContext, ToolResult, failure
-from fplcore.client import FplClient, FplNotFoundError
+from fplcore.client import FplNotFoundError
 from fplcore.constants import POSITION_SHORT
 from fplcore.current_team import CURRENT_TEAM_KEY
 from fplcore.db import chat_repo
@@ -49,8 +48,8 @@ class SquadNow:
 
     gameweek: int
     player_ids: list[int]
-    # Set when the saved squad is a Free Hit team, which has already gone back to the squad before it.
-    after_free_hit: int | None = None
+    # The squad FPL put back after a Free Hit in `gameweek`.
+    after_free_hit: bool = False
     # False when the manager sent the lineup they have for the next deadline.
     published: bool = True
 
@@ -59,25 +58,14 @@ def _chip(name: str | None) -> str | None:
     return CHIP_CANONICAL.get(name.lower(), name.lower()) if name else None
 
 
-def _free_hit_week(saved: TeamSnapshot) -> int | None:
-    """The gameweek of the saved squad when it was only a Free Hit team. A lineup for the next deadline is not."""
-    if _sent_lineup(saved) or _chip(saved.active_chip) != _FREE_HIT or saved.event <= 1:
-        return None
-    return saved.event
-
-
-def _sent_lineup(saved: TeamSnapshot) -> dict[str, Any] | None:
-    return (saved.overrides or {}).get(CURRENT_TEAM_KEY)
-
-
 def _saved_squad(saved: TeamSnapshot) -> SquadNow:
-    sent = _sent_lineup(saved)
-    gameweek = int(sent["for_event"]) if sent else saved.event
-    return SquadNow(gameweek, [int(pick["element"]) for pick in saved.picks], published=sent is None)
-
-
-async def _read(client: FplClient, entry_id: int, gameweeks: list[int]) -> list[PicksPayload]:
-    return list(await asyncio.gather(*(client.entry_picks(entry_id, gameweek) for gameweek in gameweeks)))
+    sent = (saved.overrides or {}).get(CURRENT_TEAM_KEY)
+    return SquadNow(
+        gameweek=int(sent["for_event"]) if sent else saved.event,
+        player_ids=[int(pick["element"]) for pick in saved.picks],
+        after_free_hit=saved.after_free_hit,
+        published=sent is None,
+    )
 
 
 def _players(conn: Any, season: str, ids: list[int]) -> dict[int, dict[str, Any]]:
@@ -116,11 +104,8 @@ def _run(ctx: ToolContext, args: BaseModel, conn: Any) -> ToolResult:
     latest = int(started["id"]) if started else 0
     if asked > latest:
         return _not_public(asked, latest)
-    free_hit = _free_hit_week(saved)
-    # After a Free Hit the manager is back to the squad from the gameweek before it.
-    wanted = [asked] if free_hit is None else list(dict.fromkeys([asked, free_hit - 1]))
     try:
-        found = ask_fpl(PICKS_LIMIT_S, lambda client: _read(client, int(entry_id), wanted))
+        past = ask_fpl(PICKS_LIMIT_S, lambda client: client.entry_picks(int(entry_id), asked))
     except FplNotFoundError:
         return _no_squad(asked, latest)
     except FEED_FAULTS as exc:
@@ -130,13 +115,7 @@ def _run(ctx: ToolContext, args: BaseModel, conn: Any) -> ToolResult:
             f"FPL's record of the GW {asked} squad could not be read.",
             hint="Say that squad is not available right now. Do not guess it. The current squad is in CONTEXT.",
         )
-    payloads = dict(zip(wanted, found, strict=True))
-    if free_hit is None:
-        now = _saved_squad(saved)
-    else:
-        before = payloads[free_hit - 1]
-        now = SquadNow(free_hit - 1, [pick.element for pick in before.picks], after_free_hit=free_hit)
-    past = payloads[asked]
+    now = _saved_squad(saved)
     meta = next((row for row in gameweeks if int(row["id"]) == asked), {})
     ids = [pick.element for pick in past.picks]
     with ctx.open_conn() as db:
@@ -238,11 +217,10 @@ def _how_to_use(gameweek: int, chip: str | None, now: SquadNow, *, changed: bool
             f"GW {gameweek} was a Free Hit. That squad was for one gameweek and went back to the one before it, so "
             "left_since and joined_since are not transfers. Say so."
         )
-    if now.after_free_hit is not None:
+    if now.after_free_hit:
         notes.append(
-            f"The squad in CONTEXT is the GW {now.after_free_hit} Free Hit team, which goes back. For the next deadline the "
-            f"manager has the GW {now.gameweek} squad. Advise on that one and say why. scout_my_squad and the other squad "
-            "tools still read the Free Hit team, so use scout_targets with player_ids or compare_players for its players."
+            f"squad_now is the squad FPL put back after the GW {now.gameweek} Free Hit, not the team that played in GW "
+            f"{now.gameweek}."
         )
     if now.published:
         notes.append("FPL hides transfers made since the last deadline, so squad_now may miss some.")

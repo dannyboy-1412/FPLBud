@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import threading
+from collections.abc import Callable
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, field
 from typing import Any
@@ -19,6 +21,16 @@ class TurnCache:
     lineup_loaded: bool = False
     as_of: str | None = None
     as_of_loaded: bool = False
+    # League-wide reads that several scouting tools share, by season. Lookups in one round run on their own
+    # threads, so the first loads it while the others wait.
+    boards: dict[str, Any] = field(default_factory=dict)
+    board_lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def board(self, season: str, load: Callable[[], Any]) -> Any:
+        with self.board_lock:
+            if season not in self.boards:
+                self.boards[season] = load()
+            return self.boards[season]
 
 
 _current: ContextVar[TurnCache | None] = ContextVar("fplbud_chat_turn_cache", default=None)

@@ -97,6 +97,9 @@ class Settings(BaseSettings):
     # Reasoning effort for the chat model: none, minimal, low, medium or high. Blank sends none
     # and leaves the provider default. The model's reasoning is carried across tool rounds.
     chat_reasoning_effort: str = "medium"
+    # The provider's queue for the chat model. priority is the same model, faster, at a higher token price, and
+    # falls back to the standard queue when it is full. default is the standard queue. Blank sends nothing.
+    chat_service_tier: str = "priority"
     # search_news: a web search sub-call for team news newer than the FPL flags.
     chat_web_search_enabled: bool = True
     # A search about one player or club is shared between users for this long.

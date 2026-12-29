@@ -74,7 +74,9 @@ from fplcore.stats.squad import (
 from fplcore.team_import import (
     TeamSnapshot,
     build_snapshot,
+    fetch_merged,
     merged_from_payloads,
+    snapshot_from_row,
     snapshot_lags_published,
 )
 from fplcore.transfer_advice import (
@@ -126,16 +128,7 @@ def _store_entry(conn: Connection, entry_id: int, event: int, payload: dict[str,
 
 
 async def _entry_payload(client: FplClient, entry: Entry) -> dict[str, Any]:
-    entry_id = entry.id
-    picks = await client.entry_picks(entry_id, entry.current_event)
-    history = await client.entry_history(entry_id)
-    transfers = await client.entry_transfers(entry_id)
-    return {
-        "entry": entry.model_dump(mode="json"),
-        "picks": picks.model_dump(mode="json"),
-        "history": history.model_dump(mode="json"),
-        "transfers": [t.model_dump(mode="json") for t in transfers],
-    }
+    return (await fetch_merged(client, entry)).model_dump(mode="json")
 
 
 def published_squad_event(conn: Connection) -> int | None:
@@ -164,7 +157,8 @@ async def refresh_published_squad(conn: Connection, settings: Settings, user_id:
         return None
     latest = chat_repo.latest_snapshot(conn, user_id)
     stored_event = int(latest["event"]) if latest else None
-    if not snapshot_lags_published(stored_event, published_squad_event(conn)):
+    spent = latest is not None and snapshot_from_row(latest).is_spent_free_hit
+    if not spent and not snapshot_lags_published(stored_event, published_squad_event(conn)):
         return None
     entry_id = int(profile["fpl_entry_id"])
     try:
@@ -207,6 +201,7 @@ def snapshot_from_cache(
         PicksPayload.model_validate(payload["picks"]),
         EntryHistory.model_validate(payload["history"]),
         [TransferRow.model_validate(t) for t in payload.get("transfers") or []],
+        PicksPayload.model_validate(payload["returned_picks"]) if payload.get("returned_picks") else None,
     )
     return build_snapshot(
         merged=merged,
@@ -259,6 +254,7 @@ def public_team_view(
         "estimated": True,
         "caveat": "Transfers already made for the next gameweek are hidden until the deadline.",
         "lineup_source": lineup_source(snapshot),
+        "after_free_hit": snapshot.after_free_hit,
         "squad_score": squad_score,
         "squad_score_reason": squad_score_reason,
         "squad_score_notes": squad_score_notes or {"added": [], "short_of_10": []},
@@ -473,7 +469,6 @@ def solve_horizon_plan(
 ) -> dict[str, Any] | None:
     if not players:
         return None
-    unlimited = (snapshot.active_chip or "") in {"wildcard", "freehit"}
     solved = optimise_horizon(
         players,
         bank=snapshot.bank,
@@ -482,7 +477,7 @@ def solve_horizon_plan(
         max_hits=max_hits,
         lock_ids=lock_ids or [],
         exclude_ids=exclude_ids or [],
-        unlimited_transfers=unlimited,
+        unlimited_transfers=snapshot.unlimited_transfers,
     )
     plan = suggestion_from_opt(solved, snapshot)
     plan["explanation"] = TemplateExplainer().explain(plan)

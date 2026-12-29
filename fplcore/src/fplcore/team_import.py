@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
+from fplcore.client import FplClient
 from fplcore.current_team import CURRENT_TEAM_KEY, CurrentTeam
 from fplcore.models import (
     ChipUsed,
@@ -75,16 +76,49 @@ def estimate_selling_price(
     return now_cost
 
 
+def _canonical_chip(name: str | None) -> str | None:
+    return CHIP_CANONICAL.get(name.lower(), name.lower()) if name else None
+
+
+def free_hit_events(history: EntryHistory) -> set[int]:
+    return {chip.event for chip in history.chips if _canonical_chip(chip.name) in FREEHIT_NAMES}
+
+
+def returned_squad_event(entry: Entry, picks: PicksPayload, history: EntryHistory) -> int | None:
+    """The gameweek whose squad FPL put back after a Free Hit. None when the published squad is still the squad."""
+    if _canonical_chip(picks.active_chip) not in FREEHIT_NAMES:
+        return None
+    free_hits = free_hit_events(history)
+    earlier = [row.event for row in history.current if row.event < entry.current_event and row.event not in free_hits]
+    return max(earlier, default=None)
+
+
+async def fetch_merged(client: FplClient, entry: Entry) -> MergedEntry:
+    """Everything FPL publishes about a team, with the squad it went back to after a Free Hit."""
+    picks = await client.entry_picks(entry.id, entry.current_event)
+    history = await client.entry_history(entry.id)
+    transfers = await client.entry_transfers(entry.id)
+    event = returned_squad_event(entry, picks, history)
+    returned = await client.entry_picks(entry.id, event) if event is not None else None
+    return merged_from_payloads(entry, picks, history, transfers, returned)
+
+
 def chips_available_this_half(
     windows: list[ChipWindow],
     used: list[ChipUsed],
     current_event: int,
 ) -> list[dict[str, Any]]:
-    used_names = {CHIP_CANONICAL.get(c.name.lower(), c.name.lower()) for c in used if c.event <= current_event}
+    """The chips that can be played at the deadline after `current_event`. Each half of the season has its own set."""
+    next_event = current_event + 1
     available: list[dict[str, Any]] = []
     for window in windows:
         name = CHIP_CANONICAL.get(window.name.lower(), window.name.lower())
-        if window.start_event <= current_event <= window.stop_event and name not in used_names:
+        played = any(
+            CHIP_CANONICAL.get(chip.name.lower(), chip.name.lower()) == name
+            and window.start_event <= chip.event <= window.stop_event
+            for chip in used
+        )
+        if window.start_event <= next_event <= window.stop_event and not played:
             available.append({"name": name, "stop_event": window.stop_event, "start_event": window.start_event})
     return available
 
@@ -129,6 +163,29 @@ class TeamSnapshot:
     overrides: dict[str, Any] | None = None
     content_hash: str = ""
     squad_players: list[dict[str, Any]] = field(default_factory=list)
+
+    @property
+    def for_next_deadline(self) -> bool:
+        """The manager sent this lineup, so its chip is one they plan to play. A published chip is spent."""
+        return bool((self.overrides or {}).get(CURRENT_TEAM_KEY))
+
+    @property
+    def unlimited_transfers(self) -> bool:
+        return self.for_next_deadline and _canonical_chip(self.active_chip) in WILDCARD_NAMES | FREEHIT_NAMES
+
+    @property
+    def is_spent_free_hit(self) -> bool:
+        """A Free Hit team whose gameweek has started. Saved like this before the squad put back was read."""
+        return not self.for_next_deadline and _canonical_chip(self.active_chip) in FREEHIT_NAMES
+
+    @property
+    def after_free_hit(self) -> bool:
+        """The squad FPL put back after a Free Hit in `event`."""
+        return (
+            not self.for_next_deadline
+            and self.active_chip is None
+            and any(chip["name"] in FREEHIT_NAMES and chip["event"] == self.event for chip in self.chips_used)
+        )
 
     def to_payload(self) -> dict[str, Any]:
         return {
@@ -223,7 +280,9 @@ def build_snapshot(
     current: CurrentTeam | None = None,
 ) -> TeamSnapshot:
     entry: Entry = merged.entry
-    picks_payload: PicksPayload = merged.picks
+    returned = merged.returned_picks
+    # The chip on the squad put back was played in its own gameweek, not the one that has just started.
+    picks_payload = returned.model_copy(update={"active_chip": None}) if returned else merged.picks
     if current is not None and not current.applies_to(
         season_id=season_id, entry_id=entry.id, current_event=entry.current_event
     ):
@@ -231,7 +290,9 @@ def build_snapshot(
     if current is not None:
         picks_payload = current.published_shape(picks_payload)
     history: EntryHistory = merged.history
-    transfers: list[TransferRow] = merged.transfers
+    # Free Hit transfers are undone, so what they cost is not what the manager paid for a player.
+    free_hits = free_hit_events(history)
+    transfers = [row for row in merged.transfers if row.event not in free_hits]
 
     pick_ids = [p.element for p in picks_payload.picks]
     selling = {
@@ -250,8 +311,10 @@ def build_snapshot(
         max_extra_free_transfers=max_extra_free_transfers,
         next_event=next_event,
     )
-    bank = picks_payload.entry_history.bank or entry.last_deadline_bank or 0
-    value = picks_payload.entry_history.value or entry.last_deadline_value or 0
+    bank, value = picks_payload.entry_history.bank, picks_payload.entry_history.value
+    if returned is None:
+        bank = bank or entry.last_deadline_bank or 0
+        value = value or entry.last_deadline_value or 0
     available = chips_available_this_half(chip_windows, history.chips, entry.current_event)
     if current is not None:
         selling |= {str(p.element): p.selling_price for p in current.picks if p.selling_price is not None}
@@ -317,5 +380,8 @@ def merged_from_payloads(
     picks: PicksPayload,
     history: EntryHistory,
     transfers: list[TransferRow],
+    returned_picks: PicksPayload | None = None,
 ) -> MergedEntry:
-    return MergedEntry(entry=entry, picks=picks, history=history, transfers=transfers)
+    return MergedEntry(
+        entry=entry, picks=picks, history=history, transfers=transfers, returned_picks=returned_picks
+    )

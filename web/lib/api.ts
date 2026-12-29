@@ -209,6 +209,8 @@ export type PublicTeam = {
   caveat: string;
   /** Where the lineup comes from. FPL only publishes it at a deadline. */
   lineup_source: "published" | "fpl" | "manual";
+  /** FPL put this squad back after a Free Hit in `event`. */
+  after_free_hit?: boolean;
   lineup_saved_at?: string | null;
   squad_score: number;
   squad_score_reason: string;

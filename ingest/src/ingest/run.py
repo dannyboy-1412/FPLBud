@@ -36,7 +36,7 @@ from fplcore.db.repos import (
 from fplcore.db.stats_repo import started_gameweek
 from fplcore.metrics.compute import compute_player_metrics
 from fplcore.settings import Settings, get_settings
-from fplcore.team_import import build_snapshot, merged_from_payloads
+from fplcore.team_import import build_snapshot, fetch_merged
 from ingest.schedule import deadline_is_soon, is_lock_morning
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -347,12 +347,7 @@ async def replace_expired_lineup(
             if started is None or entry.current_event < started:
                 return None
             bootstrap = await client.bootstrap_static()
-            merged = merged_from_payloads(
-                entry,
-                await client.entry_picks(entry_id, entry.current_event),
-                await client.entry_history(entry_id),
-                await client.entry_transfers(entry_id),
-            )
+            merged = await fetch_merged(client, entry)
     except (FplNotFoundError, httpx.HTTPError):
         log.exception("could not read published picks")
         return None

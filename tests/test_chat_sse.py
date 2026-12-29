@@ -100,6 +100,7 @@ def _wire(
     monkeypatch.setattr(runtime_mod.chat_repo, "model_messages", lambda *_a, **_k: [])
     monkeypatch.setattr(runtime_mod.chat_repo, "pin_context", lambda *_a, **_k: True)
     monkeypatch.setattr(runtime_mod.chat_repo, "append_messages", lambda *_a, **_k: [1])
+    monkeypatch.setattr(runtime_mod.chat_repo, "save_round", lambda *_a, **_k: True)
     monkeypatch.setattr(runtime_mod.chat_repo, "complete_turn", lambda *_a, **_k: 9)
     monkeypatch.setattr(runtime_mod.chat_repo, "fail_turn", lambda *_a, **_k: None)
     monkeypatch.setattr(runtime_mod.chat_repo, "abandon_turn", lambda *_a, **_k: True)

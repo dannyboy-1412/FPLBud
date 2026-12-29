@@ -211,6 +211,26 @@ async def test_client_asks_for_reasoning_and_returns_the_blocks_whole() -> None:
     assert replay["tool_calls"][0]["function"]["name"] == "get_player"
 
 
+async def test_client_asks_for_its_service_tier_and_reports_the_one_that_answered() -> None:
+    sent: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        chunk = {"service_tier": "default", "choices": [{"delta": {"content": "Hi."}, "finish_reason": "stop"}]}
+        return httpx.Response(200, content=f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n".encode())
+
+    for tier in ("priority", ""):
+        client = OpenAICompatClient(
+            api_key="k", base_url="https://openrouter.ai/api/v1", model="m",
+            transport=httpx.MockTransport(handler), service_tier=tier,
+        )
+        turn = await client.stream([Message(role="user", content="q")], tools=None, max_tokens=100)
+        await client.aclose()
+        assert turn.service_tier == "default"
+    assert sent[0]["service_tier"] == "priority"
+    assert "service_tier" not in sent[1]
+
+
 async def test_client_without_effort_keeps_temperature_and_sends_no_reasoning() -> None:
     sent: dict[str, Any] = {}
 

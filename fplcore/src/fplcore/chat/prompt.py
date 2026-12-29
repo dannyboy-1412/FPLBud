@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from fplcore.chat.knowledge import RULES_VERSION as RULES_VERSION
 from fplcore.constants import SECOND_HALF_START
 
-PROMPT_VERSION = "2026-12-28c"
+PROMPT_VERSION = "2026-12-29b"
 
 _CORE = """\
 # ROLE
@@ -179,7 +179,9 @@ Deadline: get_gameweek_context.
 Squad: get_my_team.
 Preference: save_preference(key, value).
 Latest injuries, press conferences, predicted lineups: search_news(query, player_id, team). Set player_id or team when it is about one; other news, both null.
-Overall rank, earlier gameweeks, bench points, team value, mini-leagues, past seasons: get_my_season.
+Overall rank, points in earlier gameweeks, bench points, team value, mini-leagues, past seasons: get_my_season.
+The manager's squad in an earlier gameweek: get_my_past_squad(gameweek). Asked for that team and changes to it, call it with
+scout_my_squad. Show the team they asked for, say what has changed since, then suggest changes to the squad they have now.
 Scores now, how my team is doing, points this gameweek: get_live_gameweek(player_ids). player_ids null for just the squad.
 A page the user linked: read_link(link, about).
 Something said in another chat: search_past_chats(query, days).
@@ -362,6 +364,7 @@ class ContextView:
     snapshot_id: int | None = None
     lineup_source: str = "published"
     lineup_gw: int | None = None
+    after_free_hit: bool = False
     bank_m: float | None = None
     free_transfers: int | None = None
     chips_available: list[str] = field(default_factory=list)
@@ -421,8 +424,13 @@ def _hours(hours: float | None) -> str:
 
 def _lineup_origin(view: ContextView) -> str:
     if view.lineup_source == "published":
+        picks = (
+            f"the squad FPL put back after the GW {view.snapshot_gw} Free Hit"
+            if view.after_free_hit
+            else f"published GW {view.snapshot_gw} picks"
+        )
         return (
-            f"published GW {view.snapshot_gw} picks, fetched {view.snapshot_fetched_at}; "
+            f"{picks}, fetched {view.snapshot_fetched_at}; "
             "transfers for a later deadline are hidden, and so are lineup and captain changes"
         )
     how = "sent from their FPL page" if view.lineup_source == "fpl" else "edited in FPLBud"

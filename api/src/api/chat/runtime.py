@@ -9,7 +9,7 @@ import logging
 import random
 import time
 from collections import deque
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -65,7 +65,9 @@ FOLLOW_POLL_SECONDS = 2.0
 SQUAD_REFRESHES = 2
 CLOSE_SECONDS = 5.0
 # About twice what one model call has cost in practice.
-CUT_CALL_USD = 0.002
+CUT_CALL_USD = 0.003
+# How long a finished answer waits for its earlier rounds to be saved.
+SAVE_WAIT_SECONDS = 3.0
 QUICK_WAIT_SECONDS = 3.0
 SQUAD_REFRESH_SECONDS = 8.0
 BUSY_MESSAGE = "Chat is busy right now. This question was not counted, so try again in a minute."
@@ -78,6 +80,41 @@ class Refuse:
     message: str
     turns_left: int | None = None
     retryable: bool = False
+
+
+class RoundSaver:
+    """Saves the rounds of one turn in order, behind the answer.
+
+    A round is a write per lookup, and the database can be far away. The next model call does not wait for it,
+    but whatever closes the turn does. A round that could not be saved stays in unsaved and is tried again with
+    the next one. What is left at the end is saved with the answer.
+    """
+
+    def __init__(self, save: Callable[[Message, list[Message]], Awaitable[None]]) -> None:
+        self._save = save
+        self._task: asyncio.Task[None] | None = None
+        self.unsaved: list[tuple[Message, list[Message]]] = []
+
+    def add(self, assistant: Message, tool_messages: list[Message]) -> None:
+        self.unsaved.append((assistant, tool_messages))
+        if self._task is None or self._task.done():
+            self._task = asyncio.create_task(self._work_through(), name="chat-round")
+
+    async def _work_through(self) -> None:
+        while self.unsaved:
+            try:
+                await self._save(*self.unsaved[0])
+            except Exception:
+                logger.exception("chat round could not be saved yet")
+                return
+            self.unsaved.pop(0)
+
+    async def finish(self) -> None:
+        if self._task is None:
+            return
+        done, _ = await asyncio.wait([self._task], timeout=SAVE_WAIT_SECONDS)
+        if not done:
+            logger.warning("chat rounds were still being saved when the turn closed")
 
 
 @dataclass
@@ -109,6 +146,7 @@ class Prepared:
     # Whether events() has started, and whether it has begun to record the end of the turn.
     opened: bool = False
     closing: bool = False
+    saver: RoundSaver | None = None
 
     @property
     def shared_budget(self) -> bool:
@@ -576,10 +614,15 @@ class ChatRuntime:
             ctx.spend = tool_spend
             proposals: list[MemoryProposalEvent] = []
 
+            async def save(assistant: Message, tool_messages: list[Message]) -> None:
+                await self._persist_round(prepared, assistant, tool_messages)
+
+            saver = prepared.saver = RoundSaver(save)
+
             async def on_round(assistant: Message, tool_messages: list[Message]) -> None:
                 proposals.extend(_memory_proposals(assistant, tool_messages))
                 prepared.charts.extend(_new_charts(assistant, tool_messages, prepared.charts))
-                await self._persist_round(prepared, assistant, tool_messages)
+                saver.add(assistant, tool_messages)
 
             async for item in run_turn(
                 prepared.messages,
@@ -704,13 +747,19 @@ class ChatRuntime:
             pause = QUEUE_POLL_SECONDS * (1 if place <= 3 else 2) * random.uniform(0.8, 1.2)
             await asyncio.sleep(max(0.0, min(pause, give_up - time.monotonic())))
 
-    async def _settle(self, work: Callable[..., Any], *args: Any) -> Any:
+    async def _settle(self, work: Callable[..., Any], prepared: Prepared, *args: Any) -> Any:
         """Run a write that closes a turn, to its end, whatever happens to the caller.
 
         When a reader disconnects, the server cancels this task again and again until it ends. An
         ordinary await would be cancelled before the write began, and the user would stay locked out.
         """
-        task = asyncio.create_task(asyncio.to_thread(work, *args), name="chat-close")
+
+        async def close() -> Any:
+            if prepared.saver is not None:
+                await prepared.saver.finish()
+            return await asyncio.to_thread(work, prepared, *args)
+
+        task = asyncio.create_task(close(), name="chat-close")
         self._closing.add(task)
         task.add_done_callback(self._closed)
         return await asyncio.shield(task)
@@ -757,7 +806,7 @@ class ChatRuntime:
     async def _persist_round(self, prepared: Prepared, assistant: Message, tool_messages: list[Message]) -> None:
         def write() -> None:
             with self.open_conn() as conn:
-                chat_repo.append_messages(
+                chat_repo.save_round(
                     conn, prepared.thread_id, prepared.turn_id, rows_for_round(assistant, tool_messages)
                 )
 
@@ -774,7 +823,12 @@ class ChatRuntime:
     ) -> int:
         usage, cost = _turn_spend(meter, tool_spend, self.settings)
         status = "fallback" if outcome.grounding == "fallback" else "ok"
+        late = list(prepared.saver.unsaved) if prepared.saver is not None else []
         with self.open_conn() as conn:
+            for assistant, tool_messages in late:
+                chat_repo.save_round(
+                    conn, prepared.thread_id, prepared.turn_id, rows_for_round(assistant, tool_messages)
+                )
             return chat_repo.complete_turn(
                 conn,
                 turn_id=prepared.turn_id,
@@ -874,6 +928,7 @@ def build_chat_runtime(settings: Settings, pool: ConnectionPool) -> ChatRuntime:
         timeout=settings.chat_model_silence_seconds,
         site_url=settings.next_public_site_url,
         reasoning_effort=settings.chat_reasoning_effort,
+        service_tier=settings.chat_service_tier,
     )
     return ChatRuntime(
         settings=settings,

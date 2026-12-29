@@ -1,9 +1,10 @@
-"""What an advice turn has looked at, and the challenge it gets before the answer goes out.
+"""What an advice turn has looked at, and the challenge its answer has to survive.
 
 The model decides its own reads. This module notices when the user wants a decision, works out which
-kinds of evidence are still missing, and writes one review message. The model then fills the gaps or
-defends the draft, and answers once more. If it still skipped something it is told once more. A plain
-lookup never triggers any of this.
+kinds of evidence are still missing, and writes a brief: the gaps, and the questions the answer must
+survive. The model gets it with its first lookups, before it writes, so it writes the answer once. A draft
+is only held back when evidence is still missing, or when no brief was given because nothing was looked up.
+A plain lookup never triggers any of this.
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ Decision = Literal["draft", "replacement", "transfers", "captain", "chips", "squ
 Lens = Literal["whole_team", "options", "minutes", "chances", "opponents", "calendar", "news"]
 
 REVIEW_MARK = "[REVIEW BEFORE SENDING]"
+BRIEF_MARK = "[BEFORE YOU ANSWER]"
 
 # When a turn touches more than one kind, the first one here decides the questions it must survive.
 _PRIORITY: tuple[Decision, ...] = ("draft", "replacement", "chips", "transfers", "captain", "squad", "player")
@@ -174,7 +176,8 @@ _CHALLENGES: dict[Decision, tuple[str, ...]] = {
 }
 
 _AT_THE_CAP = (
-    "At the transfer cap a roll throws one away. If you say roll, have you scouted replacements for at least "
+    "At the transfer cap a roll throws one away, and so does \"don't buy him\" when nothing else is bought. Say so in "
+    "the answer, with a better use for it if you have seen one. If you say roll, have you scouted replacements for at least "
     "two of the weakest starters, in different positions? If not, do it now with scout_targets."
 )
 
@@ -192,7 +195,7 @@ _ADVICE = re.compile(
     re.IGNORECASE,
 )
 _FACT = re.compile(
-    r"^\W*(how (many|much|often|long|old|does|did|do .+ work)|when|where|what|what['’]s|who['’]s|who (is|was|are|has|had)"
+    r"^\W*(how (many|much|often|long|old|does|did|do .+ work)|when|where|what|what['’]s|who['’]s|who (is|was|are|has|had|did)"
     r"|(is|are) .{2,40} (fit|injured|suspended|flagged|available|home|away)|did|has|have|had|show|list|explain|tell me)\b",
     re.IGNORECASE,
 )
@@ -201,7 +204,7 @@ _FPL_DECISION: tuple[tuple[Decision, re.Pattern[str]], ...] = (
     ("chips", re.compile(r"\b(wildcard|free hit|bench boost|triple captain|chips?)\b", re.IGNORECASE)),
     ("captain", re.compile(r"\b(captain|armband|vice)\b", re.IGNORECASE)),
     ("transfers", re.compile(r"\b(transfers?|sell|buy|bring in|replace|swap|hit)\b", re.IGNORECASE)),
-    ("squad", re.compile(r"\b(bench|line-?up|starting (xi|11|eleven)|my (team|squad))\b", re.IGNORECASE)),
+    ("squad", re.compile(r"\b(bench|line-?up|starting (xi|11|eleven)|my (?:(?:gw|gameweek) ?\d+ )?(team|squad))\b", re.IGNORECASE)),
 )
 
 
@@ -344,7 +347,35 @@ def _gap_lines(kind: Decision, missing: list[Lens]) -> list[str]:
     return lines
 
 
+def _question_lines(kind: Decision, free_transfers: int | None) -> list[str]:
+    lines = [f"- {question}" for question in _CHALLENGES[kind]]
+    if kind == "transfers" and free_transfers is not None and free_transfers >= MAX_FREE_TRANSFERS:
+        lines.append(f"- {_AT_THE_CAP}")
+    lines.append("- Does every figure you quote match what you read? \"At least 80 minutes\" must be true of every match.")
+    return lines
+
+
+def brief_message(kind: Decision, missing: list[Lens], *, free_transfers: int | None = None) -> str:
+    """The same challenge as the review, given with the first lookups so that no draft is thrown away."""
+    lines = [BRIEF_MARK, "The manager wants a decision. A top-10k manager would challenge your answer, so prepare for it now."]
+    if missing:
+        lines.append("Evidence you have not looked at. Get it before you answer:")
+        lines.extend(_gap_lines(kind, missing))
+    lines.append("Questions the answer has to survive:")
+    lines.extend(_question_lines(kind, free_transfers))
+    lines.append(
+        "If a question needs a lookup, make it first. Ask for everything you can in one round: check a move and search "
+        "the news on the player coming in together. When the evidence is in, plan the answer and test the plan on every "
+        "question above, as if a rival had written it. Check that its figures agree with each other, above all prices, "
+        "the bank and minutes. Then write the complete final answer once, with every part the answer format asks for "
+        "and the figures behind each reason. The manager reads what you write next, so do not mention this message or "
+        "advice you decided against giving."
+    )
+    return "\n".join(lines)
+
+
 def review_message(kind: Decision, missing: list[Lens], *, free_transfers: int | None = None) -> str:
+    """For a draft written without a brief, or without thinking."""
     lines = [
         REVIEW_MARK,
         "The manager has not seen your draft. Challenge it the way a top-10k manager would before you send it.",
@@ -353,10 +384,7 @@ def review_message(kind: Decision, missing: list[Lens], *, free_transfers: int |
         lines.append("Evidence you have not looked at. Get it now, in one round:")
         lines.extend(_gap_lines(kind, missing))
     lines.append("Questions the answer has to survive:")
-    lines.extend(f"- {question}" for question in _CHALLENGES[kind])
-    if kind == "transfers" and free_transfers is not None and free_transfers >= MAX_FREE_TRANSFERS:
-        lines.append(f"- {_AT_THE_CAP}")
-    lines.append("- Does every figure you quote match what you read? \"At least 80 minutes\" must be true of every match.")
+    lines.extend(_question_lines(kind, free_transfers))
     lines.append(
         "Change the advice if it does not hold up, and keep it if it does. Then write the complete final answer, with "
         "every part the answer format asks for and the figures behind each reason. The manager never saw the draft, "
@@ -366,7 +394,7 @@ def review_message(kind: Decision, missing: list[Lens], *, free_transfers: int |
 
 
 def gap_message(kind: Decision, missing: list[Lens]) -> str:
-    """The second and last reminder, when the review's own reads were skipped."""
+    """The reminder when a draft arrives without reads the brief or the review asked for."""
     return "\n".join(
         [
             REVIEW_MARK,

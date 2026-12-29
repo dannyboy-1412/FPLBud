@@ -17,6 +17,7 @@ from fplcore.current_team import CURRENT_TEAM_KEY
 from fplcore.db import chat_repo
 from fplcore.db.repos import current_season_id
 from fplcore.db.stats_repo import started_gameweek, upcoming_gameweek
+from fplcore.team_import import snapshot_from_row
 
 STALE_HOURS = 36
 
@@ -135,6 +136,7 @@ def _apply_snapshot(
     if marker:
         view.lineup_source = str(marker["source"])
         view.lineup_gw = int(marker["for_event"])
+    view.after_free_hit = snapshot_from_row(snapshot).after_free_hit
     fetched = snapshot.get("fetched_at")
     view.snapshot_fetched_at = _iso(fetched) if isinstance(fetched, datetime) else None
     view.bank_m = pounds(snapshot.get("bank"))

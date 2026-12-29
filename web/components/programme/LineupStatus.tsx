@@ -13,6 +13,9 @@ function origin(team: PublicTeam) {
   const when = team.lineup_saved_at ? ` ${londonStamp(team.lineup_saved_at)}` : "";
   if (team.lineup_source === "fpl") return `Your current lineup, sent from FPL${when}.`;
   if (team.lineup_source === "manual") return `Your current lineup, edited here${when}.`;
+  if (team.after_free_hit) {
+    return `Your squad from before your Gameweek ${team.event} Free Hit. FPL hides changes made since then.`;
+  }
   return `Your lineup at the Gameweek ${team.event} deadline. FPL hides changes made since then.`;
 }
 

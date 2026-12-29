@@ -77,8 +77,13 @@ def _run(ctx: ToolContext, args: BaseModel, conn: Any) -> ToolResult:
 
 def _origin(view: ContextView) -> str:
     if view.lineup_source == "published":
+        squad = (
+            f"the squad FPL put back after the GW {view.snapshot_gw} Free Hit"
+            if view.after_free_hit
+            else f"the squad published at the GW {view.snapshot_gw} deadline"
+        )
         return (
-            f"This is the squad published at the GW {view.snapshot_gw} deadline. FPL hides later transfers, lineup "
+            f"This is {squad}. FPL hides later transfers, lineup "
             "and captain changes. The manager can send their current lineup from the Team page."
         )
     return f"This is the manager's current lineup for GW {view.lineup_gw}, not yet published by FPL."

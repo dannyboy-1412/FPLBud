@@ -34,6 +34,9 @@ jobs:
           AGENT_TRACKING_WINDOW_DAYS: "30"
           INTERNAL_API_SECRET: ${{ secrets.INTERNAL_API_SECRET }}
           SENTRY_DSN: ${{ secrets.SENTRY_DSN }}
+          APP_ENV: production
+          OTEL_EXPORTER_OTLP_ENDPOINT: ${{ secrets.OTEL_EXPORTER_OTLP_ENDPOINT }}
+          OTEL_EXPORTER_OTLP_HEADERS: ${{ secrets.OTEL_EXPORTER_OTLP_HEADERS }}
         run: |
           if [ -z "$DATABASE_URL" ]; then
             echo "DATABASE_URL is empty. Add it as a repository Actions secret (Supabase transaction pooler, port 6543)."

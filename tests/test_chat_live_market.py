@@ -151,6 +151,7 @@ async def test_the_server_starts_the_timer_and_stops_it_before_the_pool_closes(m
     monkeypatch.setattr(main, "create_pool", lambda _settings: None)
     monkeypatch.setattr(main, "build_chat_runtime", lambda _settings, _pool: None)
     monkeypatch.setattr(main, "get_settings", lambda: SimpleNamespace(sentry_dsn=""))
+    monkeypatch.setattr(main, "setup_telemetry", lambda _service, _settings: None)
     monkeypatch.setattr(main, "close_pool", lambda: seen.append("pool closed"))
     monkeypatch.setattr(main, "poll_loop", loop)
     monkeypatch.setattr(main, "refresh_loop", loop)

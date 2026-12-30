@@ -1,8 +1,11 @@
 "use client";
 
 import { catchError, type ErrorInfo } from "next/error";
+import { useEffect } from "react";
+import { sendClientError } from "@/lib/client-error";
 
 function Fallback(_props: object, { error, retry }: ErrorInfo) {
+  useEffect(() => sendClientError(error), [error]);
   const message = error instanceof Error ? error.message : "We can't reach the press room right now.";
   return (
     <div className="py-6">

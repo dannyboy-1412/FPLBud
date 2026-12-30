@@ -69,6 +69,14 @@ class Settings(BaseSettings):
     llm_daily_call_cap: int = 200
 
     sentry_dsn: str = ""
+    # Where logs and traces go. Empty keeps logs on stdout and sends no traces.
+    otel_exporter_otlp_endpoint: str = ""
+    otel_exporter_otlp_headers: str = ""
+    # The commit that is running. Render and GitHub Actions set theirs.
+    release: str = Field(
+        default="dev",
+        validation_alias=AliasChoices("RELEASE", "RENDER_GIT_COMMIT", "GITHUB_SHA"),
+    )
 
     guest_rate_limit_per_minute: int = 10
     user_rate_limit_per_minute: int = 30

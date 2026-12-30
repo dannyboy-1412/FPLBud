@@ -24,5 +24,9 @@ services:
         value: http://localhost:3000,https://fplbud.vercel.app
       - key: SUPER_USER_EMAILS
         sync: false
+      - key: OTEL_EXPORTER_OTLP_ENDPOINT
+        sync: false
+      - key: OTEL_EXPORTER_OTLP_HEADERS
+        sync: false
       - key: INTERNAL_API_SECRET
         generateValue: true

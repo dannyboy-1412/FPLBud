@@ -34,3 +34,6 @@ Thumbs.db
 .vscode/
 .idea/
 .vercel
+
+# Local production replica: masked super user emails
+replica/.state.json

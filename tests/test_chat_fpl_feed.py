@@ -108,6 +108,10 @@ def test_a_failure_is_logged_once_however_many_callers_get_it(fpl: Fpl, caplog: 
     shared = _shared(fpl.read)
     assert [_get(shared, 8) for _ in range(4)] == ["ConnectError"] * 4
     assert fpl.asked == [8]
+    # Callers get the fault a moment before the reading thread logs it.
+    give_up = time.monotonic() + 2
+    while "chat fpl read failed" not in caplog.text and time.monotonic() < give_up:
+        time.sleep(0.01)
     assert caplog.text.count("chat fpl read failed") == 1
 
 

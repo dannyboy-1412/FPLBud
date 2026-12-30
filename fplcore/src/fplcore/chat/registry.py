@@ -8,6 +8,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
 
+from opentelemetry import trace
 from pydantic import BaseModel, ValidationError
 
 from fplcore.chat.budget import estimate_tokens
@@ -24,6 +25,7 @@ from fplcore.chat.types import (
 from fplcore.forecasts import strip_forecasts
 
 logger = logging.getLogger("fplbud.chat")
+tracer = trace.get_tracer("fplbud.chat")
 
 ConnFactory = Callable[[], Any]
 SpanRecorder = Callable[[Any, dict[str, Any]], None]
@@ -233,7 +235,9 @@ class ToolRegistry:
             else:
                 counters.per_tool[call.name] = used + 1
                 started = time.perf_counter()
-                result = await self._invoke(tool, ctx, args, call.name)
+                with tracer.start_as_current_span(f"chat.tool {call.name}") as span:
+                    result = await self._invoke(tool, ctx, args, call.name)
+                    span.set_attribute("chat.tool.ok", result.ok)
                 result.duration_ms = int((time.perf_counter() - started) * 1000)
                 soft = max(tool.result_token_cap or 0, self._soft_cap)
                 result = _cap_result(result, soft=soft, hard=max(self._hard_cap, soft * 2))
@@ -325,6 +329,15 @@ class ToolRegistry:
         model: str | None = None,
         cached: bool = False,
     ) -> None:
+        if not result.ok and result.error is not None:
+            logger.warning(
+                "chat tool returned an error turn=%s round=%s name=%s code=%s ms=%s",
+                turn_id,
+                round_no,
+                call.name,
+                result.error.code,
+                result.duration_ms,
+            )
         if self._record_span is None or turn_id is None:
             return
 

@@ -8,7 +8,6 @@ from typing import Any
 
 from fastapi import FastAPI, Request
 from fastapi.exception_handlers import http_exception_handler
-from opentelemetry import trace
 from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
 from starlette.exceptions import HTTPException
 from starlette.responses import Response
@@ -34,6 +33,7 @@ class RequestLog:
             return
         started = time.perf_counter()
         status = 0
+        fault: Exception | None = None
         trace_id = current_trace_id()
 
         async def tagged(message: Any) -> None:
@@ -46,20 +46,23 @@ class RequestLog:
 
         try:
             await self.app(scope, receive, tagged)
-        except Exception:
+        except Exception as exc:
             # Logged here because uvicorn logs it after the request's trace has ended.
-            status = 500
-            log.exception("request crashed method=%s route=%s", scope["method"], _route(scope), extra=_who(scope))
+            status, fault = 500, exc
             raise
         finally:
+            # What the request left behind: its verified account, and the cause of a 5xx raised on purpose.
+            state = scope.get("state", {})
+            user_id = state.get("user_id")
             log.log(
-                logging.WARNING if status >= 500 else logging.INFO,
+                logging.ERROR if status >= 500 else logging.INFO,
                 "request method=%s route=%s status=%s ms=%d",
                 scope["method"],
                 _route(scope),
                 status or "dropped",
                 (time.perf_counter() - started) * 1000,
-                extra=_who(scope),
+                exc_info=fault or state.get("fault"),
+                extra={"user_id": str(user_id)} if user_id else {},
             )
 
 
@@ -69,28 +72,15 @@ def _route(scope: Any) -> str:
     return getattr(route, "path", None) or "unmatched"
 
 
-def _who(scope: Any) -> dict[str, str]:
-    """The verified account id, which the auth dependency leaves on the request."""
-    user_id = scope.get("state", {}).get("user_id")
-    return {"user_id": str(user_id)} if user_id else {}
-
-
-async def log_http_error(request: Request, exc: Exception) -> Response:
-    """A 5xx raised on purpose is still a fault, and its cause is only known here."""
-    assert isinstance(exc, HTTPException)
+async def _answer_http_error(request: Request, exc: Any) -> Response:
+    """FastAPI turns these into a response before RequestLog could see the exception."""
     if exc.status_code >= 500:
-        log.error("request failed status=%s detail=%s", exc.status_code, exc.detail, exc_info=exc)
+        request.state.fault = exc
     return await http_exception_handler(request, exc)
-
-
-def note_user(user_id: object) -> None:
-    """Tie the current trace to an account id, never to a name or an email."""
-    if user_id:
-        trace.get_current_span().set_attribute("user.id", str(user_id))
 
 
 def instrument(app: FastAPI) -> None:
     app.add_middleware(RequestLog)
-    app.add_exception_handler(HTTPException, log_http_error)
+    app.add_exception_handler(HTTPException, _answer_http_error)
     # A streamed answer would otherwise add a span for every chunk it sends.
     FastAPIInstrumentor.instrument_app(app, excluded_urls="/health$", exclude_spans=["receive", "send"])

@@ -53,8 +53,8 @@ def assert_remote(url: str) -> None:
         raise NotLocal("DATABASE_URL in .env is not production, so there is nothing to copy from")
 
 
-def copy_production(prod_url: str, local_url: str, *, super_emails: list[str]) -> tuple[dict[str, int], list[str]]:
-    """Return the rows copied per table, and the masked emails of the super users."""
+def copy_production(prod_url: str, local_url: str, *, super_emails: list[str]) -> dict[str, int]:
+    """Return the rows copied per table."""
     assert_remote(prod_url)
     assert_local(local_url)
     with ThreadPoolExecutor(2) as pool:
@@ -70,7 +70,7 @@ def copy_production(prod_url: str, local_url: str, *, super_emails: list[str]) -
         local.commit()
         _psql(tables)
         # The sign-up trigger went with the public schema, so this does not create profiles twice.
-        counts["auth.users"] = _copy_users(prod, local)
+        counts["auth.users"] = _copy_users(prod, local, super_emails)
         for schema, table in _tables(prod):
             if (schema, table) not in SKIP_ROWS:
                 counts[f"{schema}.{table}"] = _copy_rows(prod, local, schema, table)
@@ -80,14 +80,7 @@ def copy_production(prod_url: str, local_url: str, *, super_emails: list[str]) -
         for trigger in triggers:
             local.execute(trigger)
         local.execute("analyze")
-        supers = [
-            row[0]
-            for row in prod.execute(
-                sql.SQL("select {} from auth.users where lower(email) = any(%s)").format(sql.SQL(_MASKED_EMAIL)),
-                [[email.lower() for email in super_emails]],
-            )
-        ]
-    return counts, supers
+    return counts
 
 
 def _dump_schema(prod_url: str, section: str) -> bytes:
@@ -162,13 +155,18 @@ def _copy_rows(prod: psycopg.Connection, local: psycopg.Connection, schema: str,
     return _pipe(prod, local, source, target)
 
 
-def _copy_users(prod: psycopg.Connection, local: psycopg.Connection) -> int:
+def _copy_users(prod: psycopg.Connection, local: psycopg.Connection, super_emails: list[str]) -> int:
     """Accounts with a made-up email and the replica's password. Nothing else about them is copied."""
-    source = sql.SQL("copy (select id, {}, created_at, last_sign_in_at from auth.users) to stdout").format(
-        sql.SQL(_MASKED_EMAIL)
-    )
+    source = sql.SQL(
+        "copy (select id, {}, created_at, last_sign_in_at, coalesce(lower(email) = any({}::text[]), false)"
+        " from auth.users) to stdout"
+    ).format(sql.SQL(_MASKED_EMAIL), sql.Literal([email.lower() for email in super_emails]))
     local.execute(
-        "create temp table copied_users (id uuid, email text, created_at timestamptz, last_sign_in_at timestamptz)"
+        """
+        create temp table copied_users (
+          id uuid, email text, created_at timestamptz, last_sign_in_at timestamptz, super_user boolean
+        )
+        """
     )
     count = _pipe(prod, local, source, sql.SQL("copy copied_users from stdin"))
     # Supabase Auth cannot read an account whose token columns are null.
@@ -181,7 +179,7 @@ def _copy_users(prod: psycopg.Connection, local: psycopg.Connection) -> int:
         )
         select '00000000-0000-0000-0000-000000000000', id, 'authenticated', 'authenticated', email,
                extensions.crypt(%s, extensions.gen_salt('bf')), now(), created_at, now(), last_sign_in_at,
-               '{"provider": "email", "providers": ["email"]}',
+               jsonb_build_object('provider', 'email', 'providers', jsonb_build_array('email'), 'super_user', super_user),
                jsonb_build_object('full_name', 'Manager ' || left(id::text, 8)),
                '', '', '', ''
           from copied_users

@@ -88,7 +88,7 @@ def setup_telemetry(service: str, settings: Settings) -> None:
 
 
 def flush_telemetry() -> None:
-    """Send what is still buffered. A short job would otherwise exit before it is sent."""
+    """Send what is still buffered. Python does this at a normal exit, but not when SIGTERM ends the server."""
     for provider in _providers:
         provider.force_flush(5000)
 

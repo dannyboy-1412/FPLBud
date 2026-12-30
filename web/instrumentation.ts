@@ -1,5 +1,6 @@
-import type { Instrumentation } from "next";
 import { registerOTel } from "@vercel/otel";
+import type { Instrumentation } from "next";
+import { after } from "next/server";
 
 const API_URL = (process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000").replace(/\/$/, "");
 
@@ -14,8 +15,12 @@ export async function register() {
   });
 }
 
-export const onRequestError: Instrumentation.onRequestError = async (error, request, context) => {
+export const onRequestError: Instrumentation.onRequestError = (error, request, context) => {
   if (process.env.NEXT_RUNTIME !== "nodejs") return;
-  const { reportError } = await import("@/lib/server/report");
-  await reportError(error, `${context.routeType} ${context.routePath}`, { method: request.method });
+  const sending = import("@/lib/server/report").then(({ reportError }) =>
+    reportError(error, `${context.routeType} ${context.routePath}`, { method: request.method }),
+  );
+  // Next does not wait for this when a page fails while it renders.
+  after(sending);
+  return sending;
 };

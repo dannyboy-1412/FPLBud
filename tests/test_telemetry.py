@@ -59,15 +59,17 @@ async def test_a_request_is_logged_by_route_with_the_account(caplog: pytest.LogC
 async def test_a_crash_is_logged_with_its_traceback(caplog: pytest.LogCaptureFixture) -> None:
     response = await _get("/crash")
     assert response.status_code == 500
-    [record] = [record for record in caplog.records if "request crashed" in record.getMessage()]
+    [record] = [record for record in caplog.records if record.name == "fplbud.request"]
+    assert "route=/crash status=500" in record.getMessage() and record.levelname == "ERROR"
     assert record.exc_info is not None and "players.news" in str(record.exc_info[1])
-    assert any("route=/crash status=500" in record.getMessage() for record in caplog.records)
 
 
 async def test_a_deliberate_5xx_is_logged_and_still_answered(caplog: pytest.LogCaptureFixture) -> None:
     response = await _get("/busy")
     assert (response.status_code, response.json()) == (503, {"detail": "FPLBud is busy"})
-    assert "request failed status=503 detail=FPLBud is busy" in caplog.text
+    [record] = [record for record in caplog.records if record.name == "fplbud.request"]
+    assert "route=/busy status=503" in record.getMessage() and record.levelname == "ERROR"
+    assert record.exc_info is not None and "FPLBud is busy" in str(record.exc_info[1])
 
 
 async def test_health_checks_are_not_logged(caplog: pytest.LogCaptureFixture) -> None:

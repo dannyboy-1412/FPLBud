@@ -19,7 +19,6 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -27,12 +26,10 @@ from pathlib import Path
 import httpx
 import psycopg
 
+from fplcore.settings import Settings
+from replica_copy import MASKED_DOMAIN, REPLICA_PASSWORD, copy_production
+
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "scripts"))
-
-from fplcore.settings import Settings  # noqa: E402
-from replica_copy import MASKED_DOMAIN, REPLICA_PASSWORD, copy_production  # noqa: E402
-
 SUPABASE_CLI = "supabase@3.8.0"
 # Its containers publish ports on this machine only. By default Supabase's listen on the whole network,
 # with a password everyone knows, and this database holds real chats.
@@ -40,7 +37,6 @@ NETWORK = "fplbud-replica-local"
 LOGIN_PORT = 3002
 LOGIN_SECONDS = 300
 COMPOSE = ROOT / "replica" / "compose.yaml"
-STATE = ROOT / "replica" / ".state.json"
 API_URL = "http://localhost:8000"
 SITE_URL = "http://localhost:3000"
 GRAFANA_URL = "http://localhost:3001"
@@ -53,6 +49,13 @@ def _tool(name: str) -> str:
     if found is None:
         raise SystemExit(f"{name} is not installed or not on PATH")
     return found
+
+
+def _call(command: list[str], env: dict[str, str]) -> None:
+    """Run in the foreground, and stop with the command's own exit code if it fails."""
+    code = subprocess.run(command, env=env, check=False).returncode
+    if code != 0:
+        raise SystemExit(code)
 
 
 def _supabase(*args: str, capture: bool = False) -> str:
@@ -70,8 +73,11 @@ def _local_keys() -> dict[str, str]:
     return {name.strip(): value.strip().strip('"') for name, value in pairs}
 
 
-def _state() -> dict[str, list[str]]:
-    return json.loads(STATE.read_text(encoding="utf-8")) if STATE.exists() else {"super_emails": []}
+def _super_emails(keys: dict[str, str]) -> str:
+    """The masked emails of production's super users, whom the copy marked."""
+    with psycopg.connect(keys["DB_URL"]) as conn:
+        rows = conn.execute("select email from auth.users where raw_app_meta_data ->> 'super_user' = 'true'").fetchall()
+    return ",".join(email for (email,) in rows)
 
 
 def _env(keys: dict[str, str], *, in_container: bool = False) -> dict[str, str]:
@@ -89,7 +95,7 @@ def _env(keys: dict[str, str], *, in_container: bool = False) -> dict[str, str]:
         "NEXT_PUBLIC_SITE_URL": SITE_URL,
         "NEXT_PUBLIC_API_URL": API_URL,
         "INTERNAL_API_SECRET": INTERNAL_SECRET,
-        "SUPER_USER_EMAILS": ",".join(_state()["super_emails"]),
+        "SUPER_USER_EMAILS": _super_emails(keys),
         "SENTRY_DSN": "",
         "LLM_API_KEY": settings.llm_api_key,
         "LLM_MODEL": settings.llm_model,
@@ -100,9 +106,7 @@ def _env(keys: dict[str, str], *, in_container: bool = False) -> dict[str, str]:
 
 
 def _compose(keys: dict[str, str], *args: str) -> None:
-    command = [_tool("docker"), "compose", "-f", str(COMPOSE), *args]
-    if subprocess.run(command, cwd=ROOT, env=_env(keys, in_container=True), check=False).returncode != 0:
-        raise SystemExit(f"docker compose {args[0]} failed")
+    _call([_tool("docker"), "compose", "-f", str(COMPOSE), *args], _env(keys, in_container=True))
 
 
 def _wait_for(url: str, seconds: float = 90) -> None:
@@ -140,13 +144,11 @@ def up() -> None:
 
 def sync(*, restart: bool = True) -> None:
     settings = Settings()
-    prod_url = os.environ.get("PROD_DATABASE_URL") or settings.database_url
     supers = [email.strip() for email in settings.super_user_emails.split(",") if email.strip()]
     keys = _local_keys()
     # supabase_admin owns what the postgres role may not touch, such as the auth tables.
     admin_url = keys["DB_URL"].replace("//postgres:", "//supabase_admin:")
-    counts, masked = copy_production(prod_url, admin_url, super_emails=supers)
-    STATE.write_text(json.dumps({"super_emails": masked}), encoding="utf-8")
+    counts = copy_production(settings.database_url, admin_url, super_emails=supers)
     print(f"copied {sum(counts.values())} rows from {len(counts)} tables")
     if restart:
         # Its connections and cached data belong to the rows that were just replaced.
@@ -157,11 +159,9 @@ def sync(*, restart: bool = True) -> None:
 def web(*, dev: bool) -> None:
     env = _env(_local_keys())
     pnpm = [_tool("pnpm"), "--dir", str(ROOT / "web")]
-    if dev:
-        raise SystemExit(subprocess.run([*pnpm, "dev", "--hostname", "localhost"], env=env, check=False).returncode)
-    if subprocess.run([*pnpm, "build"], env=env, check=False).returncode != 0:
-        raise SystemExit("the web build failed")
-    raise SystemExit(subprocess.run([*pnpm, "start", "--hostname", "localhost"], env=env, check=False).returncode)
+    if not dev:
+        _call([*pnpm, "build"], env)
+    _call([*pnpm, "dev" if dev else "start", "--hostname", "localhost"], env)
 
 
 def users() -> None:
@@ -242,7 +242,7 @@ def _serve_once(cookies: list[str]) -> None:
 def run(command: list[str]) -> None:
     if not command:
         raise SystemExit("Nothing to run. Example: scripts/replica.py run -- uv run python -m ingest.run metrics")
-    raise SystemExit(subprocess.run([_tool(command[0]), *command[1:]], env=_env(_local_keys()), check=False).returncode)
+    _call([_tool(command[0]), *command[1:]], _env(_local_keys()))
 
 
 def down() -> None:
@@ -253,22 +253,20 @@ def down() -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     actions = parser.add_subparsers(dest="action", required=True)
-    for name in ("up", "sync", "users", "down"):
-        actions.add_parser(name)
-    actions.add_parser("web").add_argument("--dev", action="store_true")
+    for simple in (up, sync, users, down):
+        actions.add_parser(simple.__name__).set_defaults(call=lambda _args, action=simple: action())
+    serving = actions.add_parser("web")
+    serving.add_argument("--dev", action="store_true")
+    serving.set_defaults(call=lambda args: web(dev=args.dev))
     signing = actions.add_parser("login")
     signing.add_argument("user_id", help="an id from `users`, or its first few characters")
     signing.add_argument("--token", action="store_true", help="print only the access token, for curl")
-    actions.add_parser("run").add_argument("command", nargs=argparse.REMAINDER)
+    signing.set_defaults(call=lambda args: login(args.user_id, token_only=args.token))
+    running = actions.add_parser("run")
+    running.add_argument("command", nargs=argparse.REMAINDER)
+    running.set_defaults(call=lambda args: run([part for part in args.command if part != "--"]))
     args = parser.parse_args()
-    if args.action == "web":
-        web(dev=args.dev)
-    elif args.action == "login":
-        login(args.user_id, token_only=args.token)
-    elif args.action == "run":
-        run([part for part in args.command if part != "--"])
-    else:
-        {"up": up, "sync": sync, "users": users, "down": down}[args.action]()
+    args.call(args)
 
 
 if __name__ == "__main__":

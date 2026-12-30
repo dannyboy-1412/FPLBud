@@ -712,11 +712,12 @@ class ChatRuntime:
         finally:
             if renewing is not None:
                 renewing.cancel()
+            unfinished = failed.code if failed is not None else "incomplete"
             logger.info(
                 "chat turn user=%s turn=%s status=%s in=%s out=%s",
                 _hash(prepared.user_id, self.settings),
                 prepared.turn_id,
-                "ok" if finished else failed.code if failed is not None else "incomplete",
+                "ok" if finished else unfinished,
                 meter.input_tokens,
                 meter.output_tokens,
             )

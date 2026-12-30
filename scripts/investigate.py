@@ -22,6 +22,7 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -38,7 +39,43 @@ UNITS = {"m": "minutes", "h": "hours", "d": "days"}
 TRACE_ID = re.compile(r"^[0-9a-f]{32}$")
 SERVICES = '{service_name=~"fplbud-.*"}'
 FAILED = '| detected_level=~"warn|error|fatal|critical"'
-FAILED_TURNS = ("error", "fallback", "abandoned", "capped", "blocked")
+
+LogLine = tuple[datetime, dict[str, str], str]
+# A heading, and the work that produces what goes under it.
+Part = tuple[str, Callable[[], str]]
+
+# What the database itself recorded about failures.
+FAILURES = {
+    "Chat answers that failed": """
+        select id as turn, status, error_code, started_at, latency_ms, rounds, tool_call_count as tools, user_id
+          from chat_turns
+         where started_at > %(since)s and status in ('error', 'fallback', 'abandoned', 'capped', 'blocked')
+         order by started_at desc limit 20
+    """,
+    "Chat lookups that failed": """
+        select name, error_code, count(*) as times, max(created_at) as last, max(turn_id) as last_turn
+          from chat_tool_calls
+         where created_at > %(since)s and not ok
+         group by 1, 2 order by times desc limit 20
+    """,
+    "Answers marked as bad": """
+        select turn_id as turn, created_at, feedback_reason as reason
+          from chat_messages
+         where created_at > %(since)s and feedback = -1
+         order by created_at desc limit 10
+    """,
+    "Ingest and agent jobs that failed or hung": """
+        select 'ingest ' || job as what, started_at as at, coalesce(detail, 'never finished') as error
+          from ingest_runs
+         where started_at > %(since)s and (ok is false or (ok is null and started_at < now() - interval '1 hour'))
+        union all
+        select 'agent run ' || id, created_at, coalesce(error, status)
+          from agent_runs
+         where created_at > %(since)s and (status = 'failed' or (status in ('queued', 'running')
+               and created_at < now() - interval '30 minutes'))
+         order by at desc limit 20
+    """,
+}
 
 
 class NotConnected(RuntimeError):
@@ -73,10 +110,6 @@ class Place:
             raise NotConnected(f"Grafana has no store called {uid}. It has: {names or 'none this token can list'}")
         return answer
 
-    def query(self, statement: str, params: list[Any]) -> list[dict[str, Any]]:
-        with self.connect() as conn:
-            return list(conn.execute(statement, params))
-
     def connect(self) -> psycopg.Connection[dict[str, Any]]:
         conn = psycopg.connect(self.database_url, row_factory=dict_row, connect_timeout=15, prepare_threshold=None)
         conn.read_only = True
@@ -99,7 +132,7 @@ def find_place(*, local: bool) -> Place:
     return Place(
         name="production",
         api=PROD_API,
-        database_url=env.get("PROD_DATABASE_URL") or env.get("DATABASE_URL", ""),
+        database_url=env.get("DATABASE_URL", ""),
         grafana_url=env.get("GRAFANA_URL", "").rstrip("/"),
         grafana_token=env.get("GRAFANA_TOKEN", ""),
         # The names Grafana Cloud gives every stack's own log and trace stores.
@@ -120,7 +153,7 @@ def quoted(text: str) -> str:
     return json.dumps(text)
 
 
-def read_logs(place: Place, query: str, since: datetime, limit: int) -> list[tuple[datetime, dict[str, str], str]]:
+def read_logs(place: Place, query: str, since: datetime, limit: int) -> list[LogLine]:
     params = {"query": query, "start": int(since.timestamp() * 1e9), "limit": limit, "direction": "backward"}
     answer = place.grafana(place.loki, "loki/api/v1/query_range", params)
     if answer.status_code != 200:
@@ -133,94 +166,48 @@ def read_logs(place: Place, query: str, since: datetime, limit: int) -> list[tup
     return sorted(found, key=lambda entry: entry[0])[-limit:]
 
 
-def show_logs(entries: list[tuple[datetime, dict[str, str], str]], *, stacks: bool = True) -> str:
+def show_logs(entries: list[LogLine]) -> str:
     lines = []
     for at, labels, body in entries:
         level = labels.get("severity_text") or labels.get("detected_level", "")
         service = labels.get("service_name", "").removeprefix("fplbud-")
         lines.append(f"{at:%m-%d %H:%M:%S} {level:<5} {service:<6} {body}  trace={labels.get('trace_id', '-')}")
         stack = labels.get("exception_stacktrace")
-        if stacks and stack:
+        if stack:
             lines += [f"    {line}" for line in stack.strip().splitlines()[-14:]]
     return "\n".join(lines) or "none"
 
 
-def overview(place: Place, since: datetime) -> list[tuple[str, Callable[[], str]]]:
-    def health() -> str:
-        answer = httpx.get(f"{place.api}/status", timeout=60)
-        return f"{answer.status_code} in {answer.elapsed.total_seconds():.1f}s  {answer.text[:300]}"
+def api_status(place: Place) -> str:
+    answer = httpx.get(f"{place.api}/status", timeout=60)
+    return f"{answer.status_code} in {answer.elapsed.total_seconds():.1f}s  {answer.text[:300]}"
 
-    def turns() -> str:
-        return show_rows(
-            place.query(
-                """
-                select id as turn, status, error_code, started_at, latency_ms, rounds, tool_call_count as tools, user_id
-                  from chat_turns where started_at > %s and status = any(%s) order by started_at desc limit 20
-                """,
-                [since, list(FAILED_TURNS)],
-            )
-        )
 
-    def tools() -> str:
-        return show_rows(
-            place.query(
-                """
-                select name, error_code, count(*) as times, max(created_at) as last, max(turn_id) as last_turn
-                  from chat_tool_calls where created_at > %s and not ok group by 1, 2 order by times desc limit 20
-                """,
-                [since],
-            )
-        )
+def failed_rows(place: Place, statement: str, since: datetime) -> str:
+    with place.connect() as conn:
+        return show_rows(conn.execute(statement, {"since": since}).fetchall())
 
-    def jobs() -> str:
-        rows = place.query(
-            """
-            select 'ingest ' || job as what, started_at as at, coalesce(detail, 'never finished') as error
-              from ingest_runs
-             where started_at > %s and (ok is false or (ok is null and started_at < now() - interval '1 hour'))
-            union all
-            select 'agent run ' || id, created_at, coalesce(error, status)
-              from agent_runs
-             where created_at > %s and (status = 'failed' or (status in ('queued', 'running')
-                   and created_at < now() - interval '30 minutes'))
-            order by at desc limit 20
-            """,
-            [since, since],
-        )
-        return show_rows(rows)
 
-    def disliked() -> str:
-        return show_rows(
-            place.query(
-                """
-                select turn_id as turn, created_at, feedback_reason as reason from chat_messages
-                 where feedback = -1 and created_at > %s order by created_at desc limit 10
-                """,
-                [since],
-            )
-        )
+def failed_workflows(since: datetime) -> str:
+    gh = shutil.which("gh")
+    if gh is None:
+        raise NotConnected("the gh command is not installed")
+    command = [gh, "run", "list", "--status", "failure", "--limit", "10", "--created", f">={since:%Y-%m-%d}"]
+    command += ["--json", "workflowName,headBranch,createdAt,url"]
+    done = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, encoding="utf-8", check=False)
+    if done.returncode != 0:
+        raise NotConnected(done.stderr.strip()[:200])
+    return show_rows(json.loads(done.stdout))
 
-    def github() -> str:
-        gh = shutil.which("gh")
-        if gh is None:
-            raise NotConnected("the gh command is not installed")
-        command = [gh, "run", "list", "--status", "failure", "--limit", "10", "--created", f">={since:%Y-%m-%d}"]
-        command += ["--json", "workflowName,headBranch,createdAt,url"]
-        done = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, encoding="utf-8", check=False)
-        if done.returncode != 0:
-            raise NotConnected(done.stderr.strip()[:200])
-        return show_rows(json.loads(done.stdout))
 
-    parts: list[tuple[str, Callable[[], str]]] = [
-        ("API status", health),
+def overview(place: Place, since: datetime) -> list[Part]:
+    parts: list[Part] = [
+        ("API status", partial(api_status, place)),
         ("Warnings and errors in the logs", lambda: show_logs(read_logs(place, f"{SERVICES} {FAILED}", since, 40))),
-        ("Chat answers that failed", turns),
-        ("Chat lookups that failed", tools),
-        ("Answers marked as bad", disliked),
-        ("Ingest and agent jobs that failed or hung", jobs),
+        *((title, partial(failed_rows, place, statement, since)) for title, statement in FAILURES.items()),
     ]
     if place.name == "production":
-        parts.append(("GitHub Actions runs that failed", github))
+        parts.append(("GitHub Actions runs that failed", partial(failed_workflows, since)))
     return parts
 
 
@@ -231,7 +218,7 @@ def show_rows(rows: list[dict[str, Any]]) -> str:
     return "\n".join("  ".join(f"{name}={cell(value)}" for name, value in row.items()) for row in rows) or "none"
 
 
-def report(parts: list[tuple[str, Callable[[], str]]]) -> int:
+def report(parts: list[Part]) -> int:
     """Run every part at once and print them in order. Returns how many could not be read."""
 
     def attempt(work: Callable[[], str]) -> tuple[bool, str]:
@@ -249,7 +236,7 @@ def report(parts: list[tuple[str, Callable[[], str]]]) -> int:
     return sum(not ok for ok, _ in results)
 
 
-def trace_parts(place: Place, trace_id: str, since: datetime) -> list[tuple[str, Callable[[], str]]]:
+def trace_parts(place: Place, trace_id: str, since: datetime) -> list[Part]:
     if not TRACE_ID.match(trace_id):
         raise SystemExit("A trace id is 32 characters, 0-9 and a-f.")
     query = f'{SERVICES} | trace_id="{trace_id}"'
@@ -307,7 +294,7 @@ def span_tree(spans: list[dict[str, Any]]) -> list[str]:
     return lines
 
 
-def turn_parts(place: Place, turn_id: int, since: datetime) -> list[tuple[str, Callable[[], str]]]:
+def turn_parts(place: Place, turn_id: int, since: datetime) -> list[Part]:
     def saved() -> str:
         with place.connect() as conn:
             found = chat_repo.load_turn_trace(conn, turn_id)
@@ -324,7 +311,7 @@ def turn_parts(place: Place, turn_id: int, since: datetime) -> list[tuple[str, C
 
     def logged() -> str:
         # Its lines name the turn. The rest of the request shares their trace id.
-        named = read_logs(place, f'{SERVICES} |~ "turn={turn_id}\\\\b"', since, 50)
+        named = read_logs(place, rf"{SERVICES} |~ `turn={turn_id}\b`", since, 50)
         traces = {labels["trace_id"] for _, labels, _ in named if "trace_id" in labels}
         if not traces:
             return show_logs(named)

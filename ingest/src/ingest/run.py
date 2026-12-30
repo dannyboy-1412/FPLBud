@@ -38,7 +38,7 @@ from fplcore.db.stats_repo import started_gameweek
 from fplcore.metrics.compute import compute_player_metrics
 from fplcore.settings import Settings, get_settings
 from fplcore.team_import import build_snapshot, fetch_merged
-from fplcore.telemetry import flush_telemetry, setup_telemetry
+from fplcore.telemetry import setup_telemetry
 from ingest.schedule import deadline_is_soon, is_lock_morning
 
 log = logging.getLogger("ingest")
@@ -466,16 +466,13 @@ def main() -> None:
     )
     args = parser.parse_args()
     setup_telemetry("fplbud-ingest", get_settings())
-    try:
-        with trace.get_tracer("ingest").start_as_current_span(f"ingest {args.job}"):
-            log.info("ingest started job=%s github_run=%s", args.job, os.environ.get("GITHUB_RUN_ID", "-"))
-            try:
-                _run(args)
-            except Exception:
-                log.exception("ingest failed job=%s", args.job)
-                raise
-    finally:
-        flush_telemetry()
+    with trace.get_tracer("ingest").start_as_current_span(f"ingest {args.job}"):
+        log.info("ingest started job=%s github_run=%s", args.job, os.environ.get("GITHUB_RUN_ID", "-"))
+        try:
+            _run(args)
+        except Exception:
+            log.exception("ingest failed job=%s", args.job)
+            raise
 
 
 def _run(args: argparse.Namespace) -> None:

@@ -11,7 +11,6 @@ from jwt import PyJWKClient
 from psycopg import Connection
 
 from api.deps import ShortDb, db_conn, get_settings_dep, short_db
-from api.telemetry import note_user
 from fplcore.settings import Settings
 
 _jwks_client: PyJWKClient | None = None
@@ -79,7 +78,6 @@ def mark_super_user(request: Request, claims: dict[str, Any], settings: Settings
     Super users go by the signed top-level email claim. `user_metadata` is editable by the user.
     """
     request.state.user_id = claims.get("sub")
-    note_user(claims.get("sub"))
     request.state.super_user = settings.is_super_user(claims.get("email"))
     return request.state.super_user
 

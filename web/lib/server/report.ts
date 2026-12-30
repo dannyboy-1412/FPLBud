@@ -1,4 +1,7 @@
 import { logs, SeverityNumber } from "@opentelemetry/api-logs";
+import type { LoggerProvider } from "@opentelemetry/sdk-logs";
+
+type Fault = { name: string; message: string; stack: string; digest: string };
 
 const FLUSH_MS = 2000;
 
@@ -6,16 +9,20 @@ const FLUSH_MS = 2000;
 export async function reportError(error: unknown, where: string, extra: Record<string, string> = {}): Promise<void> {
   const known = error instanceof Error ? error : new Error(String(error));
   const digest = "digest" in known ? String(known.digest) : "";
+  await reportFault({ name: known.name, message: known.message, stack: withCauses(known), digest }, where, extra);
+}
+
+export async function reportFault(fault: Fault, where: string, extra: Record<string, string> = {}): Promise<void> {
   const attributes = {
     ...extra,
     where,
-    digest,
-    "exception.type": known.name,
-    "exception.message": known.message,
-    "exception.stacktrace": withCauses(known),
+    digest: fault.digest,
+    "exception.type": fault.name,
+    "exception.message": fault.message,
+    "exception.stacktrace": fault.stack,
   };
-  const body = `web error where=${where} digest=${digest || "-"} ${known.name}: ${known.message}`;
-  console.error(body, attributes["exception.stacktrace"]);
+  const body = `web error where=${where} digest=${fault.digest || "-"} ${fault.name}: ${fault.message}`;
+  console.error(body, fault.stack);
   logs.getLogger("fplbud-web").emit({ severityNumber: SeverityNumber.ERROR, severityText: "ERROR", body, attributes });
   await flush();
 }
@@ -35,8 +42,9 @@ function withCauses(error: Error): string {
 
 /** Vercel freezes the function once the response is sent, so the log has to leave first. */
 async function flush(): Promise<void> {
-  if (!process.env.OTEL_EXPORTER_OTLP_ENDPOINT) return;
-  const { logProcessor } = await import("@/lib/server/log-export");
+  // Next bundles this file more than once, so ask for the provider instrumentation.ts registered. Importing
+  // the log processor here would flush a copy that never logged anything.
+  const provider = logs.getLoggerProvider() as Partial<LoggerProvider>;
   const capped = new Promise<void>((resolve) => setTimeout(resolve, FLUSH_MS));
-  await Promise.race([logProcessor.forceFlush().catch(() => undefined), capped]);
+  await Promise.race([provider.forceFlush?.().catch(() => undefined), capped]);
 }

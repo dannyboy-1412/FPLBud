@@ -59,6 +59,7 @@ Source root: `fplcore/src/fplcore/`.
 | `gameweeks.py` | `pick_upcoming_gameweek` / `pick_started_gameweek` when `is_next` is stale. |
 | `constants.py` | Default weights, squad shape, projection fallbacks `a=1`, `b=6`, retention windows, metric labels. |
 | `settings.py` | `Settings` / `get_settings()`. Env lives in the repo-root `.env`. |
+| `telemetry.py` | `setup_telemetry`: logs to stdout, plus logs and traces through OpenTelemetry when a collector is set. |
 
 `__init__.py` exports only `Settings` and `get_settings`. Import submodules directly.
 

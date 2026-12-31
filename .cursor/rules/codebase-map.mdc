@@ -21,6 +21,7 @@ Python is a uv workspace: `fplcore`, `api`, `ingest`. The UI is a separate pnpm 
 | Python tests | `tests/` at the repo root |
 | Frozen FPL API payloads | `samples/` |
 | One-off DB scripts | `scripts/` |
+| Local copy of production, and finding the cause of an issue | `scripts/replica.py`, `scripts/investigate.py`, `docs/DEBUGGING.md` |
 | Terminal client | `tui/` |
 
 ## `fplcore` (`fplcore/src/fplcore/`)

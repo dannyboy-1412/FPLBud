@@ -577,6 +577,8 @@ class ChatRuntime:
                 yield event
             return
         prepared.opened = True
+        # Ties the saved turn to this request's trace: search the logs for turn=<id>.
+        logger.info("chat turn started turn=%s thread=%s", prepared.turn_id, prepared.thread_id)
         started = time.perf_counter()
         first_token: int | None = None
         meter = Usage()
@@ -710,11 +712,12 @@ class ChatRuntime:
         finally:
             if renewing is not None:
                 renewing.cancel()
+            unfinished = failed.code if failed is not None else "incomplete"
             logger.info(
                 "chat turn user=%s turn=%s status=%s in=%s out=%s",
                 _hash(prepared.user_id, self.settings),
                 prepared.turn_id,
-                "ok" if finished else "incomplete",
+                "ok" if finished else unfinished,
                 meter.input_tokens,
                 meter.output_tokens,
             )
@@ -1091,12 +1094,14 @@ def _hash(user_id: str, settings: Settings) -> str:
 
 
 def _alert(message: str) -> None:
+    # Sentry drops this without a word when it has no DSN, so it is logged as well.
+    logger.error("chat alert: %s", message)
     try:
         import sentry_sdk
 
         sentry_sdk.capture_message(message)
     except Exception:
-        logger.warning("%s", message)
+        logger.exception("chat alert could not be sent to Sentry")
 
 
 def _note_spend(runtime: ChatRuntime, user_id: str) -> None:

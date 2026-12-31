@@ -43,6 +43,7 @@ Source root: `api/src/api/`.
 | `main.py` | App factory, CORS, lifespan, `run()` on port 8000 for local reload. |
 | `serve.py` | Container entrypoint. `$PORT`, proxy headers, graceful shutdown, optional request-cap restart. |
 | `auth.py` | `decode_access_token`, `current_user`, `optional_user`. |
+| `telemetry.py` | One log line and one trace per request, 5xx causes, and the `X-Trace-Id` header. The exporters are in `fplcore/telemetry.py`. |
 | `limiter.py` | slowapi key: the verified user id, otherwise the client IP. An unverified token counts as its IP. |
 | `worker.py` | `process_one` claims one `agent_runs` row and calls `run_claimed` in one of two worker threads. `poll_loop` every `AGENT_POLL_INTERVAL_SECONDS` (5s). `kickoff` schedules one pass on the server loop so a response can return 202 first. Hourly `prune_retention`. |
 | `services.py` | Orchestration: entry cache, snapshots, guest plans, player lists, stats payloads, suggested XI and transfers. |

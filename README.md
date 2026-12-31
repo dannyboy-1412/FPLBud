@@ -41,6 +41,10 @@ cd web && pnpm install && pnpm dev
 
 Copy `.env.example` to `.env` and fill in Supabase, then copy the `NEXT_PUBLIC_*` values into `web/.env.local`.
 
+## Run it like production
+
+`uv run python scripts/replica.py up` starts the database, sign-in, the production API image and a log store on this machine, on a masked copy of production's data. `uv run python scripts/investigate.py` lists what failed in production. Both are explained in [docs/DEBUGGING.md](docs/DEBUGGING.md).
+
 ## Tests
 
 ```bash

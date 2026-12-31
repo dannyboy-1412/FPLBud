@@ -10,6 +10,7 @@ from typing import Any
 import httpx
 import pandas as pd
 import psycopg
+from opentelemetry import trace
 
 from fplcore.agent.queue import claim_run, enqueue_run
 from fplcore.agent.runner import run_claimed
@@ -37,9 +38,9 @@ from fplcore.db.stats_repo import started_gameweek
 from fplcore.metrics.compute import compute_player_metrics
 from fplcore.settings import Settings, get_settings
 from fplcore.team_import import build_snapshot, fetch_merged
+from fplcore.telemetry import setup_telemetry
 from ingest.schedule import deadline_is_soon, is_lock_morning
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("ingest")
 
 
@@ -464,6 +465,17 @@ def main() -> None:
         help="For lock and pre_deadline, skip the run when FPL has nothing new to collect",
     )
     args = parser.parse_args()
+    setup_telemetry("fplbud-ingest", get_settings())
+    with trace.get_tracer("ingest").start_as_current_span(f"ingest {args.job}"):
+        log.info("ingest started job=%s github_run=%s", args.job, os.environ.get("GITHUB_RUN_ID", "-"))
+        try:
+            _run(args)
+        except Exception:
+            log.exception("ingest failed job=%s", args.job)
+            raise
+
+
+def _run(args: argparse.Namespace) -> None:
     if args.job == "drain":
         asyncio.run(drain_queue())
         return

@@ -8,6 +8,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from uuid import uuid4
 
+from opentelemetry import trace
 from psycopg import Connection
 
 from fplcore.agent.queue import claim_run
@@ -17,6 +18,7 @@ from fplcore.db.repos import prune_retention
 from fplcore.settings import Settings
 
 log = logging.getLogger("api.worker")
+tracer = trace.get_tracer("api.worker")
 # In a container the process id is the same on every server, so it cannot tell two of them apart.
 WORKER_ID = f"api-{os.getpid()}-{uuid4().hex[:8]}"
 # Each run holds a connection for as long as it solves. More than this wait their turn in the queue.
@@ -42,7 +44,8 @@ def _work_one(settings: Settings) -> bool:
         if run is None:
             return False
         # Its own event loop in this thread: the solves and the SQL in a run are blocking.
-        asyncio.run(run_claimed(conn, run, settings=settings, worker_id=WORKER_ID))
+        with tracer.start_as_current_span("agent.run", attributes={"agent.run_id": int(run["id"])}):
+            asyncio.run(run_claimed(conn, run, settings=settings, worker_id=WORKER_ID))
         return True
 
 

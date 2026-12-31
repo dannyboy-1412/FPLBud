@@ -17,9 +17,11 @@ from api.chat.runtime import build_chat_runtime
 from api.chat.tools.live_market import refresh_loop
 from api.limiter import limiter
 from api.routers import agent, chat, health, me, meta, players, public, stats, suggestions
+from api.telemetry import instrument
 from api.worker import poll_loop
 from fplcore.db import close_pool, create_pool
 from fplcore.settings import get_settings
+from fplcore.telemetry import flush_telemetry, setup_telemetry
 
 WORKER_THREADS = 32
 # Preview deploys use a different host than the production alias.
@@ -29,6 +31,7 @@ VERCEL_PREVIEW_ORIGIN = r"https://fplbud(?:-[a-z0-9-]+)?\.vercel\.app"
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     settings = get_settings()
+    setup_telemetry("fplbud-api", settings)
     if settings.sentry_dsn:
         sentry_sdk.init(
             dsn=settings.sentry_dsn,
@@ -54,6 +57,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         loop.cancel()
     await asyncio.gather(*loops, return_exceptions=True)
     close_pool()
+    await asyncio.to_thread(flush_telemetry)
 
 
 def create_app() -> FastAPI:
@@ -78,6 +82,7 @@ def create_app() -> FastAPI:
     app.include_router(me.router)
     app.include_router(agent.router)
     app.include_router(chat.router)
+    instrument(app)
     return app
 
 

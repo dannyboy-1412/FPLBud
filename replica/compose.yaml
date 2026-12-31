@@ -1,0 +1,48 @@
+# The API as Render runs it, and somewhere to send its logs and traces.
+# Run it through `uv run python scripts/replica.py up`, which fills in the variables.
+name: fplbud-replica
+
+services:
+  telemetry:
+    image: grafana/otel-lgtm@sha256:9fe7517699e00adb1573b52f5c6217813b1360090629e1f115e2d9f5721a53a2
+    ports:
+      - "127.0.0.1:3001:3000"
+      - "127.0.0.1:4318:4318"
+    volumes:
+      - telemetry:/data
+
+  api:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    depends_on:
+      - telemetry
+    ports:
+      - "127.0.0.1:8000:8000"
+    extra_hosts:
+      - host.docker.internal:host-gateway
+    # Render's 512 MB instance, so running out of memory shows up here too.
+    mem_limit: 512m
+    memswap_limit: 512m
+    cpus: 0.5
+    stop_grace_period: 20s
+    environment:
+      APP_ENV: production
+      RELEASE: replica
+      PORT: "8000"
+      UVICORN_GRACEFUL_SHUTDOWN: "15"
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://telemetry:4318
+      CORS_ALLOWED_ORIGINS: http://localhost:3000
+      NEXT_PUBLIC_SITE_URL: http://localhost:3000
+      DATABASE_URL:
+      NEXT_PUBLIC_SUPABASE_URL:
+      SUPABASE_SERVICE_ROLE_KEY:
+      SUPABASE_JWT_SECRET:
+      INTERNAL_API_SECRET:
+      SUPER_USER_EMAILS:
+      LLM_API_KEY:
+      LLM_MODEL:
+      LLM_BASE_URL:
+
+volumes:
+  telemetry:
